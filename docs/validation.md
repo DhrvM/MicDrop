@@ -40,7 +40,7 @@ Reproduce:
 
 ## Remaining device validation
 
-- Live microphone capture and insertion into TextEdit/Terminal/Cursor need user-granted TCC permissions and interactive testing. The initial Command–Shift–Space shortcut conflicted with Siri on this Mac; it was changed to Control–Option–Space and the new UI label was verified. User testing is in progress.
+- The user confirmed that the timer starts with Control–Option–Space. The initial Command–Shift–Space shortcut conflicted with Siri; this was changed, then the shortcut was changed from toggle to hold-to-talk in response to testing. Key-release stop and final insertion still need user verification.
 - ScreenCaptureKit plus microphone meeting capture is compiled and its queue/timeline behavior is tested, but real meeting audio, Bluetooth-device latency and long-session drift are not yet validated.
 - Speaker diarization was smoke-tested on a short single-speaker fixture; multi-speaker accuracy and overlapped speech are not benchmarked.
 - OpenAI cleanup uses local mock HTTP tests. No live account request was made with the credential shared in chat; rotate that credential and configure it through `micdrop key set`.

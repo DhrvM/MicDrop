@@ -6,6 +6,8 @@ use std::sync::mpsc::{Receiver, Sender};
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserAction {
     Toggle,
+    Start,
+    Stop,
     Copy,
     Retry,
     DeleteWord,

@@ -107,6 +107,8 @@ extern "C" fn action_callback(context: *mut c_void, action: i32, value: f64) {
         4 => UserAction::Quit,
         5 => UserAction::SetOpacity(value),
         6 => UserAction::Cancel,
+        7 => UserAction::Start,
+        8 => UserAction::Stop,
         _ => return,
     };
     let _ = context.actions.send(action);

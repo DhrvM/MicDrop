@@ -16,7 +16,7 @@ open ./dist/MicDrop.app
 
 `key set` reads without echo and stores the key in macOS Keychain. `OPENAI_API_KEY` is also supported for terminal launches. Never put a secret in configuration or Git. Rotate any key shared in chat before entering it here.
 
-Focus an editable field, then press **Control–Option–Space** to start and stop. Grant MicDrop **Microphone** and **Accessibility** access when macOS requests them. The floating panel shows elapsed time and replaceable text previews; Copy, Retry, Cancel, and opacity are built in. Text is inserted only after you stop. Changing the destination app, text field, cursor, or field contents during dictation holds the result for manual copy.
+Focus an editable field, then **hold Control–Option–Space while speaking and release to finish**. The panel's Start/Stop button toggles hands-free recording. Grant MicDrop **Microphone** and **Accessibility** access when macOS requests them, then hold the shortcut again after the first permission dialog. The floating panel shows elapsed time and replaceable text previews; Copy, Retry, Cancel, and opacity are built in. Text is inserted only after you stop. Changing the destination app, text field, cursor, or field contents during dictation holds the result for manual copy.
 
 `setup.sh` downloads about 487 MB of Parakeet models, builds an ad-hoc signed app, and creates configuration pointing to this checkout's model directory. Existing configuration is preserved. Keep the model directory when moving the app. A Developer ID signature/notarization is needed for normal distribution to other Macs.
 

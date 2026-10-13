@@ -56,7 +56,7 @@ static OSStatus hotkeyHandler(EventHandlerCallRef next, EventRef event, void *co
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(identifier), NULL, &identifier) != noErr) return eventNotHandledErr;
     if (identifier.signature != 'MDrp' || identifier.id != 1) return eventNotHandledErr;
     MDDelegate *delegate = (__bridge MDDelegate *)context;
-    if (delegate.action) delegate.action(delegate.context, 0, 0);
+    if (delegate.action) delegate.action(delegate.context, GetEventKind(event) == kEventHotKeyReleased ? 8 : 7, 0);
     return noErr;
 }
 
@@ -78,7 +78,7 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     (void)notification;
     self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     self.statusItem.button.title = @"MicDrop";
-    self.statusItem.button.toolTip = @"MicDrop · ⌃⌥Space to dictate";
+    self.statusItem.button.toolTip = @"MicDrop · Hold ⌃⌥Space to dictate; release to finish";
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"MicDrop"];
     NSMenuItem *toggle = [[NSMenuItem alloc] initWithTitle:@"Start / stop dictation" action:@selector(toggle:) keyEquivalent:@""];
     toggle.target = self;
@@ -174,9 +174,9 @@ int md_run_ui(void *context, MDAction action, MDPoll poll, char **error) {
         delegate.context = context; delegate.action = action; delegate.poll = poll;
         activeDelegate = delegate;
         NSApp.delegate = delegate;
-        EventTypeSpec type = {kEventClassKeyboard, kEventHotKeyPressed};
+        EventTypeSpec types[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
         EventHandlerRef handler = NULL;
-        OSStatus status = InstallApplicationEventHandler(hotkeyHandler, 1, &type, (__bridge void *)delegate, &handler);
+        OSStatus status = InstallApplicationEventHandler(hotkeyHandler, 2, types, (__bridge void *)delegate, &handler);
         delegate.hotkeyHandler = handler;
         EventHotKeyRef hotkey = NULL;
         if (status == noErr) status = RegisterEventHotKey(49, controlKey | optionKey, (EventHotKeyID){'MDrp', 1}, GetApplicationEventTarget(), 0, &hotkey);

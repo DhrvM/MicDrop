@@ -15,7 +15,9 @@ hide or show the panel. App state, timer values, and audio levels arrive through
 Rust channels; controls emit `UserAction` events. The UI thread never runs STT or
 network cleanup.
 
-The global **Control–Option–Space** shortcut uses Carbon's registered hotkey API.
+The global **Control–Option–Space** shortcut uses Carbon's registered hotkey API:
+key-down starts dictation, key-up stops it. The panel button separately toggles
+hands-free recording.
 A conflicting shortcut produces an explicit startup error. It does not install a
 global keyboard event tap or collect unrelated keystrokes. Whole-word deletion is
 available through `delete_word`, which sends Option–Delete only to a freshly

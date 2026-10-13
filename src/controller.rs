@@ -368,7 +368,7 @@ fn control(
                         state.error = Some(error.to_string());
                     }
                 }
-                UserAction::Toggle if session.is_some() => {
+                UserAction::Toggle | UserAction::Stop if session.is_some() => {
                     if let Some(active) = session.as_mut().filter(|s| !s.stopped) {
                         if let Err(error) = stop_session(active, &mut jobs) {
                             failure = Some(error.to_string());
@@ -377,7 +377,9 @@ fn control(
                         state.busy = true;
                     }
                 }
-                UserAction::Toggle | UserAction::Retry if ready && session.is_none() => {
+                UserAction::Toggle | UserAction::Start | UserAction::Retry
+                    if ready && session.is_none() =>
+                {
                     let retry = matches!(action, UserAction::Retry);
                     let start = (|| -> Result<Session> {
                         if !platform::accessibility_granted(true) {
@@ -561,7 +563,7 @@ fn control(
                 SttEvent::Ready => {
                     ready = true;
                     state.busy = false;
-                    state.transcript = Some("Ready · ⌃⌥Space to dictate".into());
+                    state.transcript = Some("Hold ⌃⌥Space to dictate; release to finish".into());
                     if recovery::list(&recovery_dir)?
                         .iter()
                         .any(|r| r.needs_retry())
