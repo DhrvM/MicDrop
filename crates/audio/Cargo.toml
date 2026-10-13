@@ -1,0 +1,14 @@
+[package]
+name = "micdrop-audio"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Local Parakeet inference and bounded native microphone capture"
+
+[dependencies]
+anyhow = "1"
+cpal = "0.16"
+hound = "3"
+serde = { version = "1", features = ["derive"] }
+sherpa-onnx = "=1.13.8"
+

@@ -1,0 +1,13 @@
+[package]
+name = "micdrop-platform"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Small native macOS shell, focused-text insertion, and Keychain storage"
+build = "build.rs"
+
+[dependencies]
+anyhow = "1"
+
+[build-dependencies]
+cc = "1"

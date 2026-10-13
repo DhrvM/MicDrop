@@ -1,0 +1,678 @@
+use crate::{
+    config::{self, Config},
+    recovery::{self, Journal},
+};
+use anyhow::{Context, Result};
+use micdrop_audio::{
+    Backend, CaptureEvent, CaptureOptions, Microphone, Recognizer, RecognizerOptions, Segmenter,
+    VadConfig,
+};
+use micdrop_platform::{self as platform, TargetSnapshot, UiUpdate, UserAction};
+use micdrop_text::{
+    AppContext, CleanupLevel, EditOutcome, OpenAiConfig, OpenAiEditor, Store, TextEngine,
+};
+use std::{
+    collections::VecDeque,
+    path::PathBuf,
+    sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError},
+    time::{Duration, Instant},
+};
+
+pub fn level(config: &Config) -> CleanupLevel {
+    match config.cleanup.as_str() {
+        "none" => CleanupLevel::None,
+        "medium" => CleanupLevel::Medium,
+        "high" => CleanupLevel::High,
+        _ => CleanupLevel::Light,
+    }
+}
+
+pub fn recognizer_options(config: &Config) -> RecognizerOptions {
+    RecognizerOptions {
+        model_dir: config.model_dir.clone(),
+        threads: config.threads,
+        backend: if config.backend == "whisper" {
+            Backend::Whisper
+        } else {
+            Backend::Parakeet
+        },
+        language: config.language.clone(),
+    }
+}
+
+pub fn api_key() -> Option<String> {
+    std::env::var("OPENAI_API_KEY")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| platform::keychain_get_api_key().ok().flatten())
+}
+
+pub fn editor(config: &Config) -> Option<OpenAiEditor> {
+    api_key().and_then(|key| {
+        OpenAiEditor::new(
+            key,
+            OpenAiConfig {
+                model: config.openai_model.clone(),
+                timeout_ms: config.cleanup_timeout_ms,
+                ..Default::default()
+            },
+        )
+        .ok()
+    })
+}
+
+pub fn engine(store: &Store) -> Result<TextEngine> {
+    Ok(TextEngine::new(store.vocabulary()?, store.snippets()?))
+}
+
+#[derive(Clone)]
+struct EditJob {
+    generation: u64,
+    revision: u64,
+    text: String,
+    protected: bool,
+    context: AppContext,
+}
+struct Edited {
+    generation: u64,
+    revision: u64,
+    outcome: EditOutcome,
+    millis: u64,
+}
+struct Work {
+    generation: u64,
+    samples: Vec<f32>,
+    pause_ms: u64,
+    hotwords: Vec<String>,
+}
+enum SttEvent {
+    Ready,
+    Failed(String),
+    Text {
+        generation: u64,
+        result: Result<micdrop_audio::Transcript>,
+        pause_ms: u64,
+    },
+}
+
+struct Session {
+    generation: u64,
+    microphone: Option<Microphone>,
+    segmenter: Segmenter,
+    journal: Journal,
+    target: TargetSnapshot,
+    context: AppContext,
+    raw: String,
+    pending: usize,
+    revision: u64,
+    edited: Option<Edited>,
+    started: Instant,
+    stopped: bool,
+    is_retry: bool,
+    hotwords: Vec<String>,
+}
+
+pub fn launch(config: Config, config_path: PathBuf) -> Result<()> {
+    let (actions_tx, actions_rx) = mpsc::channel();
+    let (ui_tx, ui_rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("micdrop-controller".into())
+        .spawn(move || {
+            if let Err(error) = control(config, config_path, actions_rx, ui_tx.clone()) {
+                let _ = ui_tx.send(UiUpdate {
+                    error: Some(format!("{error:#}")),
+                    ..Default::default()
+                });
+            }
+        })?;
+    platform::run_ui(actions_tx, ui_rx)
+}
+
+fn start_stt(
+    config: &Config,
+    initial_hotwords: Vec<String>,
+) -> (SyncSender<Work>, Receiver<SttEvent>) {
+    let options = recognizer_options(config);
+    let (work_tx, work_rx) = mpsc::sync_channel::<Work>(2);
+    let (result_tx, result_rx) = mpsc::channel();
+    std::thread::Builder::new()
+        .name("micdrop-parakeet".into())
+        .spawn(move || {
+            let mut recognizer =
+                match Recognizer::load_with_hotwords(options.clone(), &initial_hotwords) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        let _ = result_tx.send(SttEvent::Failed(format!("{error:#}")));
+                        return;
+                    }
+                };
+            let mut current_hotwords = initial_hotwords;
+            let _ = result_tx.send(SttEvent::Ready);
+            for work in work_rx {
+                let result = (|| -> Result<_> {
+                    if current_hotwords != work.hotwords {
+                        recognizer =
+                            Recognizer::load_with_hotwords(options.clone(), &work.hotwords)?;
+                        current_hotwords = work.hotwords;
+                    }
+                    recognizer.transcribe(&work.samples)
+                })();
+                if result_tx
+                    .send(SttEvent::Text {
+                        generation: work.generation,
+                        result,
+                        pause_ms: work.pause_ms,
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .expect("create STT worker");
+    (work_tx, result_rx)
+}
+
+fn start_editor(
+    config: &Config,
+) -> (
+    tokio::sync::watch::Sender<Option<EditJob>>,
+    Receiver<Edited>,
+) {
+    let remote = editor(config);
+    let cleanup_level = level(config);
+    let (tx, mut rx) = tokio::sync::watch::channel::<Option<EditJob>>(None);
+    let (result_tx, result_rx) = mpsc::channel();
+    std::thread::Builder::new().name("micdrop-cleanup".into()).spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("cleanup runtime");
+        runtime.block_on(async move {
+            while rx.changed().await.is_ok() {
+                loop {
+                    let Some(job) = rx.borrow_and_update().clone() else { break; };
+                    let started = Instant::now();
+                    let future = async {
+                        if job.protected || cleanup_level == CleanupLevel::None || job.text.trim().is_empty() {
+                            EditOutcome { text: job.text.clone(), used_llm: false, fallback_reason: None, elapsed_ms: 0 }
+                        } else if let Some(ref editor) = remote {
+                            editor.cleanup(&job.text, cleanup_level, &job.context).await
+                        } else {
+                            EditOutcome { text: job.text.clone(), used_llm: false, fallback_reason: Some("OpenAI key is not configured; used local cleanup".into()), elapsed_ms: 0 }
+                        }
+                    };
+                    tokio::select! {
+                        outcome = future => {
+                            let _ = result_tx.send(Edited { generation: job.generation, revision: job.revision, outcome, millis: started.elapsed().as_millis() as u64 });
+                            break;
+                        }
+                        changed = rx.changed() => { if changed.is_err() { return; } }
+                    }
+                }
+            }
+        });
+    }).expect("create cleanup worker");
+    (tx, result_rx)
+}
+
+fn queue_segment(
+    session: &mut Session,
+    jobs: &mut VecDeque<Work>,
+    samples: Vec<f32>,
+    pause_ms: u64,
+) {
+    session.pending += 1;
+    jobs.push_back(Work {
+        generation: session.generation,
+        samples,
+        pause_ms,
+        hotwords: session.hotwords.clone(),
+    });
+}
+
+fn stop_session(session: &mut Session, jobs: &mut VecDeque<Work>) -> Result<()> {
+    let mut capture_error = None;
+    if let Some(microphone) = session.microphone.take() {
+        for event in microphone.stop() {
+            match event {
+                CaptureEvent::Frame(frame) => {
+                    session.journal.append_audio(&frame.samples)?;
+                    for utterance in session.segmenter.push(&frame.samples) {
+                        queue_segment(session, jobs, utterance.samples, utterance.pause_ms as u64);
+                    }
+                }
+                CaptureEvent::Error(error) => {
+                    capture_error = Some(error);
+                }
+                CaptureEvent::Overflow(count) => {
+                    capture_error = Some(format!(
+                        "Microphone lost {count} samples; recording saved for retry"
+                    ));
+                }
+            }
+        }
+    }
+    if let Some(tail) = session.segmenter.flush() {
+        queue_segment(session, jobs, tail.samples, tail.pause_ms as u64);
+    }
+    session.stopped = true;
+    session.journal.stop()?;
+    if let Some(error) = capture_error {
+        anyhow::bail!(error);
+    }
+    Ok(())
+}
+
+pub fn hotwords(store: &Store, config: &Config) -> Result<Vec<String>> {
+    if config.backend == "whisper" {
+        return Ok(Vec::new());
+    }
+    let mut words: Vec<_> = store
+        .vocabulary()?
+        .into_iter()
+        .map(|v| v.written)
+        .filter(|word| word.len() <= 256 && !word.contains(['\0', '\n', '\r', '/', ':']))
+        .collect();
+    words.sort();
+    words.dedup();
+    words.truncate(512);
+    Ok(words)
+}
+
+fn control(
+    mut config: Config,
+    config_path: PathBuf,
+    actions: Receiver<UserAction>,
+    ui: Sender<UiUpdate>,
+) -> Result<()> {
+    let data = config::data_dir();
+    config::private_dir(&data)?;
+    let recovery_dir = data.join("recovery");
+    let store = Store::open(data.join("dictionary.sqlite"))?;
+    let mut text_engine = engine(&store)?;
+    let (work_tx, stt_rx) = start_stt(&config, hotwords(&store, &config)?);
+    let (edit_tx, edit_rx) = start_editor(&config);
+    let mut state = UiUpdate {
+        busy: true,
+        opacity: Some(config.overlay_opacity),
+        transcript: Some("Loading local speech model…".into()),
+        ..Default::default()
+    };
+    ui.send(state.clone())?;
+    let mut ready = false;
+    let mut session: Option<Session> = None;
+    let mut jobs = VecDeque::new();
+    let mut generation = 0;
+    let mut last_text = recovery::list(&recovery_dir)?
+        .into_iter()
+        .find(|r| !r.final_text.is_empty())
+        .map(|r| r.final_text)
+        .unwrap_or_default();
+    let mut last_ui = Instant::now();
+    loop {
+        while let Ok(action) = actions.try_recv() {
+            match action {
+                UserAction::Quit => {
+                    if let Some(mut active) = session.take() {
+                        active.journal.fail("Application closed before insertion")?;
+                    }
+                    return Ok(());
+                }
+                UserAction::Cancel => {
+                    if let Some(mut active) = session.take() {
+                        active
+                            .journal
+                            .fail("Dictation cancelled; available for retry")?;
+                    }
+                    jobs.clear();
+                    let _ = edit_tx.send(None);
+                    state.recording = false;
+                    state.busy = false;
+                    state.rms = 0.0;
+                    state.error = Some("Cancelled. Audio is available for retry.".into());
+                }
+                UserAction::Copy => {
+                    if !last_text.is_empty() {
+                        if let Err(error) = platform::copy_to_clipboard(&last_text) {
+                            state.error = Some(error.to_string());
+                        }
+                    }
+                }
+                UserAction::SetOpacity(opacity) => {
+                    config.overlay_opacity = opacity.clamp(0.2, 1.0);
+                    config.save(&config_path)?;
+                    state.opacity = Some(config.overlay_opacity);
+                }
+                UserAction::DeleteWord => {
+                    if let Err(error) =
+                        platform::snapshot_focus().and_then(|target| platform::delete_word(&target))
+                    {
+                        state.error = Some(error.to_string());
+                    }
+                }
+                UserAction::Toggle if session.is_some() => {
+                    if let Some(active) = session.as_mut().filter(|s| !s.stopped) {
+                        stop_session(active, &mut jobs)?;
+                        state.recording = false;
+                        state.busy = true;
+                    }
+                }
+                UserAction::Toggle | UserAction::Retry if ready && session.is_none() => {
+                    let retry = matches!(action, UserAction::Retry);
+                    let start = (|| -> Result<Session> {
+                        if !platform::accessibility_granted(true) {
+                            anyhow::bail!("Enable MicDrop in System Settings → Privacy & Security → Accessibility, then retry");
+                        }
+                        let target = platform::snapshot_focus()?;
+                        text_engine = engine(&store)?;
+                        generation += 1;
+                        let context = AppContext {
+                            bundle_id: target.bundle_id.clone(),
+                            window_title: target.window_title.clone(),
+                        };
+                        let retry_audio = if retry {
+                            let previous = recovery::list(&recovery_dir)?
+                                .into_iter()
+                                .find(|r| r.status != "completed" && r.audio_seconds > 0.0)
+                                .context("No failed dictation is available to retry")?;
+                            Some(micdrop_audio::read_wav(recovery::audio_path(
+                                &recovery_dir,
+                                &previous.id,
+                            )?)?)
+                        } else {
+                            None
+                        };
+                        let microphone = if retry {
+                            None
+                        } else {
+                            if !platform::request_microphone_permission()? {
+                                anyhow::bail!(
+                                    "Enable Microphone access for MicDrop in System Settings"
+                                );
+                            }
+                            Some(Microphone::start(CaptureOptions {
+                                device: config.microphone.clone(),
+                                whisper_mode: config.whisper_mode,
+                            })?)
+                        };
+                        let mut active = Session {
+                            generation,
+                            microphone,
+                            segmenter: Segmenter::new(VadConfig::default()),
+                            journal: Journal::create(&recovery_dir)?,
+                            target,
+                            context,
+                            raw: String::new(),
+                            pending: 0,
+                            revision: 0,
+                            edited: None,
+                            started: Instant::now(),
+                            stopped: false,
+                            is_retry: retry,
+                            hotwords: hotwords(&store, &config)?,
+                        };
+                        if let Some(audio) = retry_audio {
+                            active.journal.append_audio(&audio)?;
+                            for chunk in audio.chunks(1600) {
+                                for utterance in active.segmenter.push(chunk) {
+                                    queue_segment(
+                                        &mut active,
+                                        &mut jobs,
+                                        utterance.samples,
+                                        utterance.pause_ms as u64,
+                                    );
+                                }
+                            }
+                            stop_session(&mut active, &mut jobs)?;
+                        }
+                        Ok(active)
+                    })();
+                    match start {
+                        Ok(active) => {
+                            state = UiUpdate {
+                                recording: !active.stopped,
+                                busy: active.stopped,
+                                opacity: Some(config.overlay_opacity),
+                                transcript: Some(String::new()),
+                                ..Default::default()
+                            };
+                            session = Some(active);
+                        }
+                        Err(error) => {
+                            state.error = Some(format!("{error:#}"));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        let mut failure = None;
+        if let Some(active) = session.as_mut() {
+            let events: Vec<_> = active
+                .microphone
+                .as_ref()
+                .map(|mic| mic.receiver().try_iter().take(64).collect())
+                .unwrap_or_default();
+            for event in events {
+                match event {
+                    CaptureEvent::Frame(frame) => {
+                        state.rms = frame.rms;
+                        if let Err(error) = active.journal.append_audio(&frame.samples) {
+                            failure = Some(format!("Audio recovery write failed: {error}"));
+                            break;
+                        }
+                        for utterance in active.segmenter.push(&frame.samples) {
+                            queue_segment(
+                                active,
+                                &mut jobs,
+                                utterance.samples,
+                                utterance.pause_ms as u64,
+                            );
+                        }
+                    }
+                    CaptureEvent::Error(error) => {
+                        failure = Some(error);
+                    }
+                    CaptureEvent::Overflow(count) => {
+                        failure = Some(format!(
+                            "Microphone overflow ({count} frames); recording saved for retry"
+                        ));
+                    }
+                }
+            }
+            state.elapsed_seconds = active.journal.record.audio_seconds;
+            if !active.stopped && active.started.elapsed().as_secs() >= config.max_recording_seconds
+            {
+                stop_session(active, &mut jobs)?;
+                state.recording = false;
+                state.busy = true;
+            }
+        }
+
+        while let Some(work) = jobs.pop_front() {
+            match work_tx.try_send(work) {
+                Ok(()) => {}
+                Err(TrySendError::Full(work)) => {
+                    jobs.push_front(work);
+                    break;
+                }
+                Err(TrySendError::Disconnected(_)) => {
+                    failure =
+                        Some("Speech worker stopped; audio saved for retry after restart".into());
+                    break;
+                }
+            }
+        }
+
+        while let Ok(event) = stt_rx.try_recv() {
+            match event {
+                SttEvent::Ready => {
+                    ready = true;
+                    state.busy = false;
+                    state.transcript = Some("Ready · ⌘⇧Space to dictate".into());
+                    if recovery::list(&recovery_dir)?
+                        .iter()
+                        .any(|r| r.status != "completed" && r.audio_seconds > 0.0)
+                    {
+                        state.error = Some("An interrupted dictation was saved. Focus its destination and choose Retry.".into());
+                    }
+                }
+                SttEvent::Failed(error) => {
+                    state.busy = false;
+                    state.error = Some(error);
+                }
+                SttEvent::Text {
+                    generation: id,
+                    result,
+                    pause_ms,
+                } => {
+                    if let Some(active) = session.as_mut().filter(|s| s.generation == id) {
+                        active.pending = active.pending.saturating_sub(1);
+                        match result {
+                            Ok(transcript) => {
+                                active.journal.record.stt_ms += transcript.inference_ms as u64;
+                                if !transcript.text.trim().is_empty() {
+                                    append_transcript(
+                                        &mut active.raw,
+                                        &transcript.text,
+                                        if active.context.preserves_whitespace()
+                                            || config.cleanup == "none"
+                                        {
+                                            0
+                                        } else {
+                                            pause_ms
+                                        },
+                                    );
+                                    active.revision += 1;
+                                    let processed = text_engine.process(
+                                        &active.raw,
+                                        level(&config),
+                                        &active.context,
+                                    );
+                                    state.transcript = Some(processed.text.clone());
+                                    active.journal.record.raw_text = active.raw.clone();
+                                    active.journal.persist()?;
+                                    let _ = edit_tx.send(Some(EditJob {
+                                        generation: id,
+                                        revision: active.revision,
+                                        text: processed.text,
+                                        protected: processed.snippet_expanded,
+                                        context: active.context.clone(),
+                                    }));
+                                }
+                            }
+                            Err(error) => {
+                                failure = Some(format!("Transcription failed: {error:#}"));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        while let Ok(edit) = edit_rx.try_recv() {
+            if let Some(active) = session
+                .as_mut()
+                .filter(|s| s.generation == edit.generation && s.revision == edit.revision)
+            {
+                state.transcript = Some(edit.outcome.text.clone());
+                active.edited = Some(edit);
+            }
+        }
+        if let Some(error) = failure {
+            if let Some(mut active) = session.take() {
+                active.journal.fail(&error)?;
+            }
+            jobs.clear();
+            let _ = edit_tx.send(None);
+            state.error = Some(error);
+            state.recording = false;
+            state.busy = false;
+            state.rms = 0.0;
+        }
+
+        let finished = session.as_ref().is_some_and(|active| {
+            active.stopped
+                && active.pending == 0
+                && (active.revision == 0
+                    || active
+                        .edited
+                        .as_ref()
+                        .is_some_and(|e| e.revision == active.revision))
+        });
+        if finished {
+            let mut active = session.take().unwrap();
+            let (text, warning) = if let Some(edit) = active.edited {
+                active.journal.record.cleanup_ms = edit.millis;
+                (edit.outcome.text, edit.outcome.fallback_reason)
+            } else {
+                (String::new(), None)
+            };
+            last_text = text.clone();
+            active.journal.record.final_text = text.clone();
+            match if text.is_empty() {
+                Ok(())
+            } else {
+                platform::inject_text(&active.target, &text)
+            } {
+                Ok(()) => {
+                    if !active.is_retry {
+                        for (spoken, corrected) in micdrop_text::extract_corrections(&active.raw) {
+                            store.record_correction(&spoken, &corrected)?;
+                        }
+                    }
+                    active.journal.complete(&text, config.retain_audio)?;
+                    state.error = warning;
+                }
+                Err(error) => {
+                    active.journal.fail(error.to_string())?;
+                    state.error = Some(format!("Text saved but could not be inserted: {error}. Use Copy or focus the field and Retry."));
+                }
+            }
+            state.recording = false;
+            state.busy = false;
+            state.rms = 0.0;
+            state.transcript = Some(if text.is_empty() {
+                "No speech detected".into()
+            } else {
+                text
+            });
+        }
+        if last_ui.elapsed() >= Duration::from_millis(50) {
+            if ui.send(state.clone()).is_err() {
+                break;
+            }
+            last_ui = Instant::now();
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+fn append_transcript(buffer: &mut String, text: &str, pause_ms: u64) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    if !buffer.is_empty() {
+        buffer.push(' ');
+    }
+    buffer.push_str(text);
+    if !text.ends_with(['.', '!', '?', ',', ':', ';', '。', '！', '？']) {
+        if pause_ms >= 900 {
+            buffer.push('.');
+        } else if pause_ms >= 350 {
+            buffer.push(',');
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn pauses_only_fill_missing_punctuation() {
+        let mut text = String::new();
+        append_transcript(&mut text, "Hello", 400);
+        append_transcript(&mut text, "world!", 1200);
+        assert_eq!(text, "Hello, world!");
+    }
+}

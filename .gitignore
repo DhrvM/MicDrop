@@ -1,0 +1,12 @@
+/target/
+/.toolchain/
+/models/
+/dist/
+/.runtime/
+.env
+.env.*
+!.env.example
+*.wav
+*.aiff
+*.sqlite*
+.DS_Store
