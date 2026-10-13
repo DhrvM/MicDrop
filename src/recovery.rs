@@ -18,6 +18,10 @@ pub struct Record {
     pub audio_seconds: f64,
     pub stt_ms: u64,
     pub cleanup_ms: u64,
+    #[serde(default)]
+    pub first_preview_ms: Option<u64>,
+    #[serde(default)]
+    pub stop_to_insert_ms: Option<u64>,
 }
 
 pub struct Journal {
@@ -25,6 +29,31 @@ pub struct Journal {
     dir: PathBuf,
     writer: Option<hound::WavWriter<BufWriter<File>>>,
     samples_since_flush: usize,
+}
+
+impl Record {
+    pub fn needs_retry(&self) -> bool {
+        matches!(self.status.as_str(), "recording" | "processing" | "failed")
+            && self.audio_seconds > 0.0
+    }
+}
+
+pub fn mark_recovered(root: &Path, id: &str, text: &str, retain_audio: bool) -> Result<()> {
+    uuid::Uuid::parse_str(id).context("Recovery ID must be a UUID")?;
+    let dir = root.join(id);
+    let path = dir.join("record.json");
+    let mut record: Record = serde_json::from_slice(&std::fs::read(&path)?)?;
+    record.status = "recovered".into();
+    record.final_text = text.into();
+    record.error = None;
+    let temp = dir.join("record.json.tmp");
+    private_write(&temp, &serde_json::to_vec_pretty(&record)?)?;
+    std::fs::rename(temp, path)?;
+    let audio = dir.join("audio.wav");
+    if !retain_audio && audio.is_file() {
+        std::fs::remove_file(audio)?;
+    }
+    Ok(())
 }
 
 impl Journal {
@@ -55,6 +84,8 @@ impl Journal {
                 audio_seconds: 0.0,
                 stt_ms: 0,
                 cleanup_ms: 0,
+                first_preview_ms: None,
+                stop_to_insert_ms: None,
             },
             dir,
             writer: Some(writer),
@@ -157,6 +188,9 @@ mod tests {
         let wav = audio_path(&dir, &journal.record.id)?;
         assert_eq!(hound::WavReader::open(wav)?.duration(), 32_000);
         assert_eq!(list(&dir)?[0].status, "failed");
+        assert!(list(&dir)?[0].needs_retry());
+        mark_recovered(&dir, &journal.record.id, "Recovered", true)?;
+        assert!(!list(&dir)?[0].needs_retry());
         journal.complete("Recovered", false)?;
         assert!(audio_path(&dir, &journal.record.id).is_err());
         assert!(audio_path(&dir, "../escape").is_err());

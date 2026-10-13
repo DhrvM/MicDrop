@@ -87,6 +87,11 @@ impl Segmenter {
         self.active
     }
 
+    /// A replaceable hypothesis window, never consumed as a final utterance.
+    pub fn preview(&self) -> Option<Vec<f32>> {
+        (self.active && self.voiced_frames * Self::FRAME_MS >= 160).then(|| self.current.clone())
+    }
+
     pub fn push(&mut self, samples: &[f32]) -> Vec<Utterance> {
         self.pending
             .extend(samples.iter().map(|x| if x.is_finite() { *x } else { 0.0 }));
@@ -219,6 +224,17 @@ mod tests {
         let utterance = vad.flush().unwrap();
         assert!(utterance.forced);
         assert!(vad.flush().is_none());
+    }
+
+    #[test]
+    fn partial_preview_does_not_consume_final_audio() {
+        let mut vad = Segmenter::new(VadConfig::default());
+        vad.push(&speech(400));
+        let first = vad.preview().unwrap();
+        let second = vad.preview().unwrap();
+        assert_eq!(first, second);
+        assert_eq!(vad.flush().unwrap().samples, first);
+        assert!(vad.preview().is_none());
     }
 
     #[test]

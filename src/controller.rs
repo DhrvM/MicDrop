@@ -84,6 +84,7 @@ struct Work {
     samples: Vec<f32>,
     pause_ms: u64,
     hotwords: Vec<String>,
+    preview_revision: Option<u64>,
 }
 enum SttEvent {
     Ready,
@@ -92,6 +93,7 @@ enum SttEvent {
         generation: u64,
         result: Result<micdrop_audio::Transcript>,
         pause_ms: u64,
+        preview_revision: Option<u64>,
     },
 }
 
@@ -109,13 +111,18 @@ struct Session {
     started: Instant,
     stopped: bool,
     is_retry: bool,
+    retry_source: Option<String>,
     hotwords: Vec<String>,
+    preview_pending: bool,
+    last_preview: Instant,
+    stop_requested: Option<Instant>,
 }
 
 pub fn launch(config: Config, config_path: PathBuf) -> Result<()> {
     let (actions_tx, actions_rx) = mpsc::channel();
     let (ui_tx, ui_rx) = mpsc::channel();
-    std::thread::Builder::new()
+    let shutdown = actions_tx.clone();
+    let controller = std::thread::Builder::new()
         .name("micdrop-controller".into())
         .spawn(move || {
             if let Err(error) = control(config, config_path, actions_rx, ui_tx.clone()) {
@@ -125,7 +132,12 @@ pub fn launch(config: Config, config_path: PathBuf) -> Result<()> {
                 });
             }
         })?;
-    platform::run_ui(actions_tx, ui_rx)
+    let result = platform::run_ui(actions_tx, ui_rx);
+    let _ = shutdown.send(UserAction::Quit);
+    controller.join().map_err(|_| {
+        anyhow::anyhow!("Controller stopped unexpectedly; recovery audio was retained")
+    })?;
+    result
 }
 
 fn start_stt(
@@ -162,6 +174,7 @@ fn start_stt(
                         generation: work.generation,
                         result,
                         pause_ms: work.pause_ms,
+                        preview_revision: work.preview_revision,
                     })
                     .is_err()
                 {
@@ -225,10 +238,12 @@ fn queue_segment(
         samples,
         pause_ms,
         hotwords: session.hotwords.clone(),
+        preview_revision: None,
     });
 }
 
 fn stop_session(session: &mut Session, jobs: &mut VecDeque<Work>) -> Result<()> {
+    session.stop_requested.get_or_insert_with(Instant::now);
     let mut capture_error = None;
     if let Some(microphone) = session.microphone.take() {
         for event in microphone.stop() {
@@ -308,16 +323,19 @@ fn control(
         .unwrap_or_default();
     let mut last_ui = Instant::now();
     loop {
+        let mut failure = None;
         while let Ok(action) = actions.try_recv() {
             match action {
                 UserAction::Quit => {
                     if let Some(mut active) = session.take() {
+                        let _ = stop_session(&mut active, &mut VecDeque::new());
                         active.journal.fail("Application closed before insertion")?;
                     }
                     return Ok(());
                 }
                 UserAction::Cancel => {
                     if let Some(mut active) = session.take() {
+                        let _ = stop_session(&mut active, &mut VecDeque::new());
                         active
                             .journal
                             .fail("Dictation cancelled; available for retry")?;
@@ -338,7 +356,9 @@ fn control(
                 }
                 UserAction::SetOpacity(opacity) => {
                     config.overlay_opacity = opacity.clamp(0.2, 1.0);
-                    config.save(&config_path)?;
+                    if let Err(error) = config.save(&config_path) {
+                        state.error = Some(format!("Could not save opacity: {error}"));
+                    }
                     state.opacity = Some(config.overlay_opacity);
                 }
                 UserAction::DeleteWord => {
@@ -350,7 +370,9 @@ fn control(
                 }
                 UserAction::Toggle if session.is_some() => {
                     if let Some(active) = session.as_mut().filter(|s| !s.stopped) {
-                        stop_session(active, &mut jobs)?;
+                        if let Err(error) = stop_session(active, &mut jobs) {
+                            failure = Some(error.to_string());
+                        }
                         state.recording = false;
                         state.busy = true;
                     }
@@ -371,12 +393,15 @@ fn control(
                         let retry_audio = if retry {
                             let previous = recovery::list(&recovery_dir)?
                                 .into_iter()
-                                .find(|r| r.status != "completed" && r.audio_seconds > 0.0)
+                                .find(|r| r.needs_retry())
                                 .context("No failed dictation is available to retry")?;
-                            Some(micdrop_audio::read_wav(recovery::audio_path(
-                                &recovery_dir,
-                                &previous.id,
-                            )?)?)
+                            Some((
+                                previous.id.clone(),
+                                micdrop_audio::read_wav(recovery::audio_path(
+                                    &recovery_dir,
+                                    &previous.id,
+                                )?)?,
+                            ))
                         } else {
                             None
                         };
@@ -407,9 +432,13 @@ fn control(
                             started: Instant::now(),
                             stopped: false,
                             is_retry: retry,
+                            retry_source: retry_audio.as_ref().map(|(id, _)| id.clone()),
                             hotwords: hotwords(&store, &config)?,
+                            preview_pending: false,
+                            last_preview: Instant::now(),
+                            stop_requested: None,
                         };
-                        if let Some(audio) = retry_audio {
+                        if let Some((_, audio)) = retry_audio {
                             active.journal.append_audio(&audio)?;
                             for chunk in audio.chunks(1600) {
                                 for utterance in active.segmenter.push(chunk) {
@@ -445,7 +474,6 @@ fn control(
             }
         }
 
-        let mut failure = None;
         if let Some(active) = session.as_mut() {
             let events: Vec<_> = active
                 .microphone
@@ -479,12 +507,37 @@ fn control(
                     }
                 }
             }
-            state.elapsed_seconds = active.journal.record.audio_seconds;
+            state.elapsed_seconds = if active.stopped {
+                active.journal.record.audio_seconds
+            } else {
+                active.started.elapsed().as_secs_f64()
+            };
             if !active.stopped && active.started.elapsed().as_secs() >= config.max_recording_seconds
             {
-                stop_session(active, &mut jobs)?;
+                if let Err(error) = stop_session(active, &mut jobs) {
+                    failure = Some(error.to_string());
+                }
                 state.recording = false;
                 state.busy = true;
+            }
+            if !active.stopped
+                && active.pending == 0
+                && !active.preview_pending
+                && active.last_preview.elapsed() >= Duration::from_millis(700)
+            {
+                if let Some(samples) = active.segmenter.preview() {
+                    let work = Work {
+                        generation: active.generation,
+                        samples,
+                        pause_ms: 0,
+                        hotwords: active.hotwords.clone(),
+                        preview_revision: Some(active.revision),
+                    };
+                    if work_tx.try_send(work).is_ok() {
+                        active.preview_pending = true;
+                        active.last_preview = Instant::now();
+                    }
+                }
             }
         }
 
@@ -508,10 +561,10 @@ fn control(
                 SttEvent::Ready => {
                     ready = true;
                     state.busy = false;
-                    state.transcript = Some("Ready · ⌘⇧Space to dictate".into());
+                    state.transcript = Some("Ready · ⌃⌥Space to dictate".into());
                     if recovery::list(&recovery_dir)?
                         .iter()
-                        .any(|r| r.status != "completed" && r.audio_seconds > 0.0)
+                        .any(|r| r.needs_retry())
                     {
                         state.error = Some("An interrupted dictation was saved. Focus its destination and choose Retry.".into());
                     }
@@ -524,12 +577,32 @@ fn control(
                     generation: id,
                     result,
                     pause_ms,
+                    preview_revision,
                 } => {
                     if let Some(active) = session.as_mut().filter(|s| s.generation == id) {
+                        if let Some(revision) = preview_revision {
+                            active.preview_pending = false;
+                            if !active.stopped && active.revision == revision {
+                                if let Ok(transcript) = result {
+                                    let mut partial = active.raw.clone();
+                                    append_transcript(&mut partial, &transcript.text, 0);
+                                    state.transcript = Some(
+                                        text_engine
+                                            .process(&partial, level(&config), &active.context)
+                                            .text,
+                                    );
+                                    if active.journal.record.first_preview_ms.is_none() {
+                                        active.journal.record.first_preview_ms =
+                                            Some(active.started.elapsed().as_millis() as u64);
+                                    }
+                                }
+                            }
+                            continue;
+                        }
                         active.pending = active.pending.saturating_sub(1);
                         match result {
                             Ok(transcript) => {
-                                active.journal.record.stt_ms += transcript.inference_ms as u64;
+                                active.journal.record.stt_ms += transcript.inference_ms;
                                 if !transcript.text.trim().is_empty() {
                                     append_transcript(
                                         &mut active.raw,
@@ -579,6 +652,7 @@ fn control(
         }
         if let Some(error) = failure {
             if let Some(mut active) = session.take() {
+                let _ = stop_session(&mut active, &mut VecDeque::new());
                 active.journal.fail(&error)?;
             }
             jobs.clear();
@@ -606,7 +680,9 @@ fn control(
             } else {
                 (String::new(), None)
             };
-            last_text = text.clone();
+            if !text.is_empty() {
+                last_text = text.clone();
+            }
             active.journal.record.final_text = text.clone();
             match if text.is_empty() {
                 Ok(())
@@ -614,12 +690,18 @@ fn control(
                 platform::inject_text(&active.target, &text)
             } {
                 Ok(()) => {
+                    active.journal.record.stop_to_insert_ms = active
+                        .stop_requested
+                        .map(|time| time.elapsed().as_millis() as u64);
                     if !active.is_retry {
                         for (spoken, corrected) in micdrop_text::extract_corrections(&active.raw) {
                             store.record_correction(&spoken, &corrected)?;
                         }
                     }
                     active.journal.complete(&text, config.retain_audio)?;
+                    if let Some(id) = active.retry_source {
+                        recovery::mark_recovered(&recovery_dir, &id, &text, config.retain_audio)?;
+                    }
                     state.error = warning;
                 }
                 Err(error) => {

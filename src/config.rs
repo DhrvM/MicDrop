@@ -99,12 +99,23 @@ impl Config {
 }
 
 pub fn private_dir(path: &Path) -> Result<()> {
-    std::fs::create_dir_all(path)?;
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    if path.exists() {
+        if !path.is_dir() {
+            bail!("{} is not a directory", path.display());
+        }
+        return Ok(());
+    }
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
     }
+    builder.create(path)?;
     Ok(())
 }
 
@@ -118,6 +129,11 @@ pub fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
         opts.mode(0o600);
     }
     let mut file = opts.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
     file.write_all(bytes)?;
     file.sync_all()?;
     Ok(())
@@ -128,9 +144,35 @@ mod tests {
     use super::*;
     #[test]
     fn rejects_invalid_runtime_bounds_and_unknown_keys() {
-        let mut config = Config::default();
-        config.cleanup_timeout_ms = 0;
+        let config = Config {
+            cleanup_timeout_ms: 0,
+            ..Default::default()
+        };
         assert!(config.validate().is_err());
         assert!(toml::from_str::<Config>("secret_key = 'never'").is_err());
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn config_does_not_change_existing_parent_permissions() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root =
+            std::env::temp_dir().join(format!("micdrop-permissions-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o755))?;
+        Config::default().save(&root.join("config.toml"))?;
+        assert_eq!(
+            std::fs::metadata(&root)?.permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            std::fs::metadata(root.join("config.toml"))?
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 }

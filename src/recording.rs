@@ -260,13 +260,24 @@ pub fn meeting(
         ));
         transcript.push(serde_json::json!({"speaker":segment.speaker,"start_seconds":segment.start_seconds,"end_seconds":segment.end_seconds,"text":words}));
     }
-    let summary = if summarize {
-        Some(crate::runtime()?.block_on(summary::summarize(config, &text))?)
+    // Save transcription before starting the optional LLM pass. An unavailable
+    // local model must not discard a completed meeting transcript.
+    if let Some(path) = output {
+        crate::output_json(
+            &serde_json::json!({"text":text,"segments":transcript,"summary":null}),
+            Some(path),
+        )?;
+    }
+    let (summary, summary_error) = if summarize {
+        match crate::runtime()?.block_on(summary::summarize(config, &text)) {
+            Ok(value) => (Some(value), None),
+            Err(error) => (None, Some(format!("{error:#}"))),
+        }
     } else {
-        None
+        (None, None)
     };
     crate::output_json(
-        &serde_json::json!({"text":text,"segments":transcript,"summary":summary}),
+        &serde_json::json!({"text":text,"segments":transcript,"summary":summary,"summary_error":summary_error}),
         output,
     )
 }
