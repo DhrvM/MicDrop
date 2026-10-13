@@ -78,7 +78,7 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     (void)notification;
     self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
     self.statusItem.button.title = @"MicDrop";
-    self.statusItem.button.toolTip = @"MicDrop · ⌘⇧Space to dictate";
+    self.statusItem.button.toolTip = @"MicDrop · ⌃⌥Space to dictate";
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"MicDrop"];
     NSMenuItem *toggle = [[NSMenuItem alloc] initWithTitle:@"Start / stop dictation" action:@selector(toggle:) keyEquivalent:@""];
     toggle.target = self;
@@ -95,6 +95,9 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     NSMenuItem *cancel = [[NSMenuItem alloc] initWithTitle:@"Cancel dictation" action:@selector(cancel:) keyEquivalent:@""];
     cancel.target = self;
     [menu addItem:cancel];
+    NSMenuItem *deleteWord = [[NSMenuItem alloc] initWithTitle:@"Delete previous word" action:@selector(deleteWord:) keyEquivalent:@""];
+    deleteWord.target = self;
+    [menu addItem:deleteWord];
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit MicDrop" action:@selector(quit:) keyEquivalent:@"q"];
     quit.target = self;
@@ -114,7 +117,7 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     self.panel.releasedWhenClosed = NO;
     self.panel.alphaValue = 0.92;
     NSView *content = self.panel.contentView;
-    self.statusLabel = label(@"Ready · ⌘⇧Space", NSMakeRect(14, 128, 245, 22), 13);
+    self.statusLabel = label(@"Ready · ⌃⌥Space", NSMakeRect(14, 128, 245, 22), 13);
     self.statusLabel.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
     [content addSubview:self.statusLabel];
     self.timerLabel = label(@"00:00", NSMakeRect(267, 128, 60, 22), 13);
@@ -145,6 +148,7 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
 - (void)copy:(id)sender { (void)sender; if (self.action) self.action(self.context, 1, 0); }
 - (void)retry:(id)sender { (void)sender; if (self.action) self.action(self.context, 2, 0); }
 - (void)cancel:(id)sender { (void)sender; if (self.action) self.action(self.context, 6, 0); }
+- (void)deleteWord:(id)sender { (void)sender; if (self.action) self.action(self.context, 3, 0); }
 - (void)showPanel:(id)sender {
     (void)sender;
     if (self.panel.visible) [self.panel orderOut:nil]; else [self.panel orderFrontRegardless];
@@ -175,12 +179,12 @@ int md_run_ui(void *context, MDAction action, MDPoll poll, char **error) {
         OSStatus status = InstallApplicationEventHandler(hotkeyHandler, 1, &type, (__bridge void *)delegate, &handler);
         delegate.hotkeyHandler = handler;
         EventHotKeyRef hotkey = NULL;
-        if (status == noErr) status = RegisterEventHotKey(49, cmdKey | shiftKey, (EventHotKeyID){'MDrp', 1}, GetApplicationEventTarget(), 0, &hotkey);
+        if (status == noErr) status = RegisterEventHotKey(49, controlKey | optionKey, (EventHotKeyID){'MDrp', 1}, GetApplicationEventTarget(), 0, &hotkey);
         delegate.hotkey = hotkey;
         if (status != noErr) {
             if (handler) RemoveEventHandler(handler);
             activeDelegate = nil;
-            fail(error, [NSString stringWithFormat:@"Could not register ⌘⇧Space (macOS error %d); another app may own the shortcut", (int)status]);
+            fail(error, [NSString stringWithFormat:@"Could not register ⌃⌥Space (macOS error %d); another app may own the shortcut", (int)status]);
             return 0;
         }
         [NSApp run];
@@ -199,7 +203,7 @@ void md_update_ui(const MDUpdate *update) {
     if (!delegate || !update) return;
     BOOL wasRecording = delegate.recording;
     delegate.recording = update->recording != 0;
-    delegate.statusLabel.stringValue = update->recording ? @"● Listening" : update->busy ? @"Cleaning up…" : @"Ready · ⌘⇧Space";
+    delegate.statusLabel.stringValue = update->recording ? @"● Listening" : update->busy ? @"Cleaning up…" : @"Ready · ⌃⌥Space";
     delegate.statusLabel.textColor = update->recording ? NSColor.systemRedColor : NSColor.labelColor;
     delegate.statusItem.button.title = update->recording ? @"● MicDrop" : @"MicDrop";
     delegate.toggleButton.title = update->recording ? @"Stop" : @"Start";
@@ -208,6 +212,7 @@ void md_update_ui(const MDUpdate *update) {
     unsigned long seconds = (unsigned long)fmax(0, isfinite(update->elapsed_seconds) ? update->elapsed_seconds : 0);
     delegate.timerLabel.stringValue = [NSString stringWithFormat:@"%02lu:%02lu", seconds / 60, seconds % 60];
     if (update->transcript) delegate.preview.stringValue = [NSString stringWithUTF8String:update->transcript] ?: @"";
+    delegate.preview.textColor = NSColor.secondaryLabelColor;
     if (update->error) {
         NSString *error = [NSString stringWithUTF8String:update->error] ?: @"";
         if (error.length) {
@@ -235,6 +240,9 @@ void md_update_ui(const MDUpdate *update) {
 @property pid_t pid;
 @property (copy) NSString *bundle;
 @property AXUIElementRef element;
+@property NSRange selection;
+@property BOOL hasSelection;
+@property (copy) NSString *originalValue;
 @end
 @implementation MDTarget
 - (void)dealloc { if (_element) CFRelease(_element); }
@@ -244,6 +252,15 @@ static id attribute(AXUIElementRef element, CFStringRef name) {
     CFTypeRef value = NULL;
     if (!element || AXUIElementCopyAttributeValue(element, name, &value) != kAXErrorSuccess || !value) return nil;
     return CFBridgingRelease(value);
+}
+static BOOL selectedRange(AXUIElementRef element, NSRange *range) {
+    id value = attribute(element, kAXSelectedTextRangeAttribute);
+    if (!value || CFGetTypeID((__bridge CFTypeRef)value) != AXValueGetTypeID()) return NO;
+    AXValueRef wrapped = (__bridge AXValueRef)value;
+    CFRange raw;
+    if (AXValueGetType(wrapped) != kAXValueCFRangeType || !AXValueGetValue(wrapped,kAXValueCFRangeType,&raw) || raw.location < 0 || raw.length < 0) return NO;
+    *range = NSMakeRange((NSUInteger)raw.location,(NSUInteger)raw.length);
+    return YES;
 }
 static BOOL secureElement(AXUIElementRef element) {
     NSString *role = attribute(element, kAXRoleAttribute);
@@ -278,7 +295,7 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
         if (!front || front.processIdentifier == NSProcessInfo.processInfo.processIdentifier) { fail(error, @"Focus an editable field in another app before dictating"); return NULL; }
         AXUIElementRef focused = focusedElement(front.processIdentifier);
-        if (!focused) { fail(error, @"The focused app does not expose an accessible text field"); return NULL; }
+        if (!focused) { fail(error, [NSString stringWithFormat:@"No focused text field in %@. Click inside a document, then press Control–Option–Space.", front.localizedName ?: @"the active app"]); return NULL; }
         if (secureElement(focused)) { CFRelease(focused); fail(error, @"Dictation into protected fields is disabled"); return NULL; }
         NSString *role = attribute(focused, kAXRoleAttribute);
         Boolean selectedTextSettable = false;
@@ -294,6 +311,11 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
         target.pid = front.processIdentifier;
         target.bundle = front.bundleIdentifier ?: @"";
         target.element = focused;
+        NSRange selection;
+        target.hasSelection = selectedRange(focused,&selection);
+        if (target.hasSelection) target.selection = selection;
+        id originalValue = attribute(focused, kAXValueAttribute);
+        if ([originalValue isKindOfClass:NSString.class]) target.originalValue = originalValue;
         AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
         id window = attribute(app, kAXFocusedWindowAttribute);
         NSString *windowTitle = window ? attribute((__bridge AXUIElementRef)window, kAXTitleAttribute) : nil;
@@ -315,6 +337,16 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
         NSString *string = text ? [NSString stringWithUTF8String:text] : nil;
         if (!string) { fail(error, @"Transcript is not valid UTF-8"); return 0; }
         if (!validateTarget(target, error)) return 0;
+        // A slow cleanup must not insert at a caret the user moved, or overwrite
+        // manual edits made while the microphone was active. Compare only here,
+        // before our own events begin to change the field.
+        NSRange selection;
+        BOOL hasSelection = selectedRange(target.element,&selection);
+        id currentValue = attribute(target.element, kAXValueAttribute);
+        if ((target.hasSelection && (!hasSelection || !NSEqualRanges(selection,target.selection))) ||
+            (target.originalValue && ![target.originalValue isEqual:currentValue])) {
+            fail(error, @"The text or cursor changed during dictation. Use Copy to insert the saved transcript."); return 0;
+        }
         BOOL multiline = [string rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound;
         if (multiline && terminalTarget(target.bundle)) { fail(error, @"Multiline terminal text was held for copy to avoid running a command"); return 0; }
         // Control characters are never turned into keyboard shortcuts or shell

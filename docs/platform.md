@@ -15,11 +15,11 @@ hide or show the panel. App state, timer values, and audio levels arrive through
 Rust channels; controls emit `UserAction` events. The UI thread never runs STT or
 network cleanup.
 
-The global **Command–Shift–Space** shortcut uses Carbon's registered hotkey API.
+The global **Control–Option–Space** shortcut uses Carbon's registered hotkey API.
 A conflicting shortcut produces an explicit startup error. It does not install a
 global keyboard event tap or collect unrelated keystrokes. Whole-word deletion is
 available through `delete_word`, which sends Option–Delete only to a freshly
-validated captured target; wiring a dedicated UI shortcut is a controller choice.
+validated captured target through the “Delete previous word” menu command.
 
 ## Focus and insertion
 
@@ -27,7 +27,8 @@ validated captured target; wiring a dedicated UI shortcut is a controller choice
 process identity, bundle ID, and window title. It requires an exposed text-input
 or selection element and rejects secure text fields. The controller captures this
 at the start of dictation, before processing. `inject_text` checks that the same
-app and same AX element still have focus at completion.
+app and same AX element still have focus at completion. When exposed by the app,
+the selected range and field value must also match the capture-start snapshot.
 
 Insertion first attempts the element's `AXSelectedText` setter. If the app does not
 support that setter, single-line text is sent as Unicode CoreGraphics keyboard
