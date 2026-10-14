@@ -362,6 +362,7 @@ fn control(
         .map(|r| r.final_text)
         .unwrap_or_default();
     let mut last_ui = Instant::now();
+    let mut prompted_for_accessibility = false;
     loop {
         let mut failure = None;
         while let Ok(action) = actions.try_recv() {
@@ -453,8 +454,14 @@ fn control(
                 {
                     let retry = matches!(action, UserAction::Retry);
                     let start = (|| -> Result<Session> {
-                        if !platform::accessibility_granted(true) {
-                            anyhow::bail!("Enable MicDrop in System Settings → Privacy & Security → Accessibility, then retry");
+                        if platform::accessibility_granted(false) {
+                            prompted_for_accessibility = false;
+                        } else {
+                            if !prompted_for_accessibility {
+                                let _ = platform::accessibility_granted(true);
+                                prompted_for_accessibility = true;
+                            }
+                            anyhow::bail!("Accessibility is denied for this build. If already enabled, remove and re-add MicDrop.app in Accessibility, then relaunch.");
                         }
                         let target = platform::snapshot_focus()?;
                         text_engine = engine(&store)?;

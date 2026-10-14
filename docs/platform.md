@@ -84,9 +84,41 @@ for the clearest permission identity.
 API key helpers use a local generic-password Keychain item under service
 `com.bombaylabs.micdrop.openai`, account `api-key`. The item is marked
 `AfterFirstUnlockThisDeviceOnly`, so it is not a cloud-sync mechanism. Key text is
-never included in native errors or bundle resources. Ad-hoc signing is adequate
-for a local build; distributing the app requires the developer's own signing and
-notarization workflow, and permission grants can need renewal after local rebuilds.
+never included in native errors or bundle resources.
+
+### Signing troubleshooting
+
+`./scripts/bundle.sh` signs local builds ad hoc by default. Each rebuilt ad-hoc
+bundle has a new code identity, so macOS can require Accessibility to be granted
+again for the exact app path printed by the script, normally
+`dist/MicDrop.app`.
+
+If Settings already shows MicDrop as enabled but the app reports denied, quit
+MicDrop, remove its old entry under Privacy & Security → Accessibility, and add
+the current `dist/MicDrop.app` with the + button. Enable that entry and relaunch
+the same app. For this checkout the path is
+`/Users/dhruv/BombayLabs/MicDrop/dist/MicDrop.app`. This is an Accessibility issue;
+granting Screen Recording or Full Disk Access does not resolve it. MicDrop checks
+trust silently on every start attempt and requests the system prompt at most
+once per denied episode, resetting the guard after trust is observed.
+
+The permission-prompt fix does not itself authorize the new binary. macOS must
+recognize a grant for the current app; the user performs that Settings change.
+See Apple's [designated-requirement explanation](https://developer.apple.com/documentation/technotes/tn3127-inside-code-signing-requirements).
+
+For a stable local development identity that is already installed, set
+`MICDROP_SIGNING_IDENTITY` when building, for example:
+
+```sh
+MICDROP_SIGNING_IDENTITY='Apple Development: Your Name (TEAMID)' ./scripts/bundle.sh
+```
+
+The script uses that identity exactly, verifies the completed signature, and stops
+if signing fails; it never falls back to ad-hoc signing. Switching from ad hoc to
+a stable identity can reduce repeated permission prompts on later rebuilds, but
+macOS does not guarantee that Accessibility grants made before the switch will
+persist. Distributing the app requires the developer's own signing and
+notarization workflow.
 
 ## Meeting system audio
 

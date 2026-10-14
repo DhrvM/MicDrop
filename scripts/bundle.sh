@@ -14,7 +14,16 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "$repo_root/target/release/micdrop" "$bundle/Contents/MacOS/micdrop"
 cp "$repo_root/resources/Info.plist" "$bundle/Contents/Info.plist"
 printf 'APPL????' > "$bundle/Contents/PkgInfo"
-codesign --force --deep --sign - "$bundle"
+if [ "${MICDROP_SIGNING_IDENTITY+x}" = x ]; then
+    signing_identity=$MICDROP_SIGNING_IDENTITY
+else
+    signing_identity=-
+fi
+codesign --force --deep --sign "$signing_identity" "$bundle"
+codesign --verify --deep --strict --verbose=2 "$bundle"
 plutil -lint "$bundle/Contents/Info.plist"
+if [ "$signing_identity" = - ]; then
+    printf 'Warning: this ad-hoc rebuild may require renewing Accessibility for %s\n' "$bundle"
+fi
 printf 'Built %s\n' "$bundle"
 printf 'Launch: open "%s"\n' "$bundle"

@@ -506,7 +506,7 @@ static AXUIElementRef focusedElement(pid_t expectedPid) {
     return (AXUIElementRef)value;
 }
 static BOOL validateTarget(MDTarget *target, char **error) {
-    if (!AXIsProcessTrusted()) { fail(error, @"Accessibility permission is required to insert text"); return NO; }
+    if (!AXIsProcessTrusted()) { fail(error, @"Accessibility is denied for this build. If already enabled, remove and re-add MicDrop.app in Accessibility, then relaunch."); return NO; }
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
     if (!target || front.processIdentifier != target.pid || ![(front.bundleIdentifier ?: @"") isEqualToString:target.bundle]) {
         fail(error, @"The active app changed. Copy the transcript into the intended field."); return NO;
@@ -520,7 +520,7 @@ static BOOL validateTarget(MDTarget *target, char **error) {
 }
 void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
     @autoreleasepool {
-        if (!AXIsProcessTrusted()) { fail(error, @"Enable MicDrop in System Settings → Privacy & Security → Accessibility"); return NULL; }
+        if (!AXIsProcessTrusted()) { fail(error, @"Accessibility is denied for this build. If already enabled, remove and re-add MicDrop.app in Accessibility, then relaunch."); return NULL; }
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
         if (!front || front.processIdentifier == NSProcessInfo.processInfo.processIdentifier) { fail(error, @"Focus an editable field in another app before dictating"); return NULL; }
         AXUIElementRef focused = focusedElement(front.processIdentifier);
