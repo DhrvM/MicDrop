@@ -1,7 +1,7 @@
 use super::*;
 use anyhow::{anyhow, bail, Context};
 use std::ffi::{c_char, c_void, CStr, CString};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 #[repr(C)]
 struct NativeUpdate {
@@ -30,6 +30,12 @@ extern "C" {
     ) -> *mut c_void;
     fn md_release_snapshot(snapshot: *mut c_void);
     fn md_inject_text(snapshot: *mut c_void, text: *const c_char, error: *mut *mut c_char) -> i32;
+    fn md_replace_live_text(
+        snapshot: *mut c_void,
+        text: *const c_char,
+        error: *mut *mut c_char,
+    ) -> i32;
+    fn md_cancel_live_text(snapshot: *mut c_void, error: *mut *mut c_char) -> i32;
     fn md_delete_word(snapshot: *mut c_void, error: *mut *mut c_char) -> i32;
     fn md_copy_text(text: *const c_char, error: *mut *mut c_char) -> i32;
     fn md_accessibility_granted(prompt: i32) -> i32;
@@ -40,14 +46,14 @@ extern "C" {
     fn md_free(value: *mut c_void);
 }
 
-struct NativeSnapshot(*mut c_void);
-// AXUIElement references and the retained immutable snapshot may be accessed
-// across threads. Native calls acquire the current focus again before writing.
+struct NativeSnapshot(Mutex<*mut c_void>);
+// The AX target has mutable live-range state. Serialize native calls across
+// cloned snapshots so the native verification and replacement stay coherent.
 unsafe impl Send for NativeSnapshot {}
 unsafe impl Sync for NativeSnapshot {}
 impl Drop for NativeSnapshot {
     fn drop(&mut self) {
-        unsafe { md_release_snapshot(self.0) }
+        unsafe { md_release_snapshot(*self.0.get_mut().expect("snapshot lock poisoned")) }
     }
 }
 
@@ -164,7 +170,7 @@ pub fn snapshot_focus() -> Result<TargetSnapshot> {
         pid,
         bundle_id,
         window_title,
-        native: Arc::new(NativeSnapshot(ptr)),
+        native: Arc::new(NativeSnapshot(Mutex::new(ptr))),
     })
 }
 
@@ -177,14 +183,40 @@ pub fn inject_text(target: &TargetSnapshot, text: &str) -> Result<()> {
     }
     let text = cstring(text)?;
     let mut error = std::ptr::null_mut();
-    let result = unsafe { md_inject_text(target.native.0, text.as_ptr(), &mut error) };
+    let native = target.native.0.lock().expect("snapshot lock poisoned");
+    let result = unsafe { md_inject_text(*native, text.as_ptr(), &mut error) };
+    native_result(result, error)
+}
+
+/// Replace only the AX range MicDrop inserted during this session. `Unsupported`
+/// means the untouched field can still use normal final insertion; any error means
+/// the target changed and live insertion must stop for this session.
+pub fn replace_live_text(target: &TargetSnapshot, text: &str) -> Result<LiveUpdate> {
+    let text = cstring(text)?;
+    let mut error = std::ptr::null_mut();
+    let native = target.native.0.lock().expect("snapshot lock poisoned");
+    let result = unsafe { md_replace_live_text(*native, text.as_ptr(), &mut error) };
+    match result {
+        1 => Ok(LiveUpdate::Applied),
+        0 => Ok(LiveUpdate::Unsupported),
+        _ => Err(anyhow!(unsafe { take_string(error) })),
+    }
+}
+
+/// Restore the selection captured before a live draft, only while its full field
+/// value and caret still match the text MicDrop most recently wrote.
+pub fn cancel_live_text(target: &TargetSnapshot) -> Result<()> {
+    let mut error = std::ptr::null_mut();
+    let native = target.native.0.lock().expect("snapshot lock poisoned");
+    let result = unsafe { md_cancel_live_text(*native, &mut error) };
     native_result(result, error)
 }
 
 /// User-requested whole-word deletion (Option+Delete), with target validation.
 pub fn delete_word(target: &TargetSnapshot) -> Result<()> {
     let mut error = std::ptr::null_mut();
-    let result = unsafe { md_delete_word(target.native.0, &mut error) };
+    let native = target.native.0.lock().expect("snapshot lock poisoned");
+    let result = unsafe { md_delete_word(*native, &mut error) };
     native_result(result, error)
 }
 pub fn copy_to_clipboard(text: &str) -> Result<()> {

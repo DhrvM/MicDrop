@@ -43,8 +43,13 @@ pub fn recognizer_options(config: &Config) -> RecognizerOptions {
 pub fn api_key() -> Option<String> {
     std::env::var("OPENAI_API_KEY")
         .ok()
-        .filter(|v| !v.trim().is_empty())
-        .or_else(|| platform::keychain_get_api_key().ok().flatten())
+        .and_then(|value| crate::config::configured_api_key(&value))
+        .or_else(|| {
+            platform::keychain_get_api_key()
+                .ok()
+                .flatten()
+                .and_then(|value| crate::config::configured_api_key(&value))
+        })
 }
 
 pub fn editor(config: &Config) -> Option<OpenAiEditor> {
@@ -116,6 +121,41 @@ struct Session {
     preview_pending: bool,
     last_preview: Instant,
     stop_requested: Option<Instant>,
+    live: LiveState,
+    cleanup_queued: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LiveState {
+    /// No AX draft has been written yet; probe on the first completed segment.
+    Pending,
+    /// The focused field contains a range owned and verified by MicDrop.
+    Active,
+    /// The field lacks the AX value/range contract, so retain final-only insertion.
+    Unsupported,
+    /// Focus, text, or caret changed while live insertion was possible. Never retry.
+    Blocked,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FinalWrite {
+    ReplaceLive,
+    InjectFinal,
+    RestoreLive,
+    Skip,
+}
+
+fn final_write(live: LiveState, text: &str) -> FinalWrite {
+    match (live, text.is_empty()) {
+        (LiveState::Active, true) => FinalWrite::RestoreLive,
+        (LiveState::Active, false) => FinalWrite::ReplaceLive,
+        (LiveState::Unsupported | LiveState::Pending, false) => FinalWrite::InjectFinal,
+        _ => FinalWrite::Skip,
+    }
+}
+
+fn live_status() -> String {
+    "Dictating in the focused field…".into()
 }
 
 pub fn launch(config: Config, config_path: PathBuf) -> Result<()> {
@@ -329,23 +369,54 @@ fn control(
                 UserAction::Quit => {
                     if let Some(mut active) = session.take() {
                         let _ = stop_session(&mut active, &mut VecDeque::new());
-                        active.journal.fail("Application closed before insertion")?;
+                        let message = match platform::cancel_live_text(&active.target) {
+                            Ok(()) => {
+                                if active.live == LiveState::Active {
+                                    active.journal.enable_auto_retry()?;
+                                }
+                                "Application closed before insertion".into()
+                            }
+                            Err(error) => {
+                                active.journal.disable_auto_retry()?;
+                                format!("Application closed; live draft may remain: {error}")
+                            }
+                        };
+                        active.journal.fail(message)?;
                     }
                     return Ok(());
                 }
                 UserAction::Cancel => {
                     if let Some(mut active) = session.take() {
                         let _ = stop_session(&mut active, &mut VecDeque::new());
+                        let restore_error = if active.live == LiveState::Active {
+                            platform::cancel_live_text(&active.target).err()
+                        } else {
+                            None
+                        };
+                        if active.live == LiveState::Active {
+                            if restore_error.is_some() {
+                                active.journal.disable_auto_retry()?;
+                            } else {
+                                active.journal.enable_auto_retry()?;
+                            }
+                        }
                         active
                             .journal
                             .fail("Dictation cancelled; available for retry")?;
+                        if let Some(error) = restore_error {
+                            state.error = Some(format!(
+                                "Cancelled. The live draft may remain because restoration was unsafe: {error}. Use Copy to recover the transcript."
+                            ));
+                        }
                     }
                     jobs.clear();
                     let _ = edit_tx.send(None);
                     state.recording = false;
                     state.busy = false;
                     state.rms = 0.0;
-                    state.error = Some("Cancelled. Audio is available for retry.".into());
+                    if state.error.is_none() {
+                        state.error = Some("Cancelled. Audio is available for retry.".into());
+                    }
                 }
                 UserAction::Copy => {
                     if !last_text.is_empty() {
@@ -439,6 +510,8 @@ fn control(
                             preview_pending: false,
                             last_preview: Instant::now(),
                             stop_requested: None,
+                            live: LiveState::Pending,
+                            cleanup_queued: false,
                         };
                         if let Some((_, audio)) = retry_audio {
                             active.journal.append_audio(&audio)?;
@@ -564,11 +637,14 @@ fn control(
                     ready = true;
                     state.busy = false;
                     state.transcript = Some("Hold ⌃⌥Space to dictate; release to finish".into());
-                    if recovery::list(&recovery_dir)?
-                        .iter()
-                        .any(|r| r.needs_retry())
-                    {
+                    let saved = recovery::list(&recovery_dir)?;
+                    if saved.iter().any(|r| r.needs_retry()) {
                         state.error = Some("An interrupted dictation was saved. Focus its destination and choose Retry.".into());
+                    } else if saved.iter().any(|r| {
+                        matches!(r.status.as_str(), "recording" | "processing" | "failed")
+                            && !r.auto_retry_allowed
+                    }) {
+                        state.error = Some("A live draft may remain in its field. Its audio was saved for recovery, but retry insertion is disabled.".into());
                     }
                 }
                 SttEvent::Failed(error) => {
@@ -588,11 +664,59 @@ fn control(
                                 if let Ok(transcript) = result {
                                     let mut partial = active.raw.clone();
                                     append_transcript(&mut partial, &transcript.text, 0);
-                                    state.transcript = Some(
-                                        text_engine
-                                            .process(&partial, level(&config), &active.context)
-                                            .text,
+                                    let processed = text_engine.process(
+                                        &partial,
+                                        level(&config),
+                                        &active.context,
                                     );
+                                    if processed.text.is_empty() {
+                                        continue;
+                                    }
+                                    last_text = processed.text.clone();
+                                    // Keep the current draft copyable after a crash, including
+                                    // sessions where live insertion is later blocked.
+                                    active.journal.record.final_text = processed.text.clone();
+                                    active.journal.persist()?;
+                                    match active.live {
+                                        LiveState::Pending | LiveState::Active => {
+                                            if active.live == LiveState::Pending {
+                                                // Persist before the first AX write so a crash can
+                                                // never retry into a field that may hold a draft.
+                                                active.journal.disable_auto_retry()?;
+                                                if let Some(source) = active.retry_source.as_deref()
+                                                {
+                                                    recovery::disable_auto_retry(
+                                                        &recovery_dir,
+                                                        source,
+                                                    )?;
+                                                }
+                                            }
+                                            match platform::replace_live_text(
+                                                &active.target,
+                                                &processed.text,
+                                            ) {
+                                                Ok(platform::LiveUpdate::Applied) => {
+                                                    active.live = LiveState::Active;
+                                                    state.transcript = Some(live_status());
+                                                }
+                                                Ok(platform::LiveUpdate::Unsupported) => {
+                                                    active.live = LiveState::Unsupported;
+                                                    active.journal.enable_auto_retry()?;
+                                                    state.transcript = Some(processed.text);
+                                                }
+                                                Err(error) => {
+                                                    active.live = LiveState::Blocked;
+                                                    let _ = active.journal.disable_auto_retry();
+                                                    state.transcript = Some("Automatic insertion paused. Use Copy to preserve the transcript.".into());
+                                                    state.error = Some(error.to_string());
+                                                }
+                                            }
+                                        }
+                                        LiveState::Unsupported => {
+                                            state.transcript = Some(processed.text)
+                                        }
+                                        LiveState::Blocked => {}
+                                    }
                                     if active.journal.record.first_preview_ms.is_none() {
                                         active.journal.record.first_preview_ms =
                                             Some(active.started.elapsed().as_millis() as u64);
@@ -623,16 +747,48 @@ fn control(
                                         level(&config),
                                         &active.context,
                                     );
-                                    state.transcript = Some(processed.text.clone());
+                                    last_text = processed.text.clone();
                                     active.journal.record.raw_text = active.raw.clone();
+                                    active.journal.record.final_text = processed.text.clone();
                                     active.journal.persist()?;
-                                    let _ = edit_tx.send(Some(EditJob {
-                                        generation: id,
-                                        revision: active.revision,
-                                        text: processed.text,
-                                        protected: processed.snippet_expanded,
-                                        context: active.context.clone(),
-                                    }));
+                                    match active.live {
+                                        LiveState::Pending | LiveState::Active => {
+                                            if active.live == LiveState::Pending {
+                                                active.journal.disable_auto_retry()?;
+                                                if let Some(source) = active.retry_source.as_deref()
+                                                {
+                                                    recovery::disable_auto_retry(
+                                                        &recovery_dir,
+                                                        source,
+                                                    )?;
+                                                }
+                                            }
+                                            match platform::replace_live_text(
+                                                &active.target,
+                                                &processed.text,
+                                            ) {
+                                                Ok(platform::LiveUpdate::Applied) => {
+                                                    active.live = LiveState::Active;
+                                                    state.transcript = Some(live_status());
+                                                }
+                                                Ok(platform::LiveUpdate::Unsupported) => {
+                                                    active.live = LiveState::Unsupported;
+                                                    active.journal.enable_auto_retry()?;
+                                                    state.transcript = Some(processed.text.clone());
+                                                }
+                                                Err(error) => {
+                                                    active.live = LiveState::Blocked;
+                                                    let _ = active.journal.disable_auto_retry();
+                                                    state.transcript = Some("Automatic insertion paused. Use Copy to preserve the transcript.".into());
+                                                    state.error = Some(error.to_string());
+                                                }
+                                            }
+                                        }
+                                        LiveState::Unsupported => {
+                                            state.transcript = Some(processed.text.clone())
+                                        }
+                                        LiveState::Blocked => {}
+                                    }
                                 }
                             }
                             Err(error) => {
@@ -648,21 +804,55 @@ fn control(
                 .as_mut()
                 .filter(|s| s.generation == edit.generation && s.revision == edit.revision)
             {
-                state.transcript = Some(edit.outcome.text.clone());
+                if active.live != LiveState::Active && active.live != LiveState::Blocked {
+                    state.transcript = Some(edit.outcome.text.clone());
+                }
                 active.edited = Some(edit);
             }
         }
         if let Some(error) = failure {
+            let mut reported_error = error.clone();
             if let Some(mut active) = session.take() {
                 let _ = stop_session(&mut active, &mut VecDeque::new());
+                let error = match platform::cancel_live_text(&active.target) {
+                    Ok(()) => {
+                        if active.live == LiveState::Active {
+                            active.journal.enable_auto_retry()?;
+                        }
+                        error
+                    }
+                    Err(rollback) => {
+                        active.journal.disable_auto_retry()?;
+                        format!("{error}; live draft may remain because restoration was unsafe: {rollback}")
+                    }
+                };
                 active.journal.fail(&error)?;
+                reported_error = error;
             }
             jobs.clear();
             let _ = edit_tx.send(None);
-            state.error = Some(error);
+            state.error = Some(reported_error);
             state.recording = false;
             state.busy = false;
             state.rms = 0.0;
+        }
+
+        // Remote cleanup runs only once, after the audio has stopped. Earlier
+        // revisions are already visible through the local deterministic engine;
+        // this prevents an old LLM reply from erasing a newer live partial.
+        if let Some(active) = session
+            .as_mut()
+            .filter(|s| s.stopped && s.pending == 0 && s.revision > 0 && !s.cleanup_queued)
+        {
+            let processed = text_engine.process(&active.raw, level(&config), &active.context);
+            active.cleanup_queued = true;
+            let _ = edit_tx.send(Some(EditJob {
+                generation: active.generation,
+                revision: active.revision,
+                text: processed.text,
+                protected: processed.snippet_expanded,
+                context: active.context.clone(),
+            }));
         }
 
         let finished = session.as_ref().is_some_and(|active| {
@@ -686,11 +876,25 @@ fn control(
                 last_text = text.clone();
             }
             active.journal.record.final_text = text.clone();
-            match if text.is_empty() {
-                Ok(())
-            } else {
-                platform::inject_text(&active.target, &text)
-            } {
+            let final_write = final_write(active.live, &text);
+            let result = match final_write {
+                FinalWrite::ReplaceLive => match platform::replace_live_text(&active.target, &text) {
+                    Ok(platform::LiveUpdate::Applied) => Ok(()),
+                    Ok(platform::LiveUpdate::Unsupported) => Err(anyhow::anyhow!(
+                        "The focused field stopped supporting its live text range; automatic insertion was stopped to avoid a duplicate"
+                    )),
+                    Err(error) => Err(error),
+                },
+                FinalWrite::InjectFinal => platform::inject_text(&active.target, &text),
+                FinalWrite::RestoreLive => platform::cancel_live_text(&active.target),
+                // A blocked live session must never fall back to final insertion:
+                // its field could already contain a partial draft or user edits.
+                FinalWrite::Skip if active.live == LiveState::Blocked => Err(anyhow::anyhow!(
+                    "Automatic insertion was stopped after the field changed; the transcript was saved for Copy only"
+                )),
+                FinalWrite::Skip => Ok(()),
+            };
+            match result {
                 Ok(()) => {
                     active.journal.record.stop_to_insert_ms = active
                         .stop_requested
@@ -708,7 +912,15 @@ fn control(
                 }
                 Err(error) => {
                     active.journal.fail(error.to_string())?;
-                    state.error = Some(format!("Text saved but could not be inserted: {error}. Use Copy or focus the field and Retry."));
+                    let recovery =
+                        if active.live == LiveState::Active || active.live == LiveState::Blocked {
+                            "Use Copy; automatic retry insertion is disabled."
+                        } else {
+                            "Use Copy or focus the field and Retry."
+                        };
+                    state.error = Some(format!(
+                        "Text saved but could not be inserted: {error}. {recovery}"
+                    ));
                 }
             }
             state.recording = false;
@@ -716,6 +928,8 @@ fn control(
             state.rms = 0.0;
             state.transcript = Some(if text.is_empty() {
                 "No speech detected".into()
+            } else if final_write == FinalWrite::ReplaceLive {
+                "Dictation complete in the focused field.".into()
             } else {
                 text
             });
@@ -758,5 +972,20 @@ mod tests {
         append_transcript(&mut text, "Hello", 400);
         append_transcript(&mut text, "world!", 1200);
         assert_eq!(text, "Hello, world!");
+    }
+
+    #[test]
+    fn live_finalization_replaces_once_and_never_falls_back_after_interference() {
+        assert_eq!(
+            final_write(LiveState::Active, "final"),
+            FinalWrite::ReplaceLive
+        );
+        assert_eq!(final_write(LiveState::Active, ""), FinalWrite::RestoreLive);
+        assert_eq!(
+            final_write(LiveState::Unsupported, "final"),
+            FinalWrite::InjectFinal
+        );
+        assert_eq!(final_write(LiveState::Pending, ""), FinalWrite::Skip);
+        assert_eq!(final_write(LiveState::Blocked, "final"), FinalWrite::Skip);
     }
 }

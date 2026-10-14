@@ -1,5 +1,6 @@
 mod config;
 mod controller;
+mod preview;
 mod recording;
 mod recovery;
 mod summary;
@@ -113,6 +114,8 @@ enum Command {
         #[arg(long)]
         output: Option<PathBuf>,
     },
+    /// Open the notch panel with sample states. Does not load speech models.
+    Preview,
 }
 
 #[derive(Subcommand)]
@@ -157,6 +160,7 @@ enum RecoveryAction {
 }
 
 fn main() {
+    config::load_project_env();
     if let Err(error) = run(Cli::parse()) {
         eprintln!("MicDrop: {error:#}");
         std::process::exit(1);
@@ -319,6 +323,16 @@ fn run(cli: Cli) -> Result<()> {
                     std::fs::remove_dir_all(root.join(id))?;
                 }
                 RecoveryAction::Retry { id, copy, inject } => {
+                    uuid::Uuid::parse_str(&id).context("Recovery ID must be a UUID")?;
+                    let record = recovery::list(&root)?
+                        .into_iter()
+                        .find(|record| record.id == id)
+                        .context("No saved dictation exists with that ID")?;
+                    if inject && !record.auto_retry_allowed {
+                        bail!(
+                            "This dictation may already have a live draft in its original field. It can be copied, but automatic retry insertion is disabled"
+                        );
+                    }
                     let target = if inject {
                         Some(platform::snapshot_focus()?)
                     } else {
@@ -359,6 +373,7 @@ fn run(cli: Cli) -> Result<()> {
             summarize,
             output.as_deref(),
         ),
+        Command::Preview => preview::run(),
         Command::Summarize { input, output } => {
             let result = runtime()?.block_on(summary::summarize(
                 &config,

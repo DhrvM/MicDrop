@@ -31,23 +31,133 @@ void md_free(void *value) { free(value); }
 - (BOOL)canBecomeMainWindow { return NO; }
 @end
 
+/// A transparent click-through window used only to draw around the system cursor.
+@interface MDCursorPanel : NSPanel
+@end
+@implementation MDCursorPanel
+- (BOOL)canBecomeKeyWindow { return NO; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+@interface MDCursorGlowView : NSView
+@end
+@implementation MDCursorGlowView
+- (BOOL)isOpaque { return NO; }
+- (BOOL)mouseDownCanMoveWindow { return NO; }
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+    if (!context) return;
+    BOOL reduceMotion = NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    CGFloat rotation = reduceMotion ? 0 : CFAbsoluteTimeGetCurrent() * 0.16;
+    NSPoint center = NSMakePoint(NSMidX(self.bounds), NSMidY(self.bounds));
+    CGFloat radius = MIN(self.bounds.size.width, self.bounds.size.height) / 2.0 - 5;
+    const NSUInteger segments = 96;
+    CGContextSaveGState(context);
+    CGContextSetLineWidth(context, 2.0);
+    CGContextSetLineCap(context, kCGLineCapRound);
+    CGFloat segmentAngle = (2.0 * M_PI) / segments;
+    for (NSUInteger index = 0; index < segments; index++) {
+        CGFloat start = ((CGFloat)index / segments + rotation) * 2.0 * M_PI;
+        CGFloat end = start + segmentAngle + 0.012;
+        CGFloat hue = (CGFloat)index / segments;
+        NSColor *color = [NSColor colorWithHue:hue saturation:0.9 brightness:1 alpha:0.78];
+        CGContextSetShadowWithColor(context, CGSizeZero, 7, [color colorWithAlphaComponent:0.55].CGColor);
+        CGContextSetStrokeColorWithColor(context, color.CGColor);
+        CGContextBeginPath(context);
+        CGContextAddArc(context, center.x, center.y, radius, start, end, false);
+        CGContextStrokePath(context);
+    }
+    CGContextRestoreGState(context);
+}
+@end
+
+@class MDDelegate;
+
+/// Labels ignore clicks so the compact chin can receive them.
+@interface MDPassLabel : NSTextField
+@end
+@implementation MDPassLabel
+- (NSView *)hitTest:(NSPoint)point { (void)point; return nil; }
+@end
+
+@interface MDNotchView : NSView
+@property (weak) MDDelegate *owner;
+@property CGFloat cornerRadius;
+@property BOOL squareTop;
+@end
+
 @interface MDDelegate : NSObject <NSApplicationDelegate>
 @property void *context;
 @property MDAction action;
 @property MDPoll poll;
 @property (strong) NSStatusItem *statusItem;
 @property (strong) MDPanel *panel;
+@property (strong) MDCursorPanel *cursorPanel;
+@property (strong) MDCursorGlowView *cursorGlowView;
+@property (strong) MDNotchView *notchView;
+@property (strong) NSTextField *compactLabel;
 @property (strong) NSTextField *statusLabel;
 @property (strong) NSTextField *timerLabel;
 @property (strong) NSTextField *preview;
 @property (strong) NSButton *toggleButton;
+@property (strong) NSButton *clipboardButton;
 @property (strong) NSButton *retryButton;
-@property (strong) NSSlider *opacitySlider;
+@property (strong) NSButton *cancelButton;
 @property (strong) NSTimer *pollTimer;
+@property (strong) NSTimer *cursorTimer;
+@property BOOL hovered;
+@property BOOL expanded;
+@property BOOL busy;
+@property BOOL hasError;
+@property BOOL cursorSessionActive;
 @property EventHotKeyRef hotkey;
 @property EventHandlerRef hotkeyHandler;
 @property BOOL recording;
+- (void)noteHover:(BOOL)inside;
+- (void)layoutNotchAnimated:(BOOL)animated;
+- (void)updateCursorIndicator:(NSTimer *)timer;
+- (void)setCursorIndicatorVisible:(BOOL)visible;
+- (void)toggle:(id)sender;
 @end
+
+@implementation MDNotchView
+- (BOOL)isOpaque { return NO; }
+- (void)drawRect:(NSRect)dirtyRect {
+    (void)dirtyRect;
+    [[NSColor blackColor] setFill];
+    NSRect bounds = self.bounds;
+    CGFloat radius = MIN(self.cornerRadius, MIN(bounds.size.width, bounds.size.height) / 2.0);
+    NSBezierPath *path;
+    if (self.squareTop) {
+        path = [NSBezierPath bezierPath];
+        [path moveToPoint:NSMakePoint(0, NSMaxY(bounds))];
+        [path lineToPoint:NSMakePoint(NSMaxX(bounds), NSMaxY(bounds))];
+        [path lineToPoint:NSMakePoint(NSMaxX(bounds), radius)];
+        [path appendBezierPathWithArcFromPoint:NSMakePoint(NSMaxX(bounds), 0) toPoint:NSMakePoint(NSMaxX(bounds) - radius, 0) radius:radius];
+        [path lineToPoint:NSMakePoint(radius, 0)];
+        [path appendBezierPathWithArcFromPoint:NSMakePoint(0, 0) toPoint:NSMakePoint(0, radius) radius:radius];
+        [path closePath];
+    } else {
+        path = [NSBezierPath bezierPathWithRoundedRect:bounds xRadius:radius yRadius:radius];
+    }
+    [path fill];
+}
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    for (NSTrackingArea *area in self.trackingAreas.copy) [self removeTrackingArea:area];
+    NSTrackingArea *area = [[NSTrackingArea alloc] initWithRect:self.bounds options:NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways | NSTrackingInVisibleRect owner:self userInfo:nil];
+    [self addTrackingArea:area];
+}
+- (void)mouseEntered:(NSEvent *)event { (void)event; [self.owner noteHover:YES]; }
+- (void)mouseExited:(NSEvent *)event { (void)event; [self.owner noteHover:NO]; }
+- (void)mouseDown:(NSEvent *)event {
+    (void)event;
+    if (!self.owner.expanded) [self.owner toggle:nil];
+}
+@end
+
 static __weak MDDelegate *activeDelegate;
 
 static OSStatus hotkeyHandler(EventHandlerCallRef next, EventRef event, void *context) {
@@ -61,7 +171,7 @@ static OSStatus hotkeyHandler(EventHandlerCallRef next, EventRef event, void *co
 }
 
 static NSTextField *label(NSString *text, NSRect frame, CGFloat size) {
-    NSTextField *view = [NSTextField labelWithString:text];
+    NSTextField *view = [MDPassLabel labelWithString:text];
     view.frame = frame;
     view.font = [NSFont systemFontOfSize:size];
     return view;
@@ -104,46 +214,155 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     [menu addItem:quit];
     self.statusItem.menu = menu;
 
-    NSRect screen = NSScreen.mainScreen.visibleFrame;
-    NSRect frame = NSMakeRect(NSMidX(screen) - 170, NSMinY(screen) + 28, 340, 166);
-    self.panel = [[MDPanel alloc] initWithContentRect:frame styleMask:NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskTitled | NSWindowStyleMaskUtilityWindow backing:NSBackingStoreBuffered defer:NO];
-    self.panel.title = @"MicDrop";
+    self.panel = [[MDPanel alloc] initWithContentRect:NSMakeRect(0, 0, 180, 32) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskFullSizeContentView backing:NSBackingStoreBuffered defer:NO];
     self.panel.floatingPanel = YES;
     self.panel.level = NSFloatingWindowLevel;
     self.panel.hidesOnDeactivate = NO;
     self.panel.becomesKeyOnlyIfNeeded = YES;
-    self.panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
-    self.panel.movableByWindowBackground = YES;
+    self.panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
+    self.panel.movableByWindowBackground = NO;
     self.panel.releasedWhenClosed = NO;
-    self.panel.alphaValue = 0.92;
-    NSView *content = self.panel.contentView;
-    self.statusLabel = label(@"Ready · ⌃⌥Space", NSMakeRect(14, 128, 245, 22), 13);
+    self.panel.opaque = NO;
+    self.panel.backgroundColor = NSColor.clearColor;
+    self.panel.hasShadow = YES;
+    self.panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    self.notchView = [MDNotchView new];
+    self.notchView.owner = self;
+    self.notchView.cornerRadius = 16;
+    self.panel.contentView = self.notchView;
+
+    // A separate, transparent click-through panel draws a halo around the
+    // system pointer during recording and cleanup.
+    self.cursorPanel = [[MDCursorPanel alloc] initWithContentRect:NSMakeRect(0, 0, 34, 34)
+                                                       styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+                                                         backing:NSBackingStoreBuffered defer:NO];
+    self.cursorPanel.floatingPanel = YES;
+    self.cursorPanel.level = NSStatusWindowLevel;
+    self.cursorPanel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
+    self.cursorPanel.ignoresMouseEvents = YES;
+    self.cursorPanel.hasShadow = NO;
+    self.cursorPanel.opaque = NO;
+    self.cursorPanel.backgroundColor = NSColor.clearColor;
+    self.cursorPanel.animationBehavior = NSWindowAnimationBehaviorNone;
+    self.cursorGlowView = [MDCursorGlowView new];
+    self.cursorGlowView.frame = NSMakeRect(0, 0, 34, 34);
+    self.cursorPanel.contentView = self.cursorGlowView;
+    [self.cursorPanel orderOut:nil];
+    self.compactLabel = label(@"● Ready", NSZeroRect, 12);
+    self.compactLabel.alignment = NSTextAlignmentCenter;
+    self.compactLabel.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
+    self.compactLabel.textColor = NSColor.whiteColor;
+    self.compactLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.statusLabel = label(@"Ready", NSZeroRect, 13);
     self.statusLabel.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    [content addSubview:self.statusLabel];
-    self.timerLabel = label(@"00:00", NSMakeRect(267, 128, 60, 22), 13);
+    self.statusLabel.textColor = NSColor.whiteColor;
+    self.timerLabel = label(@"00:00", NSZeroRect, 13);
+    self.timerLabel.alignment = NSTextAlignmentRight;
     self.timerLabel.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular];
-    [content addSubview:self.timerLabel];
-    self.preview = label(@"Local speech recognition. Your words stay on this Mac until cleanup.", NSMakeRect(14, 75, 310, 46), 11);
+    self.timerLabel.textColor = NSColor.whiteColor;
+    self.preview = label(@"Hover the notch, or hold ⌃⌥Space.", NSZeroRect, 12);
     self.preview.maximumNumberOfLines = 3;
     self.preview.lineBreakMode = NSLineBreakByTruncatingTail;
-    self.preview.textColor = NSColor.secondaryLabelColor;
-    [content addSubview:self.preview];
-    self.toggleButton = button(@"Start", NSMakeRect(8, 39, 83, 30), self, @selector(toggle:));
-    [content addSubview:self.toggleButton];
-    [content addSubview:button(@"Copy", NSMakeRect(95, 39, 76, 30), self, @selector(copy:))];
-    self.retryButton = button(@"Retry", NSMakeRect(175, 39, 76, 30), self, @selector(retry:));
-    [content addSubview:self.retryButton];
-    [content addSubview:button(@"Cancel", NSMakeRect(255, 39, 78, 30), self, @selector(cancel:))];
-    [content addSubview:label(@"Opacity", NSMakeRect(14, 11, 60, 18), 10)];
-    self.opacitySlider = [NSSlider sliderWithValue:0.92 minValue:0.25 maxValue:1.0 target:self action:@selector(opacity:)];
-    self.opacitySlider.frame = NSMakeRect(77, 10, 248, 19);
-    self.opacitySlider.continuous = YES;
-    [content addSubview:self.opacitySlider];
+    self.preview.textColor = [NSColor colorWithWhite:1 alpha:0.72];
+    self.toggleButton = button(@"Start", NSZeroRect, self, @selector(toggle:));
+    self.clipboardButton = button(@"Copy", NSZeroRect, self, @selector(copy:));
+    self.retryButton = button(@"Retry", NSZeroRect, self, @selector(retry:));
+    self.cancelButton = button(@"Cancel", NSZeroRect, self, @selector(cancel:));
+    for (NSView *view in @[self.compactLabel, self.statusLabel, self.timerLabel, self.preview, self.toggleButton, self.clipboardButton, self.retryButton, self.cancelButton]) {
+        [self.notchView addSubview:view];
+    }
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(screenChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
+    [self layoutNotchAnimated:NO];
     [self.panel orderFrontRegardless];
     self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:self.pollTimer forMode:NSRunLoopCommonModes];
+    self.cursorTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 30.0 target:self selector:@selector(updateCursorIndicator:) userInfo:nil repeats:YES];
+    [[NSRunLoop mainRunLoop] addTimer:self.cursorTimer forMode:NSRunLoopCommonModes];
+}
+- (NSScreen *)notchScreen {
+    if (@available(macOS 12.0, *)) {
+        for (NSScreen *screen in NSScreen.screens) {
+            if (screen.safeAreaInsets.top > 1 && screen.auxiliaryTopLeftArea.size.width > 1 && screen.auxiliaryTopRightArea.size.width > 1) return screen;
+        }
+    }
+    return NSScreen.mainScreen ?: NSScreen.screens.firstObject;
+}
+- (void)screenChanged:(NSNotification *)notification { (void)notification; [self layoutNotchAnimated:NO]; }
+- (void)noteHover:(BOOL)inside {
+    if (!inside && self.panel && NSPointInRect(NSEvent.mouseLocation, self.panel.frame)) return;
+    if (self.hovered == inside) return;
+    self.hovered = inside;
+    [self layoutNotchAnimated:YES];
+}
+- (void)layoutNotchAnimated:(BOOL)animated {
+    NSScreen *screen = [self notchScreen];
+    if (!screen || !self.panel) return;
+    BOOL fused = NO;
+    CGFloat notchWidth = 188;
+    CGFloat centerX = NSMidX(screen.frame);
+    if (@available(macOS 12.0, *)) {
+        CGFloat left = screen.auxiliaryTopLeftArea.size.width;
+        CGFloat right = screen.auxiliaryTopRightArea.size.width;
+        CGFloat width = screen.frame.size.width - left - right;
+        if (screen.safeAreaInsets.top > 1 && width >= 80 && width <= 420) {
+            fused = YES;
+            notchWidth = width;
+            centerX = NSMinX(screen.frame) + left + width / 2.0;
+        }
+    }
+    BOOL open = self.hovered || self.recording || self.busy || self.hasError;
+    self.expanded = open;
+    CGFloat panelWidth = open ? 340 : (fused ? notchWidth : 168);
+    CGFloat panelHeight = open ? 156 : 32;
+    CGFloat top = NSMaxY(screen.visibleFrame);
+    NSRect frame = NSMakeRect(round(centerX - panelWidth / 2.0), round(top - panelHeight), panelWidth, panelHeight);
+    self.notchView.squareTop = fused;
+    self.notchView.cornerRadius = open ? 18 : MIN(16, panelHeight / 2.0);
+    self.compactLabel.hidden = open;
+    self.statusLabel.hidden = !open;
+    self.timerLabel.hidden = !open;
+    self.preview.hidden = !open;
+    self.toggleButton.hidden = !open;
+    self.clipboardButton.hidden = !open;
+    self.retryButton.hidden = !open;
+    self.cancelButton.hidden = !open;
+    self.compactLabel.frame = NSMakeRect(8, 4, panelWidth - 16, panelHeight - 8);
+    self.statusLabel.frame = NSMakeRect(16, panelHeight - 34, panelWidth - 108, 20);
+    self.timerLabel.frame = NSMakeRect(panelWidth - 86, panelHeight - 34, 70, 20);
+    self.preview.frame = NSMakeRect(16, 48, panelWidth - 32, 58);
+    self.toggleButton.frame = NSMakeRect(12, 12, 74, 28);
+    self.clipboardButton.frame = NSMakeRect(92, 12, 74, 28);
+    self.retryButton.frame = NSMakeRect(172, 12, 74, 28);
+    self.cancelButton.frame = NSMakeRect(252, 12, 76, 28);
+    if (NSEqualRects(self.panel.frame, frame)) {
+        [self.notchView setNeedsDisplay:YES];
+        return;
+    }
+    if (!animated) {
+        [self.panel setFrame:frame display:YES];
+    } else {
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
+            context.duration = 0.2;
+            [self.panel.animator setFrame:frame display:YES];
+        } completionHandler:nil];
+    }
+    [self.notchView setNeedsDisplay:YES];
 }
 - (void)tick:(NSTimer *)timer { (void)timer; if (self.poll) self.poll(self.context); }
+- (void)setCursorIndicatorVisible:(BOOL)visible {
+    if (visible && !self.cursorPanel.visible) [self.cursorPanel orderFrontRegardless];
+    else if (!visible && self.cursorPanel.visible) [self.cursorPanel orderOut:nil];
+}
+- (void)updateCursorIndicator:(NSTimer *)timer {
+    (void)timer;
+    BOOL active = self.cursorSessionActive && (self.recording || self.busy);
+    [self setCursorIndicatorVisible:active];
+    if (!active) return;
+    NSPoint pointer = NSEvent.mouseLocation;
+    NSRect frame = NSMakeRect(round(pointer.x - 17), round(pointer.y - 17), 34, 34);
+    [self.cursorPanel setFrame:frame display:NO];
+    [self.cursorGlowView setNeedsDisplay:YES];
+}
 - (void)toggle:(id)sender { (void)sender; if (self.action) self.action(self.context, 0, 0); }
 - (void)copy:(id)sender { (void)sender; if (self.action) self.action(self.context, 1, 0); }
 - (void)retry:(id)sender { (void)sender; if (self.action) self.action(self.context, 2, 0); }
@@ -151,11 +370,11 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
 - (void)deleteWord:(id)sender { (void)sender; if (self.action) self.action(self.context, 3, 0); }
 - (void)showPanel:(id)sender {
     (void)sender;
-    if (self.panel.visible) [self.panel orderOut:nil]; else [self.panel orderFrontRegardless];
-}
-- (void)opacity:(NSSlider *)sender {
-    self.panel.alphaValue = sender.doubleValue;
-    if (self.action) self.action(self.context, 5, sender.doubleValue);
+    if (self.panel.visible) [self.panel orderOut:nil];
+    else {
+        [self layoutNotchAnimated:NO];
+        [self.panel orderFrontRegardless];
+    }
 }
 - (void)quit:(id)sender {
     (void)sender;
@@ -189,6 +408,9 @@ int md_run_ui(void *context, MDAction action, MDPoll poll, char **error) {
         }
         [NSApp run];
         [delegate.pollTimer invalidate];
+        [delegate.cursorTimer invalidate];
+        [delegate.cursorPanel orderOut:nil];
+        [delegate.cursorPanel close];
         [delegate.panel close];
         [[NSStatusBar systemStatusBar] removeStatusItem:delegate.statusItem];
         UnregisterEventHotKey(delegate.hotkey);
@@ -202,36 +424,37 @@ void md_update_ui(const MDUpdate *update) {
     MDDelegate *delegate = activeDelegate;
     if (!delegate || !update) return;
     BOOL wasRecording = delegate.recording;
+    BOOL wasOpen = delegate.expanded;
     delegate.recording = update->recording != 0;
-    delegate.statusLabel.stringValue = update->recording ? @"● Listening" : update->busy ? @"Cleaning up…" : @"Ready · ⌃⌥Space";
-    delegate.statusLabel.textColor = update->recording ? NSColor.systemRedColor : NSColor.labelColor;
-    delegate.statusItem.button.title = update->recording ? @"● MicDrop" : @"MicDrop";
-    delegate.toggleButton.title = update->recording ? @"Stop" : @"Start";
-    delegate.toggleButton.enabled = !update->busy || update->recording;
-    delegate.retryButton.enabled = !update->busy && !update->recording;
+    delegate.busy = update->busy != 0;
+    if (delegate.recording) delegate.cursorSessionActive = YES;
+    else if (!delegate.busy) delegate.cursorSessionActive = NO;
+    NSString *status = delegate.recording ? @"● Listening" : delegate.busy ? @"Cleaning up…" : @"Ready";
+    delegate.statusLabel.stringValue = status;
+    delegate.statusLabel.textColor = delegate.recording ? NSColor.systemRedColor : NSColor.whiteColor;
+    delegate.compactLabel.stringValue = delegate.recording ? @"● Live" : delegate.busy ? @"● Wait" : @"● Ready";
+    delegate.compactLabel.textColor = delegate.recording ? NSColor.systemRedColor : NSColor.whiteColor;
+    delegate.statusItem.button.title = delegate.recording ? @"● MicDrop" : @"MicDrop";
+    delegate.toggleButton.title = delegate.recording ? @"Stop" : @"Start";
+    delegate.toggleButton.enabled = !delegate.busy || delegate.recording;
+    delegate.retryButton.enabled = !delegate.busy && !delegate.recording;
     unsigned long seconds = (unsigned long)fmax(0, isfinite(update->elapsed_seconds) ? update->elapsed_seconds : 0);
     delegate.timerLabel.stringValue = [NSString stringWithFormat:@"%02lu:%02lu", seconds / 60, seconds % 60];
     if (update->transcript) delegate.preview.stringValue = [NSString stringWithUTF8String:update->transcript] ?: @"";
-    delegate.preview.textColor = NSColor.secondaryLabelColor;
+    delegate.preview.textColor = [NSColor colorWithWhite:1 alpha:0.72];
+    delegate.hasError = NO;
     if (update->error) {
         NSString *error = [NSString stringWithUTF8String:update->error] ?: @"";
         if (error.length) {
+            delegate.hasError = YES;
             delegate.preview.stringValue = error;
             delegate.preview.textColor = NSColor.systemOrangeColor;
             [delegate.panel orderFrontRegardless];
-        } else delegate.preview.textColor = NSColor.secondaryLabelColor;
+        }
     }
-    if (update->opacity >= 0 && isfinite(update->opacity)) {
-        delegate.panel.alphaValue = fmin(1, fmax(0.25, update->opacity));
-        delegate.opacitySlider.doubleValue = delegate.panel.alphaValue;
-    }
+    BOOL open = delegate.hovered || delegate.recording || delegate.busy || delegate.hasError;
+    if (open != wasOpen) [delegate layoutNotchAnimated:YES];
     if (update->recording && !wasRecording) [delegate.panel orderFrontRegardless];
-    float amplitude = isfinite(update->rms) ? fmin(1, fmax(0, update->rms) * 5) : 0;
-    CGFloat width = 340 + (update->recording ? amplitude * 20 : 0);
-    NSRect frame = delegate.panel.frame;
-    frame.origin.x -= (width - frame.size.width) / 2;
-    frame.size.width = width;
-    [delegate.panel setFrame:frame display:YES];
 }
 
 // The focused AX element itself is retained, not just the foreground PID. This
@@ -243,6 +466,12 @@ void md_update_ui(const MDUpdate *update) {
 @property NSRange selection;
 @property BOOL hasSelection;
 @property (copy) NSString *originalValue;
+@property (copy) NSString *originalSelectedText;
+@property (copy) NSString *liveExpectedValue;
+@property NSRange liveRange;
+@property NSRange liveCaret;
+@property BOOL liveStarted;
+@property BOOL liveWriteAttempted;
 @end
 @implementation MDTarget
 - (void)dealloc { if (_element) CFRelease(_element); }
@@ -315,7 +544,12 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
         target.hasSelection = selectedRange(focused,&selection);
         if (target.hasSelection) target.selection = selection;
         id originalValue = attribute(focused, kAXValueAttribute);
-        if ([originalValue isKindOfClass:NSString.class]) target.originalValue = originalValue;
+        if ([originalValue isKindOfClass:NSString.class]) {
+            target.originalValue = originalValue;
+            if (target.hasSelection && NSMaxRange(selection) <= target.originalValue.length) {
+                target.originalSelectedText = [target.originalValue substringWithRange:selection];
+            }
+        }
         AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
         id window = attribute(app, kAXFocusedWindowAttribute);
         NSString *windowTitle = window ? attribute((__bridge AXUIElementRef)window, kAXTitleAttribute) : nil;
@@ -330,6 +564,172 @@ void md_release_snapshot(void *snapshot) { if (snapshot) CFRelease(snapshot); }
 static BOOL terminalTarget(NSString *bundle) {
     NSString *lower = bundle.lowercaseString;
     return [lower containsString:@"terminal"] || [lower containsString:@"iterm"] || [lower containsString:@"warp"] || [lower containsString:@"alacritty"] || [lower containsString:@"kitty"] || [lower containsString:@"ghostty"] || [lower containsString:@"wezterm"];
+}
+
+static BOOL liveAttributesSettable(MDTarget *target) {
+    if (!target.originalValue || !target.hasSelection || terminalTarget(target.bundle)) return NO;
+    Boolean textSettable = false, rangeSettable = false;
+    AXError textResult = AXUIElementIsAttributeSettable(target.element, kAXSelectedTextAttribute, &textSettable);
+    AXError rangeResult = AXUIElementIsAttributeSettable(target.element, kAXSelectedTextRangeAttribute, &rangeSettable);
+    return textResult == kAXErrorSuccess && rangeResult == kAXErrorSuccess && textSettable && rangeSettable;
+}
+
+static BOOL setSelectedRange(AXUIElementRef element, NSRange range) {
+    CFRange raw = CFRangeMake((CFIndex)range.location, (CFIndex)range.length);
+    AXValueRef wrapped = AXValueCreate(kAXValueCFRangeType, &raw);
+    if (!wrapped) return NO;
+    AXError result = AXUIElementSetAttributeValue(element, kAXSelectedTextRangeAttribute, wrapped);
+    CFRelease(wrapped);
+    return result == kAXErrorSuccess;
+}
+
+static BOOL liveStateMatches(MDTarget *target) {
+    if (!target.liveStarted) return NO;
+    id value = attribute(target.element, kAXValueAttribute);
+    NSRange range;
+    return [value isKindOfClass:NSString.class] && [target.liveExpectedValue isEqual:value]
+        && selectedRange(target.element, &range) && NSEqualRanges(range, target.liveCaret);
+}
+
+static BOOL verifyLiveWrite(MDTarget *target, NSString *expectedValue, NSRange caret, char **error) {
+    id value = attribute(target.element, kAXValueAttribute);
+    NSRange actual;
+    if (![value isKindOfClass:NSString.class] || ![expectedValue isEqual:value]
+        || !selectedRange(target.element, &actual) || !NSEqualRanges(actual, caret)) {
+        fail(error, @"The field changed while MicDrop was updating live text. Automatic insertion stopped; use Copy to preserve the transcript.");
+        return NO;
+    }
+    target.liveExpectedValue = expectedValue;
+    target.liveCaret = caret;
+    return YES;
+}
+
+// Returns 1 after a verified update, 0 before any mutation when this field does
+// not expose the value/range AX contract, and -1 for an unsafe or ambiguous write.
+int md_replace_live_text(void *snapshot, const char *text, char **error) {
+    @autoreleasepool {
+        MDTarget *target = (__bridge MDTarget *)snapshot;
+        NSString *string = text ? [NSString stringWithUTF8String:text] : nil;
+        if (!string) { fail(error, @"Transcript is not valid UTF-8"); return -1; }
+        if (!liveAttributesSettable(target)) {
+            if (target.liveStarted || target.liveWriteAttempted) {
+                fail(error, @"The focused field stopped supporting MicDrop's live text range. Automatic insertion stopped to avoid a duplicate.");
+                return -1;
+            }
+            return 0;
+        }
+        if (!validateTarget(target, error)) return -1;
+        NSRange replaceRange;
+        NSString *expectedValue;
+        if (target.liveStarted) {
+            if (!liveStateMatches(target)) {
+                fail(error, @"The text or cursor changed during dictation. Automatic insertion stopped; use Copy to preserve the transcript.");
+                return -1;
+            }
+            replaceRange = target.liveRange;
+            expectedValue = target.liveExpectedValue;
+        } else {
+            NSRange selection;
+            id value = attribute(target.element, kAXValueAttribute);
+            if (![value isKindOfClass:NSString.class] || !selectedRange(target.element, &selection)
+                || ![target.originalValue isEqual:value] || !NSEqualRanges(target.selection, selection)) {
+                fail(error, @"The text or cursor changed before live dictation started. Automatic insertion stopped; use Copy to preserve the transcript.");
+                return -1;
+            }
+            replaceRange = target.selection;
+            expectedValue = target.originalValue;
+        }
+        if (NSMaxRange(replaceRange) > expectedValue.length) {
+            fail(error, @"The focused field returned an invalid text range. Automatic insertion stopped; use Copy to preserve the transcript.");
+            return -1;
+        }
+        NSString *next = [expectedValue stringByReplacingCharactersInRange:replaceRange withString:string];
+        NSRange caret = NSMakeRange(replaceRange.location + string.length, 0);
+        if (!setSelectedRange(target.element, replaceRange)) {
+            fail(error, @"The focused field would not select MicDrop's live text. Use Copy to preserve the transcript.");
+            return -1;
+        }
+        // AX has no transaction that spans reading, selection, and replacement.
+        // Recheck the complete field and exact range immediately before the write
+        // to reduce the chance that a user edit between those calls is overwritten.
+        id beforeWrite = attribute(target.element, kAXValueAttribute);
+        NSRange selectedBeforeWrite;
+        if (!validateTarget(target, error)
+            || ![beforeWrite isKindOfClass:NSString.class] || ![expectedValue isEqual:beforeWrite]
+            || !selectedRange(target.element, &selectedBeforeWrite) || !NSEqualRanges(selectedBeforeWrite, replaceRange)) {
+            if (!error || !*error) fail(error, @"The text or cursor changed during dictation. Automatic insertion stopped; use Copy to preserve the transcript.");
+            return -1;
+        }
+        target.liveWriteAttempted = YES;
+        AXError result = AXUIElementSetAttributeValue(target.element, kAXSelectedTextAttribute, (__bridge CFStringRef)string);
+        if (result != kAXErrorSuccess) {
+            fail(error, @"The focused field rejected live text insertion. Use Copy to preserve the transcript.");
+            return -1;
+        }
+        // Do not move the caret after an ambiguous replacement. Once the full
+        // value is verified, normalize and verify the exact caret so the next
+        // revision cannot overwrite user-selected text.
+        id writtenValue = attribute(target.element, kAXValueAttribute);
+        if (![writtenValue isKindOfClass:NSString.class] || ![next isEqual:writtenValue]) {
+            fail(error, @"The focused field changed while MicDrop was updating live text. Automatic insertion stopped; use Copy to preserve the transcript.");
+            return -1;
+        }
+        if (!setSelectedRange(target.element, caret) || !verifyLiveWrite(target, next, caret, error)) return -1;
+        target.liveStarted = YES;
+        target.liveRange = NSMakeRange(replaceRange.location, string.length);
+        return 1;
+    }
+}
+
+int md_cancel_live_text(void *snapshot, char **error) {
+    @autoreleasepool {
+        MDTarget *target = (__bridge MDTarget *)snapshot;
+        if (!target.liveStarted) {
+            if (target.liveWriteAttempted) {
+                fail(error, @"A live write could not be verified. Existing text was preserved; use Copy to recover the transcript.");
+                return 0;
+            }
+            return 1;
+        }
+        if (!validateTarget(target, error) || !liveStateMatches(target)) {
+            if (!error || !*error) fail(error, @"The text or cursor changed during dictation. Existing text was preserved; use Copy to recover the transcript.");
+            return 0;
+        }
+        if (!setSelectedRange(target.element, target.liveRange)) {
+            fail(error, @"Could not safely restore the original selection. Existing text was preserved; use Copy to recover the transcript.");
+            return 0;
+        }
+        id beforeRestore = attribute(target.element, kAXValueAttribute);
+        NSRange selectedBeforeRestore;
+        if (!validateTarget(target, error)
+            || ![beforeRestore isKindOfClass:NSString.class] || ![target.liveExpectedValue isEqual:beforeRestore]
+            || !selectedRange(target.element, &selectedBeforeRestore) || !NSEqualRanges(selectedBeforeRestore, target.liveRange)) {
+            if (!error || !*error) fail(error, @"The text or cursor changed while cancellation was restoring text. Existing text was preserved; use Copy to recover the transcript.");
+            return 0;
+        }
+        if (AXUIElementSetAttributeValue(target.element, kAXSelectedTextAttribute, (__bridge CFStringRef)target.originalSelectedText) != kAXErrorSuccess) {
+            fail(error, @"Could not safely restore the original selection. Existing text was preserved; use Copy to recover the transcript.");
+            return 0;
+        }
+        id restoredValue = attribute(target.element, kAXValueAttribute);
+        if (![restoredValue isKindOfClass:NSString.class] || ![target.originalValue isEqual:restoredValue]) {
+            fail(error, @"Could not verify restoration of the original text. Existing text was preserved; use Copy to recover the transcript.");
+            return 0;
+        }
+        if (!setSelectedRange(target.element, target.selection)) {
+            fail(error, @"Could not safely restore the original selection. Existing text was preserved; use Copy to recover the transcript.");
+            return 0;
+        }
+        NSRange selection;
+        if (!selectedRange(target.element, &selection) || !NSEqualRanges(selection, target.selection)) {
+            fail(error, @"Could not verify restoration of the original selection. Existing text was preserved; use Copy to recover the transcript.");
+            return 0;
+        }
+        target.liveStarted = NO;
+        target.liveWriteAttempted = NO;
+        target.liveExpectedValue = nil;
+        return 1;
+    }
 }
 int md_inject_text(void *snapshot, const char *text, char **error) {
     @autoreleasepool {

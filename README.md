@@ -2,7 +2,7 @@
 
 A native macOS dictation app written in Rust, with a small Objective-C bridge to AppKit, Accessibility, Keychain, and ScreenCaptureKit. Local NVIDIA Parakeet v3 handles speech; optional OpenAI cleanup edits text before insertion. No browser, Electron, Python inference server, or cloud speech service.
 
-This is a working developer build, not a claim of feature parity or measured superiority to Wispr Flow. The UI is intentionally minimal. See [feature status](docs/features.md) and [validation](docs/validation.md) for exact limits.
+This is a working developer build, not a claim of feature parity or measured superiority to Wispr Flow. The UI is intentionally minimal. See [feature status](docs/features.md) and [validation](docs/validation.md) for exact limits. [Function index](docs/functions.md) maps each function to the file that owns it.
 
 ## Run
 
@@ -14,9 +14,13 @@ Requires macOS 13.3+, Xcode Command Line Tools, and Rust (tested with 1.99 on Ap
 open ./dist/MicDrop.app
 ```
 
-`key set` reads without echo and stores the key in macOS Keychain. `OPENAI_API_KEY` is also supported for terminal launches. Never put a secret in configuration or Git. Rotate any key shared in chat before entering it here.
+`key set` reads without echo and stores the key in macOS Keychain. The app also reads `OPENAI_API_KEY` from a project `.env` file when the variable is not already set. That file currently contains `sk-placeholder`; replace it with your secret key and restart. An environment variable overrides `.env`. Never commit a real key. Rotate any key shared in chat before entering it here.
 
-Focus an editable field, then **hold Control–Option–Space while speaking and release to finish**. The panel's Start/Stop button toggles hands-free recording. Grant MicDrop **Microphone** and **Accessibility** access when macOS requests them, then hold the shortcut again after the first permission dialog. The floating panel shows elapsed time and replaceable text previews; Copy, Retry, Cancel, and opacity are built in. Text is inserted only after you stop. Changing the destination app, text field, cursor, or field contents during dictation holds the result for manual copy.
+Focus an editable field, then **hold Control–Option–Space while speaking and release to finish**. The panel's Start/Stop button toggles hands-free recording. Grant MicDrop **Microphone** and **Accessibility** access when macOS requests them, then hold the shortcut again after the first permission dialog. A subtle animated rainbow halo follows the normal mouse pointer during dictation and finishing. It does not intercept clicks or replace the system cursor.
+
+In fields exposing a readable value and editable Accessibility text/selection, local speech previews appear directly in the field. Final cleanup revises that same dictation range on release. Moving the caret, typing, or changing focus stops automatic updates. Unsupported fields, including terminals, retain the final-insertion workflow and panel preview. The notch panel retains Start/Stop, Copy, Retry, and Cancel; the current UI has no opacity slider. This is a barebones live-text prototype: app compatibility, undo behavior, and rich-text formatting still need device testing.
+
+For a microphone-free visual preview, run `./dist/MicDrop.app/Contents/MacOS/micdrop preview`. Its sample transcript and recording states are simulated; it does not type into other apps.
 
 `setup.sh` downloads about 487 MB of Parakeet models, builds an ad-hoc signed app, and creates configuration pointing to this checkout's model directory. Existing configuration is preserved. Keep the model directory when moving the app. A Developer ID signature/notarization is needed for normal distribution to other Macs.
 
@@ -94,6 +98,6 @@ Private recovery directories hold interrupted recordings and transcripts. Succes
 ./scripts/bundle.sh
 ```
 
-The controller owns capture/recovery, a resident STT worker owns the native model, and a separate async cleanup worker cancels obsolete drafts. VAD endpoints are 360 ms with a 12-second maximum utterance. While speaking, one replaceable partial hypothesis is requested at most every 700 ms. Final utterances never reuse partial text. Speculative cleanup runs during pauses, allowing an already-cleaned draft to be inserted promptly on stop. Recovery records expose actual first-preview and stop-to-insertion timings; see the benchmark command for isolated STT measurements.
+The controller owns capture/recovery, a resident STT worker owns the native model, and a separate async worker handles cleanup. VAD endpoints are 360 ms with a 12-second maximum utterance. While speaking, one replaceable partial hypothesis is requested at most every 700 ms. Final utterances never reuse partial text. In the live-text prototype, local previews appear while speaking and remote cleanup runs once after stopping; that final network request can add latency. Recovery records expose actual first-preview and stop-to-insertion timings; see the benchmark command for isolated STT measurements.
 
 Model weights and third-party engines retain their own licenses: see [third-party notices](docs/third-party.md).

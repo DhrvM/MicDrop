@@ -7,13 +7,23 @@ runtime. The supported deployment target is macOS 13.3 or newer.
 
 ## UI and controls
 
-The menu bar app owns a small, nonactivating floating panel. It does not become the
-key window, so starting or stopping dictation preserves the editor's input focus.
-The panel displays elapsed time, the last transcript or error, a microphone level
-width response, Start/Stop, Copy, Retry, Cancel, and an opacity slider. The menu can
-hide or show the panel. App state, timer values, and audio levels arrive through
-Rust channels; controls emit `UserAction` events. The UI thread never runs STT or
-network cleanup.
+The menu bar app owns a nonactivating panel tucked under the MacBook notch. It does
+not become the key window, so starting or stopping dictation preserves the editor's
+input focus. Compact, it is a black chin centered on the camera housing and shows
+Ready, Live, or Wait. Hover, click, recording, cleanup, or an error expands it
+downward with the timer, a three-line preview, and Start/Stop, Copy, Retry, and
+Cancel. Displays without a notch get the same panel at the top center of the menu
+bar. `micdrop preview` opens this panel with sample states and does not load a
+speech model. The opacity slider is not part of this prototype. The menu can hide
+or show the panel. App state and timer values arrive through Rust channels;
+controls emit `UserAction` events. The UI thread never runs STT or network cleanup.
+
+A second nonactivating, click-through panel draws a small rotating rainbow halo
+around the normal mouse pointer. It follows global mouse coordinates at 30 Hz
+while recording and during subsequent cleanup; model loading does not activate
+it. Reduce Motion freezes the rainbow. It never hides the system pointer or
+intercepts clicks. The current drawing uses native AppKit/CoreGraphics paths;
+no external UI toolkit is involved.
 
 The global **Control–Option–Space** shortcut uses Carbon's registered hotkey API:
 key-down starts dictation, key-up stops it. The panel button separately toggles
@@ -46,6 +56,21 @@ working selected-text setter may require manual paste. An app can change focus
 between the last AX check and the OS processing a queued event; that OS race cannot
 be eliminated with global keyboard event injection. Changing apps or fields while
 STT/cleanup is in flight normally fails closed instead of redirecting text.
+
+Live dictation additionally requires a readable full value and writable selected
+text and selection range. The bridge owns one UTF-16 range, validates the full
+expected value and caret, selects only that range, writes the new draft, and
+checks the result. Native snapshot calls are serialized. Terminal apps use the
+existing final-only path. The controller sends local partial/completed drafts to
+the live range; final cleanup updates that range without a second insertion.
+The panel shows a status message for live fields rather than duplicate text.
+
+Cancellation attempts to restore the original selected text only when state
+still matches. Before attempting a live write, the journal disables automatic
+retry insertion: a crash or ambiguous write might leave text in the destination.
+A verified rollback can re-enable retry. Copy and CLI transcript recovery remain
+available for blocked records. AX checks are not an atomic transaction with the
+other app; rich text, undo grouping, and compatibility require manual testing.
 
 ## Permissions and secrets
 

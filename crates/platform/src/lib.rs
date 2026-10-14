@@ -49,6 +49,14 @@ pub struct SystemAudioFrame {
     pub captured_at: std::time::Instant,
 }
 
+/// Result of asking a focused field to host a live, MicDrop-owned draft.
+/// Unsupported fields retain the existing final-insertion behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LiveUpdate {
+    Applied,
+    Unsupported,
+}
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -73,6 +81,12 @@ mod unsupported {
         unsupported()
     }
     pub fn inject_text(_: &TargetSnapshot, _: &str) -> Result<()> {
+        unsupported()
+    }
+    pub fn replace_live_text(_: &TargetSnapshot, _: &str) -> Result<LiveUpdate> {
+        unsupported()
+    }
+    pub fn cancel_live_text(_: &TargetSnapshot) -> Result<()> {
         unsupported()
     }
     pub fn delete_word(_: &TargetSnapshot) -> Result<()> {

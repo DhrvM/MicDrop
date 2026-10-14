@@ -22,6 +22,10 @@ pub struct Record {
     pub first_preview_ms: Option<u64>,
     #[serde(default)]
     pub stop_to_insert_ms: Option<u64>,
+    /// A live AX draft may still be present after a guarded write failed. Such a
+    /// record remains available for copying but must never retry into a field.
+    #[serde(default = "default_auto_retry_allowed")]
+    pub auto_retry_allowed: bool,
 }
 
 pub struct Journal {
@@ -35,7 +39,12 @@ impl Record {
     pub fn needs_retry(&self) -> bool {
         matches!(self.status.as_str(), "recording" | "processing" | "failed")
             && self.audio_seconds > 0.0
+            && self.auto_retry_allowed
     }
+}
+
+fn default_auto_retry_allowed() -> bool {
+    true
 }
 
 pub fn mark_recovered(root: &Path, id: &str, text: &str, retain_audio: bool) -> Result<()> {
@@ -53,6 +62,19 @@ pub fn mark_recovered(root: &Path, id: &str, text: &str, retain_audio: bool) -> 
     if !retain_audio && audio.is_file() {
         std::fs::remove_file(audio)?;
     }
+    Ok(())
+}
+
+/// Retire a source record before a retry can write into a live AX field. The new
+/// retry journal owns subsequent recovery so a stale source cannot duplicate it.
+pub fn disable_auto_retry(root: &Path, id: &str) -> Result<()> {
+    uuid::Uuid::parse_str(id).context("Recovery ID must be a UUID")?;
+    let path = root.join(id).join("record.json");
+    let mut record: Record = serde_json::from_slice(&std::fs::read(&path)?)?;
+    record.auto_retry_allowed = false;
+    let temp = path.with_extension("json.tmp");
+    private_write(&temp, &serde_json::to_vec_pretty(&record)?)?;
+    std::fs::rename(temp, path)?;
     Ok(())
 }
 
@@ -86,6 +108,7 @@ impl Journal {
                 cleanup_ms: 0,
                 first_preview_ms: None,
                 stop_to_insert_ms: None,
+                auto_retry_allowed: true,
             },
             dir,
             writer: Some(writer),
@@ -132,6 +155,16 @@ impl Journal {
         self.stop()?;
         self.record.status = "failed".into();
         self.record.error = Some(message.into());
+        self.persist()
+    }
+
+    pub fn disable_auto_retry(&mut self) -> Result<()> {
+        self.record.auto_retry_allowed = false;
+        self.persist()
+    }
+
+    pub fn enable_auto_retry(&mut self) -> Result<()> {
+        self.record.auto_retry_allowed = true;
         self.persist()
     }
 
@@ -189,6 +222,17 @@ mod tests {
         assert_eq!(hound::WavReader::open(wav)?.duration(), 32_000);
         assert_eq!(list(&dir)?[0].status, "failed");
         assert!(list(&dir)?[0].needs_retry());
+        journal.disable_auto_retry()?;
+        let stored = list(&dir)?;
+        assert!(!stored[0].auto_retry_allowed);
+        assert!(!stored[0].needs_retry());
+        let mut legacy = serde_json::to_value(&stored[0])?;
+        legacy
+            .as_object_mut()
+            .expect("record serializes as an object")
+            .remove("auto_retry_allowed");
+        let legacy: Record = serde_json::from_value(legacy)?;
+        assert!(legacy.auto_retry_allowed);
         mark_recovered(&dir, &journal.record.id, "Recovered", true)?;
         assert!(!list(&dir)?[0].needs_retry());
         journal.complete("Recovered", false)?;

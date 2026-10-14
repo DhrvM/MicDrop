@@ -1,5 +1,17 @@
 # Validation report
 
+## October 13 live UI prototype
+
+- `scripts/cargo.sh test --workspace --offline`: **46 tests passed** (9 root, 8 CLI, 10 audio, 3 platform, 16 text). Mock HTTP tests require local loopback access.
+- Strict workspace Clippy and formatting checks passed. The release app rebuilt, ad-hoc signing succeeded, and Info.plist validation passed.
+- New coverage checks live-session finalization versus fallback insertion, blocked-session behavior, empty final drafts, persisted retry eligibility, and compatibility with older recovery JSON. Existing CLI UUID/path validation still passes.
+- The microphone-free `preview` process launched. Native notch controls were inspected, and Start/Stop transitioned from listening to cleanup. The preview was closed afterward.
+- The window screenshot tool captured the notch but did not capture the separate cursor halo; halo appearance, pointer tracking across displays, and Reduce Motion still require visual device testing.
+- Real live AX dictation, selection replacement/cancellation with emoji, focus interference, undo grouping, and rich-text preservation have **not** been verified through this preview. It is simulated UI only and does not insert text.
+- OpenAI cleanup remains mock-tested only. The prototype runs final cleanup after stopping, so the previous speculative-latency behavior no longer applies.
+
+## October 12 baseline
+
 Measured on the development Apple Silicon Mac, macOS 27.0.1, Rust 1.99.0, on October 12, 2026. Results are a development baseline, not a comparison against Wispr Flow.
 
 ## Automated checks

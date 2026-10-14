@@ -4,7 +4,7 @@ Implemented does not mean verified in every macOS app. The bundled smoke tests e
 
 | Requested feature | Current behavior |
 | --- | --- |
-| AI editing before insertion | OpenAI Responses cleanup, speculative per completed segment, four levels, timeout fallback |
+| AI editing | Local cleanup on live previews; OpenAI Responses final cleanup on release, four levels, timeout fallback |
 | Filler removal | Local conservative removal; retains meaningful “like”; LLM also handles prose |
 | Backtracking | Draft-local `scratch that` and explicit `replace X with Y` |
 | Pause punctuation | Energy VAD, model punctuation, conservative punctuation when missing; no prosody model |
@@ -15,7 +15,7 @@ Implemented does not mean verified in every macOS app. The bundled smoke tests e
 | Snippets | Exact verbal macro invocation; byte-preserved contents bypass LLM |
 | Context-aware style | Local bundle/window-title tone selection; title never leaves Mac |
 | Quiet speech | Bounded AGC and silence floor; environment calibration remains necessary |
-| Universal fields | AX selected-text insertion, Unicode HID fallback for single-line text; inaccessible/protected fields fail safely |
+| Universal fields | Tracked live AX text updates in compatible fields; final-only AX/Unicode HID fallback elsewhere; inaccessible/protected fields fail safely |
 | Native macOS | Rust with a small AppKit/CoreFoundation/Carbon/AVFoundation/ScreenCaptureKit bridge |
 | 100+ languages | Not delivered: Parakeet has 25 languages; optional Whisper offers broader coverage |
 | Language detection | Native model automatic detection; no separate 1–2 second routing classifier |
@@ -31,8 +31,8 @@ Implemented does not mean verified in every macOS app. The bundled smoke tests e
 | Meeting summaries/action items | Local Ollama adapter, structured evidence-bearing JSON; requires separate model/runtime |
 | Cleanup levels | None/Light/Medium/High, conservative through polished; temperatures 0.0/0.1/0.2 |
 | Failure recovery/retry | Local WAV/JSON journal, startup notice, one-tap retry and CLI |
-| Timer/bubble/opacity | Native floating window, timer, amplitude width, opacity slider |
+| Timer/bubble/opacity | Native notch panel and timer; click-through animated rainbow cursor halo; opacity slider and amplitude width are absent from the current UI |
 | Whole-word delete | Native Option-Delete through menu command; no global key-repeat acceleration hook |
 | Copy last transcript | Native NSPasteboard button/menu and CLI |
 
-The current interaction is start/stop dictation, live preview, then one final insertion. It does not continuously overwrite text in the destination while you speak. This makes same-draft corrections reliable without editing the user's document speculatively.
+The live-text prototype writes local STT previews into a tracked range in compatible fields and applies final cleanup to that range without a second insertion. It requires readable text and editable AX text/selection; terminals and unsupported controls retain final-only insertion. Live updates stop when the user changes the field or caret. The halo decorates the existing mouse pointer rather than replacing it system-wide. Neither the new native visuals nor app-specific live mutation are proven by unit tests alone.

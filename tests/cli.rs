@@ -22,6 +22,7 @@ impl Sandbox {
         Command::new(env!("CARGO_BIN_EXE_micdrop"))
             .args(args)
             .env("MICDROP_DATA_DIR", self.root.join("data"))
+            .env("MICDROP_SKIP_DOTENV", "1")
             .env_remove("OPENAI_API_KEY")
             .output()
             .expect("run the built MicDrop CLI")

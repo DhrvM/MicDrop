@@ -55,6 +55,98 @@ pub fn default_path() -> PathBuf {
     data_dir().join("config.toml")
 }
 
+/// Read a project `.env` when `OPENAI_API_KEY` was not already set.
+/// Existing environment variables win. `MICDROP_SKIP_DOTENV` skips the file.
+pub fn load_project_env() {
+    if std::env::var_os("MICDROP_SKIP_DOTENV").is_some() {
+        return;
+    }
+    let Some(path) = find_env_file() else {
+        return;
+    };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
+    for (key, value) in parse_env(&text) {
+        if std::env::var_os(&key).is_none() {
+            std::env::set_var(key, value);
+        }
+    }
+}
+
+/// Empty values and the committed placeholder are treated as "no key".
+pub fn configured_api_key(value: &str) -> Option<String> {
+    let trimmed = value.trim();
+    if trimmed.is_empty() || is_placeholder_api_key(trimmed) {
+        None
+    } else {
+        Some(trimmed.to_owned())
+    }
+}
+
+fn is_placeholder_api_key(value: &str) -> bool {
+    matches!(
+        value.to_ascii_lowercase().as_str(),
+        "placeholder"
+            | "sk-placeholder"
+            | "sk-your-key-here"
+            | "sk-replace-me"
+            | "your-key-here"
+            | "changeme"
+    )
+}
+
+fn find_env_file() -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        push_env_candidates(&mut candidates, exe.parent());
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        push_env_candidates(&mut candidates, Some(cwd.as_path()));
+    }
+    candidates.into_iter().find(|path| path.is_file())
+}
+
+fn push_env_candidates(out: &mut Vec<PathBuf>, start: Option<&Path>) {
+    let mut dir = start;
+    for _ in 0..8 {
+        let Some(current) = dir else {
+            break;
+        };
+        out.push(current.join(".env"));
+        dir = current.parent();
+    }
+}
+
+fn parse_env(text: &str) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let line = line.strip_prefix("export ").unwrap_or(line);
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if key.is_empty() || key.contains(char::is_whitespace) {
+            continue;
+        }
+        let value = value.trim();
+        let value = if value.len() >= 2
+            && ((value.starts_with('"') && value.ends_with('"'))
+                || (value.starts_with('\'') && value.ends_with('\'')))
+        {
+            &value[1..value.len() - 1]
+        } else {
+            value
+        };
+        pairs.push((key.to_owned(), value.to_owned()));
+    }
+    pairs
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let value = if path.exists() {
@@ -174,5 +266,23 @@ mod tests {
         );
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    #[test]
+    fn placeholder_api_key_is_unset_and_env_file_parses() {
+        assert!(configured_api_key("").is_none());
+        assert!(configured_api_key("  sk-placeholder  ").is_none());
+        assert_eq!(
+            configured_api_key("sk-live-example").as_deref(),
+            Some("sk-live-example")
+        );
+        let pairs = parse_env("# comment\nexport OPENAI_API_KEY=\"sk-placeholder\"\nOTHER=value\n");
+        assert_eq!(
+            pairs,
+            vec![
+                ("OPENAI_API_KEY".into(), "sk-placeholder".into()),
+                ("OTHER".into(), "value".into()),
+            ]
+        );
     }
 }
