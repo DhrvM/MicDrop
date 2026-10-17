@@ -94,6 +94,22 @@ pub fn record(
     if with_mic && !system {
         bail!("--with-mic is used with --system; microphone alone is the default");
     }
+    let source_paths = if system && with_mic {
+        Some((
+            output.with_extension("mic.wav"),
+            output.with_extension("system.wav"),
+            output.with_extension("tracks.json"),
+        ))
+    } else {
+        None
+    };
+    if let Some((mic, desktop, metadata)) = &source_paths {
+        for path in [mic, desktop, metadata] {
+            if path.exists() {
+                bail!("Source track output already exists: {}", path.display());
+            }
+        }
+    }
     // Authorize/start system audio before opening the microphone, since first-run
     // Screen Recording consent can take an arbitrary amount of time.
     let mut system_capture = if system {
@@ -121,16 +137,15 @@ pub fn record(
         None
     };
     let mixed = system && microphone.is_some();
-    config::private_write(output, &[])?;
-    let mut writer = hound::WavWriter::create(
-        output,
-        hound::WavSpec {
-            channels: 1,
-            sample_rate: 16_000,
-            bits_per_sample: 16,
-            sample_format: hound::SampleFormat::Int,
-        },
-    )?;
+    let mut writer = create_track(output)?;
+    let mut sources = source_paths.as_ref().map(|(mic, desktop, metadata)| -> Result<_> {
+        config::private_write(metadata, &serde_json::to_vec_pretty(&serde_json::json!({
+            "schema_version": 1, "status": "recording", "sample_rate": 16000,
+            "timeline": "shared_monotonic", "microphone": mic.file_name(),
+            "system": desktop.file_name(), "mix": output.file_name(), "echo_cancellation": false
+        }))?)?;
+        Ok(SourceWriters { mic: create_track(mic)?, desktop: create_track(desktop)? })
+    }).transpose()?;
     let keep_running = Arc::new(AtomicBool::new(true));
     let running = keep_running.clone();
     ctrlc::set_handler(move || {
@@ -159,8 +174,19 @@ pub fn record(
                 }
             }
             let due = ((origin.elapsed().as_secs_f64() - 0.25).max(0.0) * 16000.0) as usize;
-            write_until(&mut writer, &mut mic, &mut desktop, due, mixed)?;
+            write_until(
+                &mut writer,
+                &mut mic,
+                &mut desktop,
+                due,
+                mixed,
+                sources.as_mut(),
+            )?;
             writer.flush()?;
+            if let Some(sources) = &mut sources {
+                sources.mic.flush()?;
+                sources.desktop.flush()?;
+            }
             std::thread::sleep(Duration::from_millis(20));
         }
         Ok(())
@@ -199,12 +225,35 @@ pub fn record(
         &mut desktop,
         (finished_at * 16000.0).round() as usize,
         mixed,
+        sources.as_mut(),
     );
     if let Err(error) = tail {
         failure.get_or_insert(error);
     }
     // Even stream shutdown failure must leave a finalized, recoverable WAV.
-    writer.finalize()?;
+    if let Err(error) = writer.finalize() {
+        failure.get_or_insert(error.into());
+    }
+    if let Some(sources) = sources {
+        if let Err(error) = sources.mic.finalize() {
+            failure.get_or_insert(error.into());
+        }
+        if let Err(error) = sources.desktop.finalize() {
+            failure.get_or_insert(error.into());
+        }
+    }
+    if let Some((mic, desktop, metadata)) = &source_paths {
+        config::private_write(
+            metadata,
+            &serde_json::to_vec_pretty(&serde_json::json!({
+                "schema_version": 1, "status": if failure.is_some() { "interrupted" } else { "completed" },
+                "sample_rate": 16000, "timeline": "shared_monotonic",
+                "microphone": mic.file_name(), "system": desktop.file_name(), "mix": output.file_name(),
+                "duration_seconds": finished_at, "echo_cancellation": false,
+                "error": failure.as_ref().map(|error| format!("{error:#}"))
+            }))?,
+        )?;
+    }
     if let Some(error) = failure {
         bail!(
             "Recording interrupted; captured audio saved to {}: {error:#}",
@@ -215,15 +264,45 @@ pub fn record(
     Ok(())
 }
 
+type WavWriter = hound::WavWriter<std::io::BufWriter<std::fs::File>>;
+struct SourceWriters {
+    mic: WavWriter,
+    desktop: WavWriter,
+}
+
+fn create_track(path: &Path) -> Result<WavWriter> {
+    config::private_write(path, &[])?;
+    Ok(hound::WavWriter::create(
+        path,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 16_000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )?)
+}
+
 fn write_until<W: std::io::Write + std::io::Seek>(
     writer: &mut hound::WavWriter<W>,
     mic: &mut Track,
     desktop: &mut Track,
     end: usize,
     mixed: bool,
+    mut sources: Option<&mut SourceWriters>,
 ) -> Result<()> {
     while mic.cursor < end {
-        let value = mic.next() + desktop.next();
+        let mic_value = mic.next();
+        let desktop_value = desktop.next();
+        if let Some(sources) = sources.as_mut() {
+            sources
+                .mic
+                .write_sample((mic_value.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)?;
+            sources
+                .desktop
+                .write_sample((desktop_value.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)?;
+        }
+        let value = mic_value + desktop_value;
         let value = if mixed { value * 0.5 } else { value };
         writer.write_sample((value.clamp(-1.0, 1.0) * i16::MAX as f32) as i16)?;
     }
@@ -238,28 +317,21 @@ pub fn meeting(
     summarize: bool,
     output: Option<&Path>,
 ) -> Result<()> {
+    if output.is_some_and(Path::exists) {
+        bail!("Meeting output already exists; choose a new output path to preserve prior results");
+    }
     let samples = micdrop_audio::read_wav(input)?;
     let segments = micdrop_audio::diarize(&samples, models, speakers)?;
     let recognizer = Recognizer::load(controller::recognizer_options(config))?;
-    let mut transcript = Vec::new();
-    let mut text = String::new();
-    for segment in segments {
-        let start = (segment.start_seconds as f64 * 16000.0) as usize;
-        let end = ((segment.end_seconds as f64 * 16000.0) as usize).min(samples.len());
-        if start >= end {
-            continue;
-        }
-        let mut parts = Vec::new();
-        for chunk in samples[start..end].chunks(16000 * 30) {
-            parts.push(recognizer.transcribe(chunk)?.text);
-        }
-        let words = parts.join(" ");
-        text.push_str(&format!(
-            "[{:.2}–{:.2}] Speaker {}: {}\n",
-            segment.start_seconds, segment.end_seconds, segment.speaker, words
-        ));
-        transcript.push(serde_json::json!({"speaker":segment.speaker,"start_seconds":segment.start_seconds,"end_seconds":segment.end_seconds,"text":words}));
-    }
+    let (text, transcript) = transcribe_chunks(
+        &samples,
+        &segments,
+        |chunk| Ok(recognizer.transcribe(chunk)?.text),
+        |value| match output {
+            Some(path) => crate::output_json(value, Some(path)),
+            None => Ok(()),
+        },
+    )?;
     // Save transcription before starting the optional LLM pass. An unavailable
     // local model must not discard a completed meeting transcript.
     if let Some(path) = output {
@@ -282,9 +354,123 @@ pub fn meeting(
     )
 }
 
+/// Commit each bounded decode before starting the next. Failure preserves all
+/// completed chunks in the output checkpoint; original audio is never changed.
+fn transcribe_chunks(
+    samples: &[f32],
+    segments: &[micdrop_audio::SpeakerSegment],
+    mut recognize: impl FnMut(&[f32]) -> Result<String>,
+    mut checkpoint: impl FnMut(&serde_json::Value) -> Result<()>,
+) -> Result<(String, Vec<serde_json::Value>)> {
+    let mut text = String::new();
+    let mut transcript = Vec::new();
+    for segment in segments {
+        let start = ((segment.start_seconds as f64 * 16000.0) as usize).min(samples.len());
+        let end = ((segment.end_seconds as f64 * 16000.0) as usize).min(samples.len());
+        if start >= end {
+            continue;
+        }
+        for (index, chunk) in samples[start..end].chunks(16000 * 30).enumerate() {
+            let begin = (start + index * 16000 * 30) as f64 / 16000.0;
+            let finish = begin + chunk.len() as f64 / 16000.0;
+            let words = match recognize(chunk) {
+                Ok(words) => words,
+                Err(error) => {
+                    checkpoint(
+                        &serde_json::json!({"schema_version":1,"status":"interrupted",
+                        "text":text,"segments":transcript,"summary":null,"error":format!("{error:#}")}),
+                    )?;
+                    return Err(error.context("Meeting transcription interrupted; completed chunks were checkpointed when --output was provided"));
+                }
+            };
+            text.push_str(&format!(
+                "[{begin:.2}–{finish:.2}] Speaker {}: {}\n",
+                segment.speaker, words
+            ));
+            transcript.push(
+                serde_json::json!({"id":format!("segment-{:06}",transcript.len()+1),
+                "speaker":segment.speaker,"start_seconds":begin,"end_seconds":finish,"text":words}),
+            );
+            checkpoint(
+                &serde_json::json!({"schema_version":1,"status":"transcribing",
+                "text":text,"segments":transcript,"summary":null}),
+            )?;
+        }
+    }
+    Ok((text, transcript))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_second_chunk_preserves_first_chunk_evidence() -> Result<()> {
+        let samples = vec![0.0; 16000 * 31];
+        let segments = [micdrop_audio::SpeakerSegment {
+            start_seconds: 0.0,
+            end_seconds: 31.0,
+            speaker: 1,
+        }];
+        let mut calls = 0;
+        let mut saved = serde_json::Value::Null;
+        let result = transcribe_chunks(
+            &samples,
+            &segments,
+            |_| {
+                calls += 1;
+                if calls == 2 {
+                    bail!("simulated decoder failure");
+                }
+                Ok("First part".into())
+            },
+            |value| {
+                saved = value.clone();
+                Ok(())
+            },
+        );
+        assert!(result.is_err());
+        assert_eq!(saved["status"], "interrupted");
+        assert_eq!(saved["segments"][0]["text"], "First part");
+        assert_eq!(saved["segments"][0]["end_seconds"], 30.0);
+        assert_eq!(saved["segments"].as_array().unwrap().len(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_capture_retains_separate_aligned_sources() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("micdrop-tracks-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&dir)?;
+        let mut mix = create_track(&dir.join("mix.wav"))?;
+        let mut sources = SourceWriters {
+            mic: create_track(&dir.join("mic.wav"))?,
+            desktop: create_track(&dir.join("system.wav"))?,
+        };
+        let mut mic = Track::default();
+        let mut desktop = Track::default();
+        mic.push(2, &[0.25, 0.5])?;
+        desktop.push(3, &[0.75])?;
+        write_until(
+            &mut mix,
+            &mut mic,
+            &mut desktop,
+            3,
+            true,
+            Some(&mut sources),
+        )?;
+        mix.finalize()?;
+        sources.mic.finalize()?;
+        sources.desktop.finalize()?;
+        let read = |name: &str| -> Result<Vec<i16>> {
+            Ok(hound::WavReader::open(dir.join(name))?
+                .samples()
+                .collect::<std::result::Result<_, _>>()?)
+        };
+        assert_eq!(read("mic.wav")?, vec![8191, 16383, 0]);
+        assert_eq!(read("system.wav")?, vec![0, 0, 24575]);
+        assert_eq!(read("mix.wav")?, vec![4095, 8191, 12287]);
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     #[test]
     fn timestamps_preserve_gaps_and_trim_pre_recording_audio() {
         let mut track = Track::default();
