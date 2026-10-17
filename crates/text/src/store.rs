@@ -74,10 +74,14 @@ impl Store {
     }
 
     pub fn remove_vocabulary(&self, spoken: &str) -> Result<bool> {
-        Ok(self.connection.execute(
-            "DELETE FROM vocabulary WHERE spoken=?1",
-            [normalized_key(spoken)?],
-        )? > 0)
+        let spoken = normalized_key(spoken)?;
+        let transaction = self.connection.unchecked_transaction()?;
+        let removed = transaction.execute("DELETE FROM vocabulary WHERE spoken=?1", [&spoken])? > 0;
+        // Forget is durable: stale correction evidence must not promote the
+        // same mapping again immediately after the user removes it.
+        transaction.execute("DELETE FROM corrections WHERE spoken=?1", [&spoken])?;
+        transaction.commit()?;
+        Ok(removed)
     }
 
     pub fn vocabulary(&self) -> Result<Vec<VocabularyEntry>> {
@@ -217,5 +221,15 @@ mod tests {
         store.set_snippet("Example", body).unwrap();
         assert_eq!(store.snippets().unwrap()[0].body, body);
         assert!(store.remove_snippet("EXAMPLE").unwrap());
+    }
+
+    #[test]
+    fn forgetting_vocabulary_also_forgets_correction_evidence() {
+        let store = Store::in_memory().unwrap();
+        store.record_correction("bee", "Bea").unwrap();
+        store.record_correction("bee", "Bea").unwrap();
+        assert!(!store.remove_vocabulary("bee").unwrap());
+        store.record_correction("bee", "Bea").unwrap();
+        assert!(store.vocabulary().unwrap().is_empty());
     }
 }

@@ -3,6 +3,8 @@ use reqwest::{header, Client};
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+const MAX_RESPONSE_BYTES: usize = 1_048_576;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct OpenAiConfig {
@@ -112,7 +114,7 @@ impl OpenAiEditor {
             "max_output_tokens": self.config.max_output_tokens,
             "temperature": match level { CleanupLevel::None | CleanupLevel::Light => 0.0, CleanupLevel::Medium => 0.1, CleanupLevel::High => 0.2 },
         });
-        let response = match self.client.post(&self.endpoint).json(&body).send().await {
+        let mut response = match self.client.post(&self.endpoint).json(&body).send().await {
             Ok(response) => response,
             Err(error) => {
                 return fallback(Some(
@@ -131,23 +133,48 @@ impl OpenAiEditor {
                 response.status().as_u16()
             )));
         }
-        let value = match response.json::<serde_json::Value>().await {
-            Ok(value) => value,
-            Err(error) => {
+        if response
+            .content_length()
+            .is_some_and(|length| length as usize > MAX_RESPONSE_BYTES)
+        {
+            return fallback(Some(
+                "OpenAI cleanup response exceeded the size limit".into(),
+            ));
+        }
+        let mut bytes = Vec::new();
+        loop {
+            let chunk = match response.chunk().await {
+                Ok(Some(chunk)) => chunk,
+                Ok(None) => break,
+                Err(error) => {
+                    return fallback(Some(
+                        if error.is_timeout() {
+                            "OpenAI cleanup deadline exceeded"
+                        } else {
+                            "OpenAI cleanup response was invalid"
+                        }
+                        .into(),
+                    ))
+                }
+            };
+            if chunk.len() > MAX_RESPONSE_BYTES.saturating_sub(bytes.len()) {
                 return fallback(Some(
-                    if error.is_timeout() {
-                        "OpenAI cleanup deadline exceeded"
-                    } else {
-                        "OpenAI cleanup response was invalid"
-                    }
-                    .into(),
-                ))
+                    "OpenAI cleanup response exceeded the size limit".into(),
+                ));
             }
+            bytes.extend_from_slice(&chunk);
+        }
+        let value = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+            Ok(value) => value,
+            Err(_) => return fallback(Some("OpenAI cleanup response was invalid".into())),
         };
         let edited = match parse_response(&value) {
             Ok(edited) => edited,
             Err(reason) => return fallback(Some(reason.into())),
         };
+        if let Err(reason) = validate_cleanup_output(text, &edited, context.tone()) {
+            return fallback(Some(reason.into()));
+        }
         // This bounds accidental explanations but is not a semantic guarantee.
         if edited.len() > text.len().saturating_mul(4).saturating_add(256) {
             return fallback(Some(
@@ -161,6 +188,102 @@ impl OpenAiEditor {
             elapsed_ms: started.elapsed().as_millis() as u64,
         }
     }
+}
+
+fn validate_cleanup_output(
+    original: &str,
+    edited: &str,
+    tone: Tone,
+) -> std::result::Result<(), &'static str> {
+    if edited.trim().is_empty() {
+        return Err("OpenAI cleanup returned empty text");
+    }
+    let trimmed = edited.trim();
+    if !original.contains("```") && trimmed.starts_with("```") {
+        return Err("OpenAI cleanup added an unexpected code wrapper");
+    }
+    // Reject the common failure where the entire answer is emitted twice while
+    // allowing repetition already present in the local transcript.
+    if duplicated_output(original, edited) {
+        return Err("OpenAI cleanup duplicated the transcript");
+    }
+    for token in protected_tokens(original, tone) {
+        if !contains_protected_token(edited, &token) {
+            return Err("OpenAI cleanup changed a protected literal");
+        }
+    }
+    Ok(())
+}
+
+fn duplicated_output(original: &str, edited: &str) -> bool {
+    let compact = |value: &str| value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let compact_original = compact(original);
+    let compact_edited = compact(edited);
+    if compact_edited == compact_original || compact_edited.is_empty() {
+        return false;
+    }
+    let words: Vec<_> = compact_edited.split(' ').collect();
+    if words.len() >= 2
+        && words.len() % 2 == 0
+        && words[..words.len() / 2] == words[words.len() / 2..]
+    {
+        return true;
+    }
+    let chars: Vec<_> = compact_edited.chars().collect();
+    chars.len() >= 2
+        && chars.len() % 2 == 0
+        && chars[..chars.len() / 2] == chars[chars.len() / 2..]
+        && compact_edited != compact_original
+}
+
+fn contains_protected_token(text: &str, token: &str) -> bool {
+    text.match_indices(token).any(|(start, _)| {
+        let end = start + token.len();
+        let boundary = |character: char| {
+            character.is_alphanumeric()
+                || character == '_'
+                || (token.chars().all(|c| c.is_ascii_digit() || c == '.') && character == '.')
+        };
+        !text[..start].chars().next_back().is_some_and(boundary)
+            && !text[end..].chars().next().is_some_and(boundary)
+    })
+}
+
+fn protected_tokens(text: &str, tone: Tone) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut add = |token: &str| {
+        if !token.is_empty() && !tokens.iter().any(|existing| existing == token) {
+            tokens.push(token.to_owned());
+        }
+    };
+    let mut in_quote: Option<char> = None;
+    let mut start = 0;
+    for (index, character) in text.char_indices() {
+        if in_quote.is_none() && matches!(character, '"' | '\'' | '`') {
+            in_quote = Some(character);
+            start = index;
+        } else if in_quote == Some(character) {
+            add(&text[start..=index]);
+            in_quote = None;
+        }
+    }
+    let url_re = regex::Regex::new(r"https?://[^\s)]+|\b\d+(?:\.\d+)?\b").unwrap();
+    for found in url_re.find_iter(text) {
+        add(found.as_str());
+    }
+    if matches!(tone, Tone::Code | Tone::Terminal) {
+        let identifier_re = regex::Regex::new(r"\b[A-Za-z_][A-Za-z0-9_./-]*\b").unwrap();
+        for found in identifier_re.find_iter(text) {
+            let value = found.as_str();
+            if tone == Tone::Terminal
+                || value.contains(['_', '/', '.', '-'])
+                || value.chars().any(|c| c.is_ascii_uppercase())
+            {
+                add(value);
+            }
+        }
+    }
+    tokens
 }
 
 fn instructions(level: CleanupLevel, tone: Tone) -> String {
@@ -284,6 +407,30 @@ mod tests {
         (endpoint, handle)
     }
 
+    fn chunked_response_server(body: Vec<u8>) -> (String, thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/v1/responses", listener.local_addr().unwrap());
+        let handle = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(2)))
+                .unwrap();
+            let mut request = [0; 4096];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
+            );
+            for chunk in body.chunks(16_384) {
+                let header = format!("{:x}\r\n", chunk.len());
+                let _ = stream.write_all(header.as_bytes());
+                let _ = stream.write_all(chunk);
+                let _ = stream.write_all(b"\r\n");
+            }
+            let _ = stream.write_all(b"0\r\n\r\n");
+        });
+        (endpoint, handle)
+    }
+
     #[tokio::test]
     async fn api_uses_store_false_and_does_not_send_window_title() {
         let (endpoint, handle) = mock_server(200, json!({"status":"completed", "output":[{"type":"message", "role":"assistant", "content":[{"type":"output_text", "text":"Hello."}]}]}).to_string(), Duration::ZERO);
@@ -337,6 +484,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn oversized_chunked_response_falls_back_before_json_parsing() {
+        let (endpoint, handle) = chunked_response_server(vec![b'x'; 1_100_000]);
+        let mut editor = OpenAiEditor::new("test-not-a-secret", OpenAiConfig::default()).unwrap();
+        editor.endpoint = endpoint;
+        let result = editor
+            .cleanup(
+                "keep this intact",
+                CleanupLevel::Medium,
+                &AppContext::default(),
+            )
+            .await;
+        assert_eq!(result.text, "keep this intact");
+        assert!(!result.used_llm);
+        assert!(result
+            .fallback_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("size limit")));
+        handle.join().unwrap();
+    }
+
+    #[tokio::test]
     async fn none_skips_network_completely() {
         let editor = OpenAiEditor::new("test-not-a-secret", OpenAiConfig::default()).unwrap();
         let result = editor
@@ -345,5 +513,40 @@ mod tests {
         assert_eq!(result.text, "  literal\n");
         assert!(!result.used_llm);
         assert!(result.fallback_reason.is_none());
+    }
+
+    #[test]
+    fn validator_handles_unicode_and_allows_existing_repetition() {
+        assert!(validate_cleanup_output("é", "é", Tone::Plain).is_ok());
+        assert!(validate_cleanup_output("haha", "haha", Tone::Plain).is_ok());
+        assert!(validate_cleanup_output("好好", "好好", Tone::Plain).is_ok());
+        assert!(validate_cleanup_output("好", "好好", Tone::Plain).is_err());
+        assert!(validate_cleanup_output("hello", "hello\nhello", Tone::Plain).is_err());
+        assert!(validate_cleanup_output("hello", "hello hello", Tone::Plain).is_err());
+    }
+
+    #[test]
+    fn validator_protects_wrappers_literals_and_numeric_boundaries() {
+        assert!(validate_cleanup_output("12", "123", Tone::Plain).is_err());
+        assert!(validate_cleanup_output("12", "12.5", Tone::Plain).is_err());
+        assert!(validate_cleanup_output("rust", "crust", Tone::Terminal).is_err());
+        assert!(validate_cleanup_output("rust_new", "rust", Tone::Terminal).is_err());
+        assert!(validate_cleanup_output("--force", "--force", Tone::Terminal).is_ok());
+        assert!(validate_cleanup_output(
+            "say \"scratch that\"",
+            "say \"scratch that\"",
+            Tone::Plain
+        )
+        .is_ok());
+        assert!(validate_cleanup_output(
+            "say \"scratch that\"",
+            "```say \"scratch that\"```",
+            Tone::Plain
+        )
+        .is_err());
+        assert!(
+            validate_cleanup_output("git checkout rust", "git checkout Rust", Tone::Terminal)
+                .is_err()
+        );
     }
 }

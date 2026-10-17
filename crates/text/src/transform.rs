@@ -173,13 +173,24 @@ impl TextEngine {
             text = format_identifiers(&text);
             // Existing code may intentionally use lowercase brand names as
             // identifiers. Jargon casing is only for prose-like dictation.
-            if !text.contains(['=', ';', '{', '}', '(', ')', '[', ']', '`']) {
+            if context.tone() == Tone::Code
+                && !text.contains(['=', ';', '{', '}', '(', ')', '[', ']', '`'])
+            {
                 text = developer_jargon(&text);
             }
             if context.bundle_id.to_lowercase().contains("cursor")
                 || context.bundle_id.to_lowercase().contains("windsurf")
             {
-                text = file_tags().replace_all(&text, "@$1").into_owned();
+                text = file_tags()
+                    .replace_all(&text, |captures: &Captures| {
+                        let whole = captures.get(0).unwrap();
+                        if is_protected_literal_or_comment(&text, whole.start()) {
+                            whole.as_str().to_string()
+                        } else {
+                            format!("@{}", &captures[1])
+                        }
+                    })
+                    .into_owned();
             }
         } else if level != CleanupLevel::None {
             text = remove_fillers(&text);
@@ -224,11 +235,14 @@ pub fn extract_corrections(raw: &str) -> Vec<(String, String)> {
 fn replay_commands(raw: &str) -> (String, Vec<(String, String)>) {
     let mut result = String::new();
     let mut corrections = Vec::new();
+    let mut correction_positions = Vec::new();
     let mut end = 0;
     for captures in commands().captures_iter(raw) {
         let command = captures.get(0).unwrap();
         result.push_str(&raw[end..command.start()]);
-        if let (Some(old), Some(new)) = (captures.get(1), captures.get(2)) {
+        if is_protected_literal_or_comment(raw, command.start()) {
+            result.push_str(command.as_str());
+        } else if let (Some(old), Some(new)) = (captures.get(1), captures.get(2)) {
             let pattern =
                 Regex::new(&format!("(?i){}", regex::escape(old.as_str().trim()))).unwrap();
             if let Some(found) = pattern
@@ -237,7 +251,11 @@ fn replay_commands(raw: &str) -> (String, Vec<(String, String)>) {
                 .last()
             {
                 result.replace_range(found.range(), new.as_str().trim());
-                corrections.push((old.as_str().trim().into(), new.as_str().trim().into()));
+                let correction = (old.as_str().trim().into(), new.as_str().trim().into());
+                if !corrections.contains(&correction) {
+                    corrections.push(correction);
+                    correction_positions.push(result.len());
+                }
                 result = result.trim_end_matches(' ').to_string();
             } else {
                 result.push_str(command.as_str());
@@ -252,6 +270,16 @@ fn replay_commands(raw: &str) -> (String, Vec<(String, String)>) {
                 .map(|i| i + 1)
                 .unwrap_or(0);
             result.truncate(boundary);
+            let mut kept = Vec::new();
+            let mut kept_positions = Vec::new();
+            for (correction, position) in corrections.into_iter().zip(correction_positions) {
+                if position <= boundary {
+                    kept.push(correction);
+                    kept_positions.push(position);
+                }
+            }
+            corrections = kept;
+            correction_positions = kept_positions;
             if !result.is_empty() && !result.ends_with('\n') {
                 result.push(' ');
             }
@@ -260,6 +288,56 @@ fn replay_commands(raw: &str) -> (String, Vec<(String, String)>) {
     }
     result.push_str(&raw[end..]);
     (result, corrections)
+}
+
+/// Command words inside source literals/comments are content, not controls.
+fn is_protected_literal_or_comment(text: &str, byte_index: usize) -> bool {
+    let prefix = &text[..byte_index];
+    let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
+    let line = &prefix[line_start..];
+    if line.contains("//") || line.trim_start().starts_with('#') {
+        return true;
+    }
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < byte_index {
+        let c = text[i..].chars().next().unwrap();
+        let width = c.len_utf8();
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && quote.is_some() {
+            escaped = true;
+        } else if c == '`' {
+            if i + 3 <= byte_index && bytes.get(i..i + 3) == Some(b"```") {
+                quote = if quote == Some('f') { None } else { Some('f') };
+                i += 3;
+                continue;
+            }
+            quote = if quote == Some('`') {
+                None
+            } else if quote.is_none() {
+                Some('`')
+            } else {
+                quote
+            };
+        } else if c == '"' || c == '\'' {
+            if quote == Some(c) {
+                quote = None;
+            } else if quote.is_none()
+                && (c == '"'
+                    || !text[..i]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|previous| previous.is_alphanumeric()))
+            {
+                quote = Some(c);
+            }
+        }
+        i += width;
+    }
+    quote.is_some()
 }
 
 fn list_commands() -> &'static Regex {
@@ -276,26 +354,30 @@ fn format_numbered_list(text: &str) -> String {
     for captures in list_commands().captures_iter(text) {
         let command = captures.get(0).unwrap();
         result.push_str(&text[end..command.start()]);
-        match captures[1].to_ascii_lowercase().as_str() {
-            "start numbered list" if point == 0 => {
-                trim_spaces_end(&mut result);
-                if !result.is_empty() && !result.ends_with('\n') {
-                    result.push('\n');
+        if is_protected_literal_or_comment(text, command.start()) {
+            result.push_str(command.as_str());
+        } else {
+            match captures[1].to_ascii_lowercase().as_str() {
+                "start numbered list" if point == 0 => {
+                    trim_spaces_end(&mut result);
+                    if !result.is_empty() && !result.ends_with('\n') {
+                        result.push('\n');
+                    }
+                    result.push_str("1. ");
+                    point = 1;
                 }
-                result.push_str("1. ");
-                point = 1;
+                "next point" if point > 0 => {
+                    trim_spaces_end(&mut result);
+                    point += 1;
+                    result.push_str(&format!("\n{point}. "));
+                }
+                "end list" if point > 0 => {
+                    trim_spaces_end(&mut result);
+                    result.push('\n');
+                    point = 0;
+                }
+                _ => result.push_str(command.as_str()),
             }
-            "next point" if point > 0 => {
-                trim_spaces_end(&mut result);
-                point += 1;
-                result.push_str(&format!("\n{point}. "));
-            }
-            "end list" if point > 0 => {
-                trim_spaces_end(&mut result);
-                result.push('\n');
-                point = 0;
-            }
-            _ => result.push_str(command.as_str()),
         }
         end = command.end();
     }
@@ -323,6 +405,9 @@ fn replace_mappings(text: &str, pattern: &Regex, entries: &[VocabularyEntry]) ->
     pattern
         .replace_all(text, |captures: &Captures| {
             let matched = captures.get(0).unwrap();
+            if is_protected_literal_or_comment(text, matched.start()) {
+                return matched.as_str().to_string();
+            }
             if has_word_boundaries(text, matched.start(), matched.end()) {
                 let key = matched.as_str().to_lowercase();
                 if let Some(entry) = entries.iter().find(|e| e.spoken.to_lowercase() == key) {
@@ -353,6 +438,10 @@ fn format_identifiers(text: &str) -> String {
     });
     regex
         .replace_all(text, |captures: &Captures| {
+            let whole = captures.get(0).unwrap();
+            if is_protected_literal_or_comment(text, whole.start()) {
+                return whole.as_str().to_string();
+            }
             let words: Vec<String> = captures[2]
                 .split_whitespace()
                 .map(str::to_lowercase)
@@ -574,6 +663,55 @@ mod tests {
             "\n\tlet um = 2;\n"
         );
         assert_eq!(engine.process("camel case request user id end name snake case HTTP response end name mention file src/main.rs end file", CleanupLevel::High, &context).text, "requestUserId http_response @src/main.rs");
+    }
+
+    #[test]
+    fn literal_command_words_are_not_executed_and_terminal_case_is_exact() {
+        let context = AppContext {
+            bundle_id: "com.googlecode.iterm2".into(),
+            window_title: "shell".into(),
+        };
+        assert_eq!(
+            TextEngine::default()
+                .process(
+                    r#"let message = "scratch that";"#,
+                    CleanupLevel::None,
+                    &context
+                )
+                .text,
+            r#"let message = "scratch that";"#
+        );
+        assert_eq!(
+            TextEngine::default()
+                .process("git checkout rust", CleanupLevel::Medium, &context)
+                .text,
+            "git checkout rust"
+        );
+        let code = AppContext {
+            bundle_id: "com.todesktop.cursor".into(),
+            window_title: "main.rs".into(),
+        };
+        let source = r#"let s = "start numbered list next point camel case name end name mention file x.rs end file scratch that"; // don't scratch that"#;
+        assert_eq!(
+            TextEngine::default()
+                .process(source, CleanupLevel::None, &code)
+                .text,
+            source
+        );
+    }
+
+    #[test]
+    fn scratch_discards_corrections_and_repeated_observations_are_deduplicated() {
+        assert!(
+            extract_corrections("Meet Tuesday. replace Tuesday with Wednesday. scratch that")
+                .is_empty()
+        );
+        assert_eq!(
+            extract_corrections(
+                "Meet Tuesday. replace Tuesday with Wednesday. replace Tuesday with Wednesday."
+            ),
+            vec![("Tuesday".into(), "Wednesday".into())]
+        );
     }
 
     #[test]
