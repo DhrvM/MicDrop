@@ -35,11 +35,23 @@ pub struct Pause {
 
 #[derive(Clone, Debug)]
 pub struct Utterance {
+    /// Monotonically increasing identity within one segmenter session.
+    pub segment_id: u64,
     pub samples: Vec<f32>,
     pub pause_ms: u32,
     pub pauses: Vec<Pause>,
     /// True for max-length/manual flush boundaries, false for silence endpoints.
     pub forced: bool,
+}
+
+/// Events after an endpoint. `Utterance` is emitted at the normal 360 ms
+/// endpoint, while `Silence` continues to update that same segment as quiet
+/// time accumulates. This lets punctuation use a 900 ms pause without
+/// delaying recognition.
+#[derive(Clone, Debug)]
+pub enum SegmentEvent {
+    Utterance(Utterance),
+    Silence { segment_id: u64, duration_ms: u32 },
 }
 
 /// Small energy VAD with hysteresis, pre-roll, and bounded utterances. It is
@@ -54,6 +66,8 @@ pub struct Segmenter {
     silence_frames: u32,
     onset_frames: u32,
     active: bool,
+    next_segment_id: u64,
+    ended_segment: Option<(u64, u32)>,
 }
 
 impl Segmenter {
@@ -80,6 +94,8 @@ impl Segmenter {
             silence_frames: 0,
             onset_frames: 0,
             active: false,
+            next_segment_id: 1,
+            ended_segment: None,
         }
     }
 
@@ -93,13 +109,37 @@ impl Segmenter {
     }
 
     pub fn push(&mut self, samples: &[f32]) -> Vec<Utterance> {
+        self.push_events(samples)
+            .into_iter()
+            .filter_map(|event| match event {
+                SegmentEvent::Utterance(u) => Some(u),
+                SegmentEvent::Silence { .. } => None,
+            })
+            .collect()
+    }
+
+    /// Process audio while retaining post-endpoint timing events. Recognition
+    /// callers that only need finals can continue using [`Self::push`].
+    pub fn push_events(&mut self, samples: &[f32]) -> Vec<SegmentEvent> {
         self.pending
             .extend(samples.iter().map(|x| if x.is_finite() { *x } else { 0.0 }));
         let mut result = Vec::new();
         while self.pending.len() >= Self::FRAME {
             let frame: Vec<f32> = self.pending.drain(..Self::FRAME).collect();
-            if let Some(utterance) = self.process_frame(&frame) {
-                result.push(utterance);
+            let had_ended_segment = self.ended_segment.is_some();
+            result.extend(
+                self.process_frame(&frame)
+                    .into_iter()
+                    .map(SegmentEvent::Utterance),
+            );
+            if had_ended_segment && !self.active {
+                if let Some((segment_id, duration_ms)) = self.ended_segment.as_mut() {
+                    *duration_ms = duration_ms.saturating_add(Self::FRAME_MS);
+                    result.push(SegmentEvent::Silence {
+                        segment_id: *segment_id,
+                        duration_ms: *duration_ms,
+                    });
+                }
             }
         }
         result
@@ -117,6 +157,7 @@ impl Segmenter {
             self.onset_frames = if voiced { self.onset_frames + 1 } else { 0 };
             if self.onset_frames >= 2 {
                 self.active = true;
+                self.ended_segment = None;
                 self.voiced_frames = self.onset_frames;
                 self.silence_frames = 0;
                 self.current.extend(self.pre_roll.drain(..));
@@ -164,7 +205,11 @@ impl Segmenter {
         self.silence_frames = 0;
         self.onset_frames = 0;
         if meaningful && !samples.is_empty() {
+            let segment_id = self.next_segment_id;
+            self.next_segment_id = self.next_segment_id.saturating_add(1);
+            self.ended_segment = Some((segment_id, pause_ms));
             Some(Utterance {
+                segment_id,
                 samples,
                 pause_ms,
                 pauses,
@@ -183,6 +228,7 @@ impl Segmenter {
             self.pending.clear();
             self.pre_roll.clear();
             self.onset_frames = 0;
+            self.ended_segment = None;
             None
         }
     }
@@ -247,5 +293,62 @@ mod tests {
         assert_eq!(results.len(), 2);
         assert!(results.iter().all(|u| u.forced && u.samples.len() <= 16000));
         assert!(vad.flush().is_some());
+    }
+
+    #[test]
+    fn endpoint_emits_before_long_pause_and_continues_same_identity() {
+        let mut vad = Segmenter::new(VadConfig::default());
+        vad.push(&speech(240));
+        let events = vad.push_events(&vec![0.0; 360 * 16]);
+        let utterance = events
+            .iter()
+            .find_map(|event| match event {
+                SegmentEvent::Utterance(value) => Some(value),
+                SegmentEvent::Silence { .. } => None,
+            })
+            .expect("360 ms endpoint");
+        let id = utterance.segment_id;
+        assert_eq!(utterance.pause_ms, 360);
+        assert!(events
+            .iter()
+            .all(|event| !matches!(event, SegmentEvent::Silence { .. })));
+        let updates = vad.push_events(&vec![0.0; 600 * 16]);
+        let durations: Vec<_> = updates
+            .into_iter()
+            .filter_map(|event| match event {
+                SegmentEvent::Silence {
+                    segment_id,
+                    duration_ms,
+                } => Some((segment_id, duration_ms)),
+                SegmentEvent::Utterance(_) => None,
+            })
+            .collect();
+        assert_eq!(durations.first().map(|item| item.0), Some(id));
+        assert_eq!(durations.last().map(|item| item.1), Some(960));
+        assert!(durations.windows(2).all(|pair| pair[1].1 > pair[0].1));
+    }
+
+    #[test]
+    fn speech_after_endpoint_starts_one_new_segment() {
+        let mut vad = Segmenter::new(VadConfig::default());
+        vad.push(&speech(240));
+        assert_eq!(vad.push(&vec![0.0; 360 * 16]).len(), 1);
+        let events = vad.push_events(&speech(260));
+        let next = events.iter().find_map(|event| match event {
+            SegmentEvent::Utterance(value) => Some(value.segment_id),
+            SegmentEvent::Silence { .. } => None,
+        });
+        // The two onset frames are retained as pre-roll; no duplicate final
+        // is created by the silence-to-speech transition.
+        assert!(next.is_none());
+        let next = vad
+            .push_events(&vec![0.0; 360 * 16])
+            .into_iter()
+            .find_map(|event| match event {
+                SegmentEvent::Utterance(value) => Some(value.segment_id),
+                SegmentEvent::Silence { .. } => None,
+            })
+            .expect("second endpoint");
+        assert_eq!(next, 2);
     }
 }
