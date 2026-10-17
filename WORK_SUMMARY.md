@@ -1,5 +1,11 @@
 # MicDrop work handoff
 
+## October 17 implementation update
+
+The resumed GPT-5.6 Luna implementation is documented in [docs/implementation-progress.md](docs/implementation-progress.md), including exact scope, validation, remaining roadmap work, and the next device test. This update supersedes older runtime/feature descriptions below. Core changes include delivery receipts and persisted intent, final-priority ASR scheduling, continued pause timing, literal-safe text and bounded cleanup validation, atomic persistence, single-instance ownership, model integrity repair, separate meeting tracks, chunk checkpoints, and action evidence validation. The 18-workstream roadmap is only partially implemented; do not infer all acceptance criteria are met.
+
+75 automated tests, strict lint/format, offline installer fixtures and local release packaging pass. The official English STT fixture measured 240 ms warm median, excluding cleanup/insertion. No live dictation or API call was performed. The app was not launched. User UI work remains unstaged; native backend changes were committed selectively. No key or recording belongs in commits. Continue with the outstanding W03/W04 device/lifecycle tests and W10 microphone work before expanding live-field support or claiming a latency target.
+
 Updated October 13, 2026 (America/Chicago). The user resumed work and requested a barebones rainbow cursor indicator and live text insertion, with Luna and Terra implementing and Astra giving guidance only. The October 12 stopping-point notes below are historical; this update supersedes them.
 
 ## October 13 live UI prototype

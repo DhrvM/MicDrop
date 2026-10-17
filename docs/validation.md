@@ -1,5 +1,11 @@
 # Validation report
 
+## October 17 reliability implementation
+
+See [implementation progress](implementation-progress.md) for scope, remaining work and test instructions. The workspace passes **75 tests**, strict Clippy and formatting. Offline model-installer fixtures pass. The release bundle builds and its local ad-hoc signature validates. No live microphone, Accessibility insertion or OpenAI request was exercised in this pass.
+
+The official 3.845-second Parakeet fixture returned the expected text: 549 ms model load, 249 ms cold inference, 240 ms warm median and 242 ms p95 over ten warm iterations. This excludes endpointing, cleanup and insertion; it is not an end-to-end or product comparison.
+
 ## October 13 live UI prototype
 
 - `scripts/cargo.sh test --workspace --offline`: **46 tests passed** (9 root, 8 CLI, 10 audio, 3 platform, 16 text). Mock HTTP tests require local loopback access.
