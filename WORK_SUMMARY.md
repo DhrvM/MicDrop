@@ -1,5 +1,15 @@
 # MicDrop work handoff
 
+## October 17 permission and panel repair
+
+This section supersedes the earlier signing/launch state below. The user reported an enabled Accessibility toggle with a denial in MicDrop, and a panel stuck open. A stable **MicDrop Local Development** identity was installed in the login Keychain with explicit user approval, trusted for code signing only. `scripts/bundle.sh` now selects it automatically and protects the existing bundle during builds. Two rebuilt executables with different hashes retained the same certificate-based designated requirement. Details and diagnostics are in [docs/local-signing.md](docs/local-signing.md).
+
+The user re-added/enabled the signed app, but its permission-only check still returned false. TCC logs proved the saved Accessibility requirement still referenced the old ad-hoc hash. A targeted `tccutil reset Accessibility com.bombaylabs.micdrop` succeeded; the user has been asked to add/enable the exact app again. **Verification after this reset is pending.** Do not claim permission or live dictation is fixed until the bundle's own `permissions` command reports true and a real field test succeeds. The relevant Settings page on this Mac is labeled “Device Control and Data Access.” No unrelated privacy grants were reset.
+
+Errors now expand the panel for five seconds without each refresh extending the timer. Cancel dismisses them; an intentional Start/Retry re-arms the error. Show can open an idle panel. Native headless regression tests pass against both the current user UI and the selectively committed source. Rust workspace tests (75), strict Clippy, formatting, release signing, and plist verification passed during this repair. The normal app was launched and visually observed collapsed/idle; no microphone capture, text insertion, or live OpenAI call was performed.
+
+Commits: `f9d114c` (stable signing/permission diagnostics), `e5169c1` (panel dismissal and native regressions). The user's UI design changes remain unstaged; do not discard them. The installed app already contains the runtime changes. A later build-script-only addition checks again for a running app before replacing the bundle.
+
 ## October 17 implementation update
 
 The resumed GPT-5.6 Luna implementation is documented in [docs/implementation-progress.md](docs/implementation-progress.md), including exact scope, validation, remaining roadmap work, and the next device test. This update supersedes older runtime/feature descriptions below. Core changes include delivery receipts and persisted intent, final-priority ASR scheduling, continued pause timing, literal-safe text and bounded cleanup validation, atomic persistence, single-instance ownership, model integrity repair, separate meeting tracks, chunk checkpoints, and action evidence validation. The 18-workstream roadmap is only partially implemented; do not infer all acceptance criteria are met.

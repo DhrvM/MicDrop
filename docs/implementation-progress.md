@@ -4,6 +4,8 @@ Updated October 17, 2026 (America/Chicago).
 
 This is the first implemented reliability/performance tranche of `openwhispr-improvement-plan.md`. The full 18-workstream roadmap is not complete. GPT-5.6 Luna subagents implemented audio scheduling, platform delivery, text/config safeguards, model installers, and summary validation; the parent integrated recovery, meeting checkpoints/source tracks, reviewed the code, and verified the build. An interrupted worker run was resumed rather than discarded.
 
+Follow-up repair: a user-approved local signing identity now survives rebuilds, and stale errors no longer keep the panel expanded. The signed app was launched and observed idle/collapsed. A stale TCC code requirement persisted after the user's first re-add; a MicDrop-only Accessibility reset succeeded and a fresh manual grant is pending verification. See `local-signing.md` and the latest `WORK_SUMMARY.md` section. Live dictation remains unverified.
+
 ## Implemented behavior
 
 - **Delivery and recovery:** Native insertion returns an explicit outcome and method. Final AX writes require value/caret read-back and focus validation; failed AX writes cannot fall through to another insertion method. Posted Unicode events without verification are explicitly unverified, and partial writes are ambiguous. Durable intent precedes GUI final insertion and CLI recovery insertion. Ambiguous/interrupted attempts are Copy-only; successful CLI recovery retires the source. A shared OS instance lock prevents concurrent GUI/recovery-injection processes for one data directory. Corrupt record metadata stays visible with automatic delivery disabled.
@@ -40,16 +42,16 @@ This is the first implemented reliability/performance tranche of `openwhispr-imp
 | W10 microphone lifecycle | Device UID/hotplug recovery, callback offloading and stall diagnostics remain. |
 | W11 model management | Installer integrity/repair implemented; resumable downloads, progress UI, backend capability registry and model migration remain. |
 | W12 speculative cleanup | Deferred until fidelity and full pipeline timings are measured. Cleanup currently starts after release. |
-| W13 native UI behavior | User's current UI preserved; non-notched Show behavior, RMS/opacity and compact readiness controls remain for design integration. |
+| W13 native UI behavior | User's current UI preserved; Show and error-dismissal state repaired with native regression tests. RMS/opacity and compact readiness controls remain for design integration. |
 | W14 languages | No new language router or expanded support claim; multilingual/codeswitch corpus remains. |
 | W15 meeting capture | Separate tracks implemented; AEC, capture watchdogs and hardware validation remain. |
 | W16 meeting processing | Chunk checkpoints and action evidence validation implemented; full-file diarization still uses whole-file memory, no resume-from-checkpoint command yet; model quality evaluation remains. |
-| W17 release | Local bundle built; signing identity, notarization, clean-machine and Intel/minimum-OS validation remain. |
+| W17 release | Stable local signing identity installed and verified across two builds; notarization, clean-machine and Intel/minimum-OS validation remain. |
 | W18 advanced projects | Virtual microphone and token routing remain separate projects; team/cloud sync stays excluded. |
 
 ## Try this build
 
-1. Open `dist/MicDrop.app`, then click inside a blank TextEdit document. If macOS denies Accessibility after this ad-hoc rebuild, re-add this build in Accessibility settings.
+1. Open `dist/MicDrop.app`, then click inside a blank TextEdit document. Verify its Accessibility grant using `local-signing.md` if access is denied. This build now uses a stable local signing identity.
 2. Hold Control–Option–Space, speak, release. Confirm recording stops and the final text appears once. Try both modifier release orders.
 3. Dictate a short phrase, pause longer than one second, then continue. Check punctuation and that words are not repeated.
 4. Move the caret while a draft is present. The app must stop automatic edits and preserve Copy; it must not insert a second version elsewhere. Test Cancel with an untouched draft separately.
