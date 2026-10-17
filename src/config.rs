@@ -1,6 +1,7 @@
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -55,21 +56,22 @@ pub fn default_path() -> PathBuf {
     data_dir().join("config.toml")
 }
 
-/// Read a project `.env` when `OPENAI_API_KEY` was not already set.
-/// Existing environment variables win. `MICDROP_SKIP_DOTENV` skips the file.
+/// Read one explicitly trusted app/project dotenv path when the key was not
+/// already set. Existing environment variables win. Only OPENAI_API_KEY is
+/// imported; arbitrary dotenv settings must not alter the process.
 pub fn load_project_env() {
-    if std::env::var_os("MICDROP_SKIP_DOTENV").is_some() {
+    if std::env::var_os("MICDROP_SKIP_DOTENV").is_some()
+        || std::env::var_os("OPENAI_API_KEY").is_some()
+    {
         return;
     }
-    let Some(path) = find_env_file() else {
-        return;
-    };
-    let Ok(text) = std::fs::read_to_string(path) else {
-        return;
-    };
-    for (key, value) in parse_env(&text) {
-        if std::env::var_os(&key).is_none() {
-            std::env::set_var(key, value);
+    for path in trusted_env_paths() {
+        let Ok(text) = std::fs::read_to_string(path) else {
+            continue;
+        };
+        if let Some(value) = parse_openai_key(&text) {
+            std::env::set_var("OPENAI_API_KEY", value);
+            break;
         }
     }
 }
@@ -96,26 +98,29 @@ fn is_placeholder_api_key(value: &str) -> bool {
     )
 }
 
-fn find_env_file() -> Option<PathBuf> {
+fn trusted_env_paths() -> Vec<PathBuf> {
     let mut candidates = Vec::new();
-    if let Ok(exe) = std::env::current_exe() {
-        push_env_candidates(&mut candidates, exe.parent());
+    if let Some(path) = std::env::var_os("MICDROP_ENV_FILE") {
+        candidates.push(PathBuf::from(path));
     }
     if let Ok(cwd) = std::env::current_dir() {
-        push_env_candidates(&mut candidates, Some(cwd.as_path()));
+        candidates.push(cwd.join(".env"));
     }
-    candidates.into_iter().find(|path| path.is_file())
+    candidates.push(data_dir().join(".env"));
+    let mut unique = Vec::new();
+    for candidate in candidates {
+        if !unique.contains(&candidate) {
+            unique.push(candidate);
+        }
+    }
+    unique
 }
 
-fn push_env_candidates(out: &mut Vec<PathBuf>, start: Option<&Path>) {
-    let mut dir = start;
-    for _ in 0..8 {
-        let Some(current) = dir else {
-            break;
-        };
-        out.push(current.join(".env"));
-        dir = current.parent();
-    }
+fn parse_openai_key(text: &str) -> Option<String> {
+    parse_env(text)
+        .into_iter()
+        .find(|(key, _)| key == "OPENAI_API_KEY")
+        .map(|(_, value)| value)
 }
 
 fn parse_env(text: &str) -> Vec<(String, String)> {
@@ -213,21 +218,48 @@ pub fn private_dir(path: &Path) -> Result<()> {
 
 pub fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
+    let parent = path
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty());
+    let parent = parent.unwrap_or_else(|| Path::new("."));
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let temporary = parent.join(format!(
+        ".{}.tmp-{}-{}",
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("config"),
+        std::process::id(),
+        stamp
+    ));
     let mut opts = std::fs::OpenOptions::new();
-    opts.write(true).create(true).truncate(true);
+    opts.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
         opts.mode(0o600);
     }
-    let mut file = opts.open(path)?;
+    let mut file = opts.open(&temporary)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    file.write_all(bytes)?;
-    file.sync_all()?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.into());
+    }
+    drop(file);
+    if let Err(error) = std::fs::rename(&temporary, path) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error.into());
+    }
+    #[cfg(unix)]
+    if let Ok(directory) = std::fs::File::open(parent) {
+        let _ = directory.sync_all();
+    }
     Ok(())
 }
 
@@ -284,5 +316,40 @@ mod tests {
                 ("OTHER".into(), "value".into()),
             ]
         );
+        assert_eq!(
+            parse_openai_key("OTHER=do-not-import\nOPENAI_API_KEY='sk-example'\n"),
+            Some("sk-example".into())
+        );
+    }
+
+    #[test]
+    fn malformed_config_is_reported_and_left_in_place() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("micdrop-config-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let path = root.join("config.toml");
+        std::fs::write(&path, "backend = [malformed")?;
+        assert!(Config::load(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path)?, "backend = [malformed");
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn private_write_replaces_existing_file_atomically_and_keeps_private_mode() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!("micdrop-write-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let path = root.join("config.toml");
+        private_write(&path, b"first")?;
+        private_write(&path, b"second")?;
+        assert_eq!(std::fs::read(&path)?, b"second");
+        assert_eq!(
+            std::fs::metadata(&path)?.permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(std::fs::read_dir(&root)?.count(), 1);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 }
