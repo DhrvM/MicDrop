@@ -4,7 +4,7 @@ Updated October 17, 2026 (America/Chicago).
 
 This is the first implemented reliability/performance tranche of `openwhispr-improvement-plan.md`. The full 18-workstream roadmap is not complete. GPT-5.6 Luna subagents implemented audio scheduling, platform delivery, text/config safeguards, model installers, and summary validation; the parent integrated recovery, meeting checkpoints/source tracks, reviewed the code, and verified the build. An interrupted worker run was resumed rather than discarded.
 
-Follow-up repair: a user-approved local signing identity now survives rebuilds, and stale errors no longer keep the panel expanded. The signed app was launched and observed idle/collapsed. A stale TCC code requirement persisted after the user's first re-add; a MicDrop-only Accessibility reset succeeded and a fresh manual grant is pending verification. See `local-signing.md` and the latest `WORK_SUMMARY.md` section. Live dictation remains unverified.
+Follow-up repair: a user-approved local signing identity now survives rebuilds, and stale errors no longer keep the panel expanded. The signed app was launched and observed idle/collapsed. A stale TCC code requirement persisted after the user's first re-add; a MicDrop-only Accessibility reset followed by a fresh manual grant resolved it. The app bundle's own permission diagnostic now returns `accessibility_granted: true`. See `local-signing.md` and the latest `WORK_SUMMARY.md` section. Live dictation remains unverified.
 
 ## Implemented behavior
 

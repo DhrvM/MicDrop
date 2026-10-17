@@ -33,7 +33,7 @@ If re-adding does not work, inspect MicDrop-specific TCC logs before asking the 
 tccutil reset Accessibility com.bombaylabs.micdrop
 ```
 
-This removes only MicDrop's Accessibility approval. The user must add/enable the app again afterward. Do not reset all applications, edit the TCC database, or automate granting privacy access. Verify the app's own check after the manual grant.
+This removes only MicDrop's Accessibility approval. The user must add/enable the app again afterward. Do not reset all applications, edit the TCC database, or automate granting privacy access. Verify the app's own check after the manual grant. On October 17, the fresh grant after this targeted reset was verified: the exact installed app returned `accessibility_granted: true`. Live text-field insertion remains a separate device test.
 
 ## Panel behavior
 
