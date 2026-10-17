@@ -1,5 +1,7 @@
 mod config;
 mod controller;
+mod delivery;
+mod instance;
 mod preview;
 mod recording;
 mod recovery;
@@ -147,6 +149,10 @@ enum SnippetAction {
 #[derive(Subcommand)]
 enum RecoveryAction {
     List,
+    /// Copy saved text without repeating speech recognition or insertion.
+    Copy {
+        id: String,
+    },
     Retry {
         id: String,
         #[arg(long)]
@@ -184,7 +190,10 @@ fn run(cli: Cli) -> Result<()> {
     }
     config.validate()?;
     match cli.command.unwrap_or(Command::Run) {
-        Command::Run => controller::launch(config, config_path),
+        Command::Run => {
+            let _instance = instance::InstanceGuard::acquire(&config::data_dir())?;
+            controller::launch(config, config_path)
+        }
         Command::Doctor => doctor(&config),
         Command::Config { action } => {
             match action {
@@ -318,17 +327,42 @@ fn run(cli: Cli) -> Result<()> {
                 RecoveryAction::List => {
                     println!("{}", serde_json::to_string_pretty(&recovery::list(&root)?)?)
                 }
-                RecoveryAction::Purge { id } => {
-                    uuid::Uuid::parse_str(&id).context("Recovery ID must be a UUID")?;
-                    std::fs::remove_dir_all(root.join(id))?;
-                }
-                RecoveryAction::Retry { id, copy, inject } => {
+                RecoveryAction::Copy { id } => {
                     uuid::Uuid::parse_str(&id).context("Recovery ID must be a UUID")?;
                     let record = recovery::list(&root)?
                         .into_iter()
                         .find(|record| record.id == id)
                         .context("No saved dictation exists with that ID")?;
-                    if inject && !record.auto_retry_allowed {
+                    let text = if record.final_text.is_empty() {
+                        &record.raw_text
+                    } else {
+                        &record.final_text
+                    };
+                    if text.is_empty() {
+                        bail!("This recording has no saved text; retry transcription first");
+                    }
+                    platform::copy_to_clipboard(text)?;
+                    println!("Copied saved text.");
+                }
+                RecoveryAction::Purge { id } => {
+                    uuid::Uuid::parse_str(&id).context("Recovery ID must be a UUID")?;
+                    std::fs::remove_dir_all(root.join(id))?;
+                }
+                RecoveryAction::Retry { id, copy, inject } => {
+                    // Recovery insertion shares the GUI's delivery ownership.
+                    // Two processes must not both read an eligible source and
+                    // deliver it before either persists its intent.
+                    let _delivery_owner = if inject {
+                        Some(instance::InstanceGuard::acquire(&config::data_dir())?)
+                    } else {
+                        None
+                    };
+                    uuid::Uuid::parse_str(&id).context("Recovery ID must be a UUID")?;
+                    let record = recovery::list(&root)?
+                        .into_iter()
+                        .find(|record| record.id == id)
+                        .context("No saved dictation exists with that ID")?;
+                    if inject && !record.needs_retry() {
                         bail!(
                             "This dictation may already have a live draft in its original field. It can be copied, but automatic retry insertion is disabled"
                         );
@@ -346,7 +380,20 @@ fn run(cli: Cli) -> Result<()> {
                         platform::copy_to_clipboard(&text)?;
                     }
                     if let Some(target) = target {
-                        platform::inject_text(&target, &text)?;
+                        let receipt = delivery::deliver_saved(&root, &id, &text, || {
+                            platform::deliver_text(&target, &text)
+                        })?;
+                        if !receipt.is_verified() {
+                            bail!(
+                                "{} Use Copy; delivery outcome: {:?}",
+                                receipt
+                                    .message
+                                    .as_deref()
+                                    .unwrap_or("Text delivery could not be verified."),
+                                receipt.outcome
+                            );
+                        }
+                        recovery::mark_recovered(&root, &id, &text, config.retain_audio)?;
                     }
                 }
             }

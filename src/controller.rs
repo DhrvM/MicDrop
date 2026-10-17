@@ -4,17 +4,20 @@ use crate::{
 };
 use anyhow::{Context, Result};
 use micdrop_audio::{
-    Backend, CaptureEvent, CaptureOptions, Microphone, Recognizer, RecognizerOptions, Segmenter,
-    VadConfig,
+    Backend, CaptureEvent, CaptureOptions, Microphone, Recognizer, RecognizerOptions, SegmentEvent,
+    Segmenter, VadConfig,
 };
 use micdrop_platform::{self as platform, TargetSnapshot, UiUpdate, UserAction};
 use micdrop_text::{
     AppContext, CleanupLevel, EditOutcome, OpenAiConfig, OpenAiEditor, Store, TextEngine,
 };
 use std::{
-    collections::VecDeque,
+    collections::HashMap,
     path::PathBuf,
-    sync::mpsc::{self, Receiver, Sender, SyncSender, TrySendError},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc,
+    },
     time::{Duration, Instant},
 };
 
@@ -86,6 +89,7 @@ struct Edited {
 }
 struct Work {
     generation: u64,
+    segment_id: u64,
     samples: Vec<f32>,
     pause_ms: u64,
     hotwords: Vec<String>,
@@ -96,6 +100,7 @@ enum SttEvent {
     Failed(String),
     Text {
         generation: u64,
+        segment_id: u64,
         result: Result<micdrop_audio::Transcript>,
         pause_ms: u64,
         preview_revision: Option<u64>,
@@ -123,6 +128,9 @@ struct Session {
     stop_requested: Option<Instant>,
     live: LiveState,
     cleanup_queued: bool,
+    pause_by_segment: HashMap<u64, u32>,
+    last_segment_id: Option<u64>,
+    auto_pause_segment: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -183,9 +191,14 @@ pub fn launch(config: Config, config_path: PathBuf) -> Result<()> {
 fn start_stt(
     config: &Config,
     initial_hotwords: Vec<String>,
-) -> (SyncSender<Work>, Receiver<SttEvent>) {
+) -> (
+    Arc<micdrop_audio::SharedWorkQueue<Work>>,
+    Receiver<SttEvent>,
+) {
     let options = recognizer_options(config);
-    let (work_tx, work_rx) = mpsc::sync_channel::<Work>(2);
+    let work_queue: Arc<micdrop_audio::SharedWorkQueue<Work>> =
+        Arc::new(micdrop_audio::SharedWorkQueue::new(16_000_000));
+    let worker_queue = work_queue.clone();
     let (result_tx, result_rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("micdrop-parakeet".into())
@@ -200,7 +213,8 @@ fn start_stt(
                 };
             let mut current_hotwords = initial_hotwords;
             let _ = result_tx.send(SttEvent::Ready);
-            for work in work_rx {
+            while let Some(item) = worker_queue.pop_blocking() {
+                let work = item.payload;
                 let result = (|| -> Result<_> {
                     if current_hotwords != work.hotwords {
                         recognizer =
@@ -212,6 +226,7 @@ fn start_stt(
                 if result_tx
                     .send(SttEvent::Text {
                         generation: work.generation,
+                        segment_id: work.segment_id,
                         result,
                         pause_ms: work.pause_ms,
                         preview_revision: work.preview_revision,
@@ -223,7 +238,7 @@ fn start_stt(
             }
         })
         .expect("create STT worker");
-    (work_tx, result_rx)
+    (work_queue, result_rx)
 }
 
 fn start_editor(
@@ -268,30 +283,88 @@ fn start_editor(
 
 fn queue_segment(
     session: &mut Session,
-    jobs: &mut VecDeque<Work>,
+    jobs: &Arc<micdrop_audio::SharedWorkQueue<Work>>,
+    segment_id: u64,
     samples: Vec<f32>,
     pause_ms: u64,
-) {
+) -> bool {
     session.pending += 1;
-    jobs.push_back(Work {
-        generation: session.generation,
-        samples,
-        pause_ms,
-        hotwords: session.hotwords.clone(),
-        preview_revision: None,
-    });
+    let weight = samples.len();
+    let accepted = jobs.push_final(
+        session.generation,
+        Work {
+            generation: session.generation,
+            segment_id,
+            samples,
+            pause_ms,
+            hotwords: session.hotwords.clone(),
+            preview_revision: None,
+        },
+        weight,
+    );
+    if !accepted {
+        session.pending = session.pending.saturating_sub(1);
+    }
+    accepted
 }
 
-fn stop_session(session: &mut Session, jobs: &mut VecDeque<Work>) -> Result<()> {
+/// Extend punctuation for a segment whose ASR result already arrived at the
+/// 360 ms endpoint. A later silence event changes only the existing terminal
+/// comma; it never appends another transcript chunk.
+fn update_segment_pause(session: &mut Session, segment_id: u64, duration_ms: u32) -> Result<()> {
+    session.pause_by_segment.insert(segment_id, duration_ms);
+    if duration_ms < 900
+        || session.last_segment_id != Some(segment_id)
+        || session.auto_pause_segment != Some(segment_id)
+    {
+        return Ok(());
+    }
+    if session.raw.ends_with(',') {
+        session.raw.pop();
+        session.raw.push('.');
+        session.journal.record.raw_text = session.raw.clone();
+        session.journal.persist()?;
+    }
+    Ok(())
+}
+
+fn stop_session(
+    session: &mut Session,
+    jobs: &Arc<micdrop_audio::SharedWorkQueue<Work>>,
+) -> Result<()> {
     session.stop_requested.get_or_insert_with(Instant::now);
+    jobs.drop_preview();
     let mut capture_error = None;
     if let Some(microphone) = session.microphone.take() {
         for event in microphone.stop() {
             match event {
                 CaptureEvent::Frame(frame) => {
                     session.journal.append_audio(&frame.samples)?;
-                    for utterance in session.segmenter.push(&frame.samples) {
-                        queue_segment(session, jobs, utterance.samples, utterance.pause_ms as u64);
+                    for event in session.segmenter.push_events(&frame.samples) {
+                        match event {
+                            SegmentEvent::Utterance(utterance) => {
+                                session
+                                    .pause_by_segment
+                                    .insert(utterance.segment_id, utterance.pause_ms);
+                                if !queue_segment(
+                                    session,
+                                    jobs,
+                                    utterance.segment_id,
+                                    utterance.samples,
+                                    utterance.pause_ms as u64,
+                                ) {
+                                    anyhow::bail!(
+                                        "Speech work queue is full; recording saved for retry"
+                                    );
+                                }
+                            }
+                            SegmentEvent::Silence {
+                                segment_id,
+                                duration_ms,
+                            } => {
+                                update_segment_pause(session, segment_id, duration_ms)?;
+                            }
+                        }
                     }
                 }
                 CaptureEvent::Error(error) => {
@@ -306,7 +379,15 @@ fn stop_session(session: &mut Session, jobs: &mut VecDeque<Work>) -> Result<()> 
         }
     }
     if let Some(tail) = session.segmenter.flush() {
-        queue_segment(session, jobs, tail.samples, tail.pause_ms as u64);
+        if !queue_segment(
+            session,
+            jobs,
+            tail.segment_id,
+            tail.samples,
+            tail.pause_ms as u64,
+        ) {
+            anyhow::bail!("Speech work queue is full; recording saved for retry");
+        }
     }
     session.stopped = true;
     session.journal.stop()?;
@@ -343,7 +424,7 @@ fn control(
     let recovery_dir = data.join("recovery");
     let store = Store::open(data.join("dictionary.sqlite"))?;
     let mut text_engine = engine(&store)?;
-    let (work_tx, stt_rx) = start_stt(&config, hotwords(&store, &config)?);
+    let (work_queue, stt_rx) = start_stt(&config, hotwords(&store, &config)?);
     let (edit_tx, edit_rx) = start_editor(&config);
     let mut state = UiUpdate {
         busy: true,
@@ -354,7 +435,6 @@ fn control(
     ui.send(state.clone())?;
     let mut ready = false;
     let mut session: Option<Session> = None;
-    let mut jobs = VecDeque::new();
     let mut generation = 0;
     let mut last_text = recovery::list(&recovery_dir)?
         .into_iter()
@@ -369,7 +449,8 @@ fn control(
             match action {
                 UserAction::Quit => {
                     if let Some(mut active) = session.take() {
-                        let _ = stop_session(&mut active, &mut VecDeque::new());
+                        let _ = stop_session(&mut active, &work_queue);
+                        work_queue.stop(active.generation);
                         let message = match platform::cancel_live_text(&active.target) {
                             Ok(()) => {
                                 if active.live == LiveState::Active {
@@ -384,11 +465,12 @@ fn control(
                         };
                         active.journal.fail(message)?;
                     }
+                    work_queue.close();
                     return Ok(());
                 }
                 UserAction::Cancel => {
                     if let Some(mut active) = session.take() {
-                        let _ = stop_session(&mut active, &mut VecDeque::new());
+                        let _ = stop_session(&mut active, &work_queue);
                         let restore_error = if active.live == LiveState::Active {
                             platform::cancel_live_text(&active.target).err()
                         } else {
@@ -410,7 +492,11 @@ fn control(
                             ));
                         }
                     }
-                    jobs.clear();
+                    if let Some(active) = session.as_ref() {
+                        work_queue.stop(active.generation);
+                    } else {
+                        work_queue.stop(generation);
+                    }
                     let _ = edit_tx.send(None);
                     state.recording = false;
                     state.busy = false;
@@ -442,7 +528,7 @@ fn control(
                 }
                 UserAction::Toggle | UserAction::Stop if session.is_some() => {
                     if let Some(active) = session.as_mut().filter(|s| !s.stopped) {
-                        if let Err(error) = stop_session(active, &mut jobs) {
+                        if let Err(error) = stop_session(active, &work_queue) {
                             failure = Some(error.to_string());
                         }
                         state.recording = false;
@@ -519,20 +605,45 @@ fn control(
                             stop_requested: None,
                             live: LiveState::Pending,
                             cleanup_queued: false,
+                            pause_by_segment: HashMap::new(),
+                            last_segment_id: None,
+                            auto_pause_segment: None,
                         };
                         if let Some((_, audio)) = retry_audio {
                             active.journal.append_audio(&audio)?;
                             for chunk in audio.chunks(1600) {
-                                for utterance in active.segmenter.push(chunk) {
-                                    queue_segment(
-                                        &mut active,
-                                        &mut jobs,
-                                        utterance.samples,
-                                        utterance.pause_ms as u64,
-                                    );
+                                for event in active.segmenter.push_events(chunk) {
+                                    match event {
+                                        SegmentEvent::Utterance(utterance) => {
+                                            update_segment_pause(
+                                                &mut active,
+                                                utterance.segment_id,
+                                                utterance.pause_ms,
+                                            )?;
+                                            if !queue_segment(
+                                                &mut active,
+                                                &work_queue,
+                                                utterance.segment_id,
+                                                utterance.samples,
+                                                utterance.pause_ms as u64,
+                                            ) {
+                                                anyhow::bail!("Speech work queue is full; recording saved for retry");
+                                            }
+                                        }
+                                        SegmentEvent::Silence {
+                                            segment_id,
+                                            duration_ms,
+                                        } => {
+                                            update_segment_pause(
+                                                &mut active,
+                                                segment_id,
+                                                duration_ms,
+                                            )?;
+                                        }
+                                    }
                                 }
                             }
-                            stop_session(&mut active, &mut jobs)?;
+                            stop_session(&mut active, &work_queue)?;
                         }
                         Ok(active)
                     })();
@@ -570,13 +681,43 @@ fn control(
                             failure = Some(format!("Audio recovery write failed: {error}"));
                             break;
                         }
-                        for utterance in active.segmenter.push(&frame.samples) {
-                            queue_segment(
-                                active,
-                                &mut jobs,
-                                utterance.samples,
-                                utterance.pause_ms as u64,
-                            );
+                        for event in active.segmenter.push_events(&frame.samples) {
+                            match event {
+                                SegmentEvent::Utterance(utterance) => {
+                                    if let Err(error) = update_segment_pause(
+                                        active,
+                                        utterance.segment_id,
+                                        utterance.pause_ms,
+                                    ) {
+                                        failure = Some(error.to_string());
+                                        break;
+                                    }
+                                    if !queue_segment(
+                                        active,
+                                        &work_queue,
+                                        utterance.segment_id,
+                                        utterance.samples,
+                                        utterance.pause_ms as u64,
+                                    ) {
+                                        failure = Some(
+                                            "Speech work queue is full; recording saved for retry"
+                                                .into(),
+                                        );
+                                        break;
+                                    }
+                                }
+                                SegmentEvent::Silence {
+                                    segment_id,
+                                    duration_ms,
+                                } => {
+                                    if let Err(error) =
+                                        update_segment_pause(active, segment_id, duration_ms)
+                                    {
+                                        failure = Some(error.to_string());
+                                        break;
+                                    }
+                                }
+                            }
                         }
                     }
                     CaptureEvent::Error(error) => {
@@ -596,7 +737,7 @@ fn control(
             };
             if !active.stopped && active.started.elapsed().as_secs() >= config.max_recording_seconds
             {
-                if let Err(error) = stop_session(active, &mut jobs) {
+                if let Err(error) = stop_session(active, &work_queue) {
                     failure = Some(error.to_string());
                 }
                 state.recording = false;
@@ -604,36 +745,22 @@ fn control(
             }
             if !active.stopped
                 && active.pending == 0
-                && !active.preview_pending
                 && active.last_preview.elapsed() >= Duration::from_millis(700)
             {
                 if let Some(samples) = active.segmenter.preview() {
                     let work = Work {
                         generation: active.generation,
+                        segment_id: 0,
                         samples,
                         pause_ms: 0,
                         hotwords: active.hotwords.clone(),
                         preview_revision: Some(active.revision),
                     };
-                    if work_tx.try_send(work).is_ok() {
+                    let weight = work.samples.len();
+                    if work_queue.replace_preview(active.generation, work, weight) {
                         active.preview_pending = true;
                         active.last_preview = Instant::now();
                     }
-                }
-            }
-        }
-
-        while let Some(work) = jobs.pop_front() {
-            match work_tx.try_send(work) {
-                Ok(()) => {}
-                Err(TrySendError::Full(work)) => {
-                    jobs.push_front(work);
-                    break;
-                }
-                Err(TrySendError::Disconnected(_)) => {
-                    failure =
-                        Some("Speech worker stopped; audio saved for retry after restart".into());
-                    break;
                 }
             }
         }
@@ -660,8 +787,9 @@ fn control(
                 }
                 SttEvent::Text {
                     generation: id,
+                    segment_id,
                     result,
-                    pause_ms,
+                    pause_ms: reported_pause_ms,
                     preview_revision,
                 } => {
                     if let Some(active) = session.as_mut().filter(|s| s.generation == id) {
@@ -735,8 +863,25 @@ fn control(
                         active.pending = active.pending.saturating_sub(1);
                         match result {
                             Ok(transcript) => {
+                                let pause_ms = active
+                                    .pause_by_segment
+                                    .get(&segment_id)
+                                    .copied()
+                                    .unwrap_or(reported_pause_ms as u32)
+                                    as u64;
                                 active.journal.record.stt_ms += transcript.inference_ms;
                                 if !transcript.text.trim().is_empty() {
+                                    let source_text = transcript.text.trim();
+                                    active.auto_pause_segment = if should_auto_pause(
+                                        pause_ms,
+                                        active.context.preserves_whitespace(),
+                                        config.cleanup == "none",
+                                        source_text,
+                                    ) {
+                                        Some(segment_id)
+                                    } else {
+                                        None
+                                    };
                                     append_transcript(
                                         &mut active.raw,
                                         &transcript.text,
@@ -749,6 +894,7 @@ fn control(
                                         },
                                     );
                                     active.revision += 1;
+                                    active.last_segment_id = Some(segment_id);
                                     let processed = text_engine.process(
                                         &active.raw,
                                         level(&config),
@@ -820,7 +966,8 @@ fn control(
         if let Some(error) = failure {
             let mut reported_error = error.clone();
             if let Some(mut active) = session.take() {
-                let _ = stop_session(&mut active, &mut VecDeque::new());
+                let _ = stop_session(&mut active, &work_queue);
+                work_queue.stop(active.generation);
                 let error = match platform::cancel_live_text(&active.target) {
                     Ok(()) => {
                         if active.live == LiveState::Active {
@@ -836,7 +983,7 @@ fn control(
                 active.journal.fail(&error)?;
                 reported_error = error;
             }
-            jobs.clear();
+            work_queue.stop(generation);
             let _ = edit_tx.send(None);
             state.error = Some(reported_error);
             state.recording = false;
@@ -875,6 +1022,8 @@ fn control(
             let mut active = session.take().unwrap();
             let (text, warning) = if let Some(edit) = active.edited {
                 active.journal.record.cleanup_ms = edit.millis;
+                active.journal.record.used_llm = edit.outcome.used_llm;
+                active.journal.record.cleanup_fallback = edit.outcome.fallback_reason.clone();
                 (edit.outcome.text, edit.outcome.fallback_reason)
             } else {
                 (String::new(), None)
@@ -884,23 +1033,56 @@ fn control(
             }
             active.journal.record.final_text = text.clone();
             let final_write = final_write(active.live, &text);
-            let result = match final_write {
-                FinalWrite::ReplaceLive => match platform::replace_live_text(&active.target, &text) {
-                    Ok(platform::LiveUpdate::Applied) => Ok(()),
-                    Ok(platform::LiveUpdate::Unsupported) => Err(anyhow::anyhow!(
-                        "The focused field stopped supporting its live text range; automatic insertion was stopped to avoid a duplicate"
+            let result = if matches!(
+                final_write,
+                FinalWrite::ReplaceLive | FinalWrite::InjectFinal
+            ) {
+                let receipt = crate::delivery::deliver_journal(
+                    &mut active.journal,
+                    &recovery_dir,
+                    active.retry_source.as_deref(),
+                    &text,
+                    || match final_write {
+                        FinalWrite::InjectFinal => platform::deliver_text(&active.target, &text),
+                        _ => match platform::replace_live_text(&active.target, &text) {
+                            Ok(platform::LiveUpdate::Applied) => platform::DeliveryReceipt {
+                                outcome: platform::DeliveryOutcome::Verified,
+                                method: platform::DeliveryMethod::Accessibility,
+                                message: None,
+                            },
+                            result => platform::DeliveryReceipt {
+                                // A live range may already exist. No fallback or retry is safe.
+                                outcome: platform::DeliveryOutcome::PartialOrAmbiguous,
+                                method: platform::DeliveryMethod::Accessibility,
+                                message: Some(match result {
+                                    Err(error) => error.to_string(),
+                                    _ => "The focused field stopped supporting its live text range"
+                                        .into(),
+                                }),
+                            },
+                        },
+                    },
+                );
+                match receipt {
+                    Ok(receipt) if receipt.is_verified() => Ok(()),
+                    Ok(receipt) => Err(anyhow::anyhow!(receipt.message.unwrap_or_else(
+                        || format!("Delivery could not be verified ({:?})", receipt.outcome)
+                    ))),
+                    Err(error) => {
+                        active.journal.record.auto_retry_allowed = false;
+                        Err(error.context("Delivery status could not be saved; use Copy and check the destination before pasting"))
+                    }
+                }
+            } else {
+                match final_write {
+                    FinalWrite::RestoreLive => platform::cancel_live_text(&active.target),
+                    FinalWrite::Skip if active.live == LiveState::Blocked => Err(anyhow::anyhow!(
+                        "Automatic insertion was stopped after the field changed; the transcript was saved for Copy only"
                     )),
-                    Err(error) => Err(error),
-                },
-                FinalWrite::InjectFinal => platform::inject_text(&active.target, &text),
-                FinalWrite::RestoreLive => platform::cancel_live_text(&active.target),
-                // A blocked live session must never fall back to final insertion:
-                // its field could already contain a partial draft or user edits.
-                FinalWrite::Skip if active.live == LiveState::Blocked => Err(anyhow::anyhow!(
-                    "Automatic insertion was stopped after the field changed; the transcript was saved for Copy only"
-                )),
-                FinalWrite::Skip => Ok(()),
+                    _ => Ok(()),
+                }
             };
+            let delivered = result.is_ok();
             match result {
                 Ok(()) => {
                     active.journal.record.stop_to_insert_ms = active
@@ -918,15 +1100,17 @@ fn control(
                     state.error = warning;
                 }
                 Err(error) => {
-                    active.journal.fail(error.to_string())?;
-                    let recovery =
-                        if active.live == LiveState::Active || active.live == LiveState::Blocked {
-                            "Use Copy; automatic retry insertion is disabled."
-                        } else {
-                            "Use Copy or focus the field and Retry."
-                        };
+                    let journal_error = active.journal.fail(error.to_string()).err();
+                    let recovery = if !active.journal.record.auto_retry_allowed {
+                        "Use Copy; automatic retry insertion is disabled."
+                    } else {
+                        "Use Copy or focus the field and Retry."
+                    };
                     state.error = Some(format!(
-                        "Text saved but could not be inserted: {error}. {recovery}"
+                        "Text delivery was not confirmed: {error}. {recovery}{}",
+                        journal_error
+                            .map(|error| format!(" Recovery update also failed: {error}"))
+                            .unwrap_or_default()
                     ));
                 }
             }
@@ -935,7 +1119,7 @@ fn control(
             state.rms = 0.0;
             state.transcript = Some(if text.is_empty() {
                 "No speech detected".into()
-            } else if final_write == FinalWrite::ReplaceLive {
+            } else if delivered && final_write == FinalWrite::ReplaceLive {
                 "Dictation complete in the focused field.".into()
             } else {
                 text
@@ -970,6 +1154,18 @@ fn append_transcript(buffer: &mut String, text: &str, pause_ms: u64) {
     }
 }
 
+fn should_auto_pause(
+    pause_ms: u64,
+    preserves_whitespace: bool,
+    cleanup_none: bool,
+    text: &str,
+) -> bool {
+    !preserves_whitespace
+        && !cleanup_none
+        && (350..900).contains(&pause_ms)
+        && !text.ends_with(['.', '!', '?', ',', ':', ';', '。', '！', '？'])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -979,6 +1175,14 @@ mod tests {
         append_transcript(&mut text, "Hello", 400);
         append_transcript(&mut text, "world!", 1200);
         assert_eq!(text, "Hello, world!");
+    }
+
+    #[test]
+    fn acoustic_pause_does_not_override_model_or_literal_punctuation() {
+        assert!(should_auto_pause(400, false, false, "model text"));
+        assert!(!should_auto_pause(400, false, false, "model text,"));
+        assert!(!should_auto_pause(400, true, false, "literal text"));
+        assert!(!should_auto_pause(400, false, true, "code text"));
     }
 
     #[test]

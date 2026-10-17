@@ -9,6 +9,8 @@ use std::{
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Record {
+    #[serde(default = "schema_version")]
+    pub schema_version: u32,
     pub id: String,
     pub created_at: String,
     pub status: String,
@@ -26,6 +28,36 @@ pub struct Record {
     /// record remains available for copying but must never retry into a field.
     #[serde(default = "default_auto_retry_allowed")]
     pub auto_retry_allowed: bool,
+    #[serde(default)]
+    pub delivery: Option<DeliveryAttempt>,
+    #[serde(default)]
+    pub used_llm: bool,
+    #[serde(default)]
+    pub cleanup_fallback: Option<String>,
+}
+
+fn schema_version() -> u32 {
+    2
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryState {
+    Intent,
+    NotAttempted,
+    Verified,
+    AttemptedUnverified,
+    PartialOrAmbiguous,
+    CopyRequired,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeliveryAttempt {
+    pub id: String,
+    pub method: String,
+    pub state: DeliveryState,
+    pub started_at: String,
+    pub message: Option<String>,
 }
 
 pub struct Journal {
@@ -40,7 +72,57 @@ impl Record {
         matches!(self.status.as_str(), "recording" | "processing" | "failed")
             && self.audio_seconds > 0.0
             && self.auto_retry_allowed
+            && self.schema_version <= schema_version()
+            && self.delivery.as_ref().is_none_or(|attempt| {
+                matches!(
+                    attempt.state,
+                    DeliveryState::NotAttempted | DeliveryState::CopyRequired
+                )
+            })
     }
+
+    pub fn begin_delivery(&mut self, text: &str, method: &str) {
+        self.final_text = text.to_owned();
+        self.auto_retry_allowed = false;
+        self.delivery = Some(DeliveryAttempt {
+            id: uuid::Uuid::new_v4().to_string(),
+            method: method.to_owned(),
+            state: DeliveryState::Intent,
+            started_at: chrono::Utc::now().to_rfc3339(),
+            message: None,
+        });
+    }
+
+    pub fn finish_delivery(&mut self, receipt: &micdrop_platform::DeliveryReceipt) {
+        use micdrop_platform::{DeliveryMethod, DeliveryOutcome};
+        let state = match receipt.outcome {
+            DeliveryOutcome::NotAttempted => DeliveryState::NotAttempted,
+            DeliveryOutcome::Verified => DeliveryState::Verified,
+            DeliveryOutcome::AttemptedUnverified => DeliveryState::AttemptedUnverified,
+            DeliveryOutcome::PartialOrAmbiguous => DeliveryState::PartialOrAmbiguous,
+            DeliveryOutcome::CopyRequired => DeliveryState::CopyRequired,
+        };
+        self.auto_retry_allowed = receipt.safe_to_retry();
+        if let Some(attempt) = &mut self.delivery {
+            attempt.state = state;
+            attempt.method = match receipt.method {
+                DeliveryMethod::None => "none",
+                DeliveryMethod::Accessibility => "accessibility",
+                DeliveryMethod::UnicodeEvents => "unicode_events",
+            }
+            .to_owned();
+            attempt.message = receipt.message.clone();
+        }
+    }
+}
+
+pub fn save_record(root: &Path, record: &Record) -> Result<()> {
+    uuid::Uuid::parse_str(&record.id).context("Recovery ID must be a UUID")?;
+    let dir = root.join(&record.id);
+    private_write(
+        &dir.join("record.json"),
+        &serde_json::to_vec_pretty(record)?,
+    )
 }
 
 fn default_auto_retry_allowed() -> bool {
@@ -53,11 +135,10 @@ pub fn mark_recovered(root: &Path, id: &str, text: &str, retain_audio: bool) -> 
     let path = dir.join("record.json");
     let mut record: Record = serde_json::from_slice(&std::fs::read(&path)?)?;
     record.status = "recovered".into();
+    record.auto_retry_allowed = false;
     record.final_text = text.into();
     record.error = None;
-    let temp = dir.join("record.json.tmp");
-    private_write(&temp, &serde_json::to_vec_pretty(&record)?)?;
-    std::fs::rename(temp, path)?;
+    save_record(root, &record)?;
     let audio = dir.join("audio.wav");
     if !retain_audio && audio.is_file() {
         std::fs::remove_file(audio)?;
@@ -72,10 +153,7 @@ pub fn disable_auto_retry(root: &Path, id: &str) -> Result<()> {
     let path = root.join(id).join("record.json");
     let mut record: Record = serde_json::from_slice(&std::fs::read(&path)?)?;
     record.auto_retry_allowed = false;
-    let temp = path.with_extension("json.tmp");
-    private_write(&temp, &serde_json::to_vec_pretty(&record)?)?;
-    std::fs::rename(temp, path)?;
-    Ok(())
+    save_record(root, &record)
 }
 
 impl Journal {
@@ -97,6 +175,7 @@ impl Journal {
         )?;
         let journal = Self {
             record: Record {
+                schema_version: schema_version(),
                 id,
                 created_at: chrono::Utc::now().to_rfc3339(),
                 status: "recording".into(),
@@ -109,6 +188,9 @@ impl Journal {
                 first_preview_ms: None,
                 stop_to_insert_ms: None,
                 auto_retry_allowed: true,
+                delivery: None,
+                used_llm: false,
+                cleanup_fallback: None,
             },
             dir,
             writer: Some(writer),
@@ -145,10 +227,10 @@ impl Journal {
     }
 
     pub fn persist(&self) -> Result<()> {
-        let temp = self.dir.join("record.json.tmp");
-        private_write(&temp, &serde_json::to_vec_pretty(&self.record)?)?;
-        std::fs::rename(temp, self.dir.join("record.json"))?;
-        Ok(())
+        private_write(
+            &self.dir.join("record.json"),
+            &serde_json::to_vec_pretty(&self.record)?,
+        )
     }
 
     pub fn fail(&mut self, message: impl Into<String>) -> Result<()> {
@@ -160,17 +242,24 @@ impl Journal {
 
     pub fn disable_auto_retry(&mut self) -> Result<()> {
         self.record.auto_retry_allowed = false;
+        if self.record.delivery.is_none() {
+            let text = self.record.final_text.clone();
+            self.record.begin_delivery(&text, "live_accessibility");
+        }
         self.persist()
     }
 
     pub fn enable_auto_retry(&mut self) -> Result<()> {
         self.record.auto_retry_allowed = true;
+        // Called only after a verified rollback or before any native write.
+        self.record.delivery = None;
         self.persist()
     }
 
     pub fn complete(&mut self, text: &str, retain_audio: bool) -> Result<()> {
         self.stop()?;
         self.record.status = "completed".into();
+        self.record.auto_retry_allowed = false;
         self.record.final_text = text.into();
         self.persist()?;
         if !retain_audio {
@@ -186,12 +275,28 @@ pub fn list(root: &Path) -> Result<Vec<Record>> {
     }
     let mut records = Vec::new();
     for item in std::fs::read_dir(root)? {
-        let path = item?.path().join("record.json");
-        if path.exists() {
-            let bytes = std::fs::read(path)?;
-            if let Ok(record) = serde_json::from_slice::<Record>(&bytes) {
-                records.push(record);
-            }
+        let entry = item?;
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if uuid::Uuid::parse_str(&id).is_err() || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        let path = entry.path().join("record.json");
+        let parsed = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
+        if let Some(record) = parsed.filter(|record| record.id == id) {
+            records.push(record);
+        } else {
+            // Keep damaged history discoverable, but never infer that insertion
+            // did not occur. Explicit retranscription/copy can salvage its WAV.
+            records.push(Record {
+                schema_version: schema_version(), id, created_at: String::new(),
+                status: "failed".into(), raw_text: String::new(), final_text: String::new(),
+                error: Some("Recovery metadata is unreadable. Retained audio may be retranscribed for Copy; automatic insertion is disabled.".into()),
+                audio_seconds: 0.0, stt_ms: 0, cleanup_ms: 0, first_preview_ms: None,
+                stop_to_insert_ms: None, auto_retry_allowed: false, delivery: None,
+                used_llm: false, cleanup_fallback: None,
+            });
         }
     }
     records.sort_by(|a, b| b.created_at.cmp(&a.created_at));
@@ -212,6 +317,21 @@ pub fn audio_path(root: &Path, id: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn damaged_metadata_keeps_audio_discoverable_without_enabling_insertion() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("micdrop-recovery-{}", uuid::Uuid::new_v4()));
+        let mut journal = Journal::create(&dir)?;
+        journal.append_audio(&[0.1; 1600])?;
+        journal.stop()?;
+        std::fs::write(dir.join(&journal.record.id).join("record.json"), b"{broken")?;
+        let records = list(&dir)?;
+        assert_eq!(records.len(), 1);
+        assert!(!records[0].needs_retry());
+        assert!(records[0].error.as_ref().unwrap().contains("unreadable"));
+        assert!(audio_path(&dir, &records[0].id)?.is_file());
+        std::fs::remove_dir_all(dir)?;
+        Ok(())
+    }
     #[test]
     fn failed_audio_round_trips_and_completion_purges_it() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("micdrop-test-{}", uuid::Uuid::new_v4()));
