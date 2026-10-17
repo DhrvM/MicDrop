@@ -21,6 +21,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+const ACCESSIBILITY_GUIDANCE: &str = "macOS has not authorized this copy of MicDrop. In Privacy & Security → Accessibility, remove the old MicDrop entry and add the app you just launched. Then try again.";
+
 pub fn level(config: &Config) -> CleanupLevel {
     match config.cleanup.as_str() {
         "none" => CleanupLevel::None,
@@ -443,8 +445,25 @@ fn control(
         .unwrap_or_default();
     let mut last_ui = Instant::now();
     let mut prompted_for_accessibility = false;
+    let mut last_permission_check = Instant::now();
     loop {
         let mut failure = None;
+        // A granted permission should clear the stale denial without restarting
+        // the speech model. Never re-prompt from this passive readiness check.
+        if prompted_for_accessibility
+            && session.is_none()
+            && last_permission_check.elapsed() >= Duration::from_secs(1)
+        {
+            last_permission_check = Instant::now();
+            if platform::accessibility_granted(false) {
+                prompted_for_accessibility = false;
+                if state.error.as_deref() == Some(ACCESSIBILITY_GUIDANCE) {
+                    state.error = None;
+                    state.transcript =
+                        Some("Accessibility ready. Focus a text field and hold ⌃⌥Space.".into());
+                }
+            }
+        }
         while let Ok(action) = actions.try_recv() {
             match action {
                 UserAction::Quit => {
@@ -547,7 +566,7 @@ fn control(
                                 let _ = platform::accessibility_granted(true);
                                 prompted_for_accessibility = true;
                             }
-                            anyhow::bail!("Accessibility is denied for this build. If already enabled, remove and re-add MicDrop.app in Accessibility, then relaunch.");
+                            anyhow::bail!(ACCESSIBILITY_GUIDANCE);
                         }
                         let target = platform::snapshot_focus()?;
                         text_engine = engine(&store)?;

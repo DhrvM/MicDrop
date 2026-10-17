@@ -37,6 +37,11 @@ enum Command {
     Run,
     /// Inspect models, permissions and devices without recording.
     Doctor,
+    /// Check this process's Accessibility authorization without audio or Keychain access.
+    Permissions {
+        #[arg(long)]
+        output: Option<PathBuf>,
+    },
     /// Print, initialize, or locate the private TOML configuration.
     Config {
         #[command(subcommand)]
@@ -195,6 +200,13 @@ fn run(cli: Cli) -> Result<()> {
             controller::launch(config, config_path)
         }
         Command::Doctor => doctor(&config),
+        Command::Permissions { output } => output_json(
+            &serde_json::json!({
+                "accessibility_granted": platform::accessibility_granted(false),
+                "executable": std::env::current_exe()?,
+            }),
+            output.as_deref(),
+        ),
         Command::Config { action } => {
             match action {
                 ConfigAction::Path => println!("{}", config_path.display()),
