@@ -39,6 +39,9 @@ enum {
     MD_DELIVERY_VERIFIED_UNICODE = 7,
 };
 static const CFTimeInterval kMDAXTimeout = 0.75;
+static NSTimeInterval mdMonotonicNow(void) {
+    return NSProcessInfo.processInfo.systemUptime;
+}
 void md_free(void *value) { free(value); }
 
 @interface MDPanel : NSPanel
@@ -128,6 +131,10 @@ void md_free(void *value) { free(value); }
 @property BOOL expanded;
 @property BOOL busy;
 @property BOOL hasError;
+@property (copy) NSString *errorMessage;
+@property NSTimeInterval errorUntil;
+@property BOOL errorDismissed;
+@property BOOL manuallyShown;
 @property BOOL cursorSessionActive;
 @property EventHotKeyRef hotkey;
 @property EventHandlerRef hotkeyHandler;
@@ -137,6 +144,7 @@ void md_free(void *value) { free(value); }
 - (void)updateCursorIndicator:(NSTimer *)timer;
 - (void)setCursorIndicatorVisible:(BOOL)visible;
 - (void)toggle:(id)sender;
+- (void)noteAction:(int)action;
 @end
 
 @implementation MDNotchView
@@ -176,6 +184,9 @@ void md_free(void *value) { free(value); }
 @end
 
 static __weak MDDelegate *activeDelegate;
+static void md_noteAction(id delegate, int action) {
+    [delegate noteAction:action];
+}
 
 static OSStatus hotkeyHandler(EventHandlerCallRef next, EventRef event, void *context) {
     (void)next;
@@ -183,7 +194,9 @@ static OSStatus hotkeyHandler(EventHandlerCallRef next, EventRef event, void *co
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(identifier), NULL, &identifier) != noErr) return eventNotHandledErr;
     if (identifier.signature != 'MDrp' || identifier.id != 1) return eventNotHandledErr;
     MDDelegate *delegate = (__bridge MDDelegate *)context;
-    if (delegate.action) delegate.action(delegate.context, GetEventKind(event) == kEventHotKeyReleased ? 8 : 7, 0);
+    int action = GetEventKind(event) == kEventHotKeyReleased ? 8 : 7;
+    md_noteAction(delegate, action);
+    if (delegate.action) delegate.action(delegate.context, action, 0);
     return noErr;
 }
 
@@ -327,7 +340,7 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
             centerX = NSMinX(screen.frame) + left + width / 2.0;
         }
     }
-    BOOL open = self.hovered || self.recording || self.busy || self.hasError;
+    BOOL open = self.manuallyShown || self.hovered || self.recording || self.busy || self.hasError;
     self.expanded = open;
     CGFloat panelWidth = open ? 340 : (fused ? notchWidth : 168);
     CGFloat panelHeight = open ? 156 : 32;
@@ -380,18 +393,28 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     [self.cursorPanel setFrame:frame display:NO];
     [self.cursorGlowView setNeedsDisplay:YES];
 }
-- (void)toggle:(id)sender { (void)sender; if (self.action) self.action(self.context, 0, 0); }
+- (void)toggle:(id)sender { (void)sender; [self noteAction:0]; if (self.action) self.action(self.context, 0, 0); }
 - (void)copy:(id)sender { (void)sender; if (self.action) self.action(self.context, 1, 0); }
-- (void)retry:(id)sender { (void)sender; if (self.action) self.action(self.context, 2, 0); }
-- (void)cancel:(id)sender { (void)sender; if (self.action) self.action(self.context, 6, 0); }
+- (void)retry:(id)sender { (void)sender; [self noteAction:2]; if (self.action) self.action(self.context, 2, 0); }
+- (void)cancel:(id)sender { (void)sender; [self noteAction:6]; if (self.action) self.action(self.context, 6, 0); }
 - (void)deleteWord:(id)sender { (void)sender; if (self.action) self.action(self.context, 3, 0); }
+- (void)noteAction:(int)action {
+    if (action == 6) {
+        self.errorDismissed = YES;
+        self.hasError = NO;
+        self.manuallyShown = NO;
+    } else if (action == 0 || action == 2 || action == 7) {
+        // A new Start/Retry is an intentional chance to show the same failure
+        // text again, even when Rust still carries the previous error string.
+        self.errorMessage = nil;
+        self.errorDismissed = NO;
+        self.errorUntil = mdMonotonicNow() + 5.0;
+    }
+}
 - (void)showPanel:(id)sender {
     (void)sender;
-    if (self.panel.visible) [self.panel orderOut:nil];
-    else {
-        [self layoutNotchAnimated:NO];
-        [self.panel orderFrontRegardless];
-    }
+    self.manuallyShown = !self.manuallyShown;
+    [self layoutNotchAnimated:NO];
 }
 - (void)quit:(id)sender {
     (void)sender;
@@ -460,16 +483,30 @@ void md_update_ui(const MDUpdate *update) {
     if (update->transcript) delegate.preview.stringValue = [NSString stringWithUTF8String:update->transcript] ?: @"";
     delegate.preview.textColor = [NSColor colorWithWhite:1 alpha:0.72];
     delegate.hasError = NO;
-    if (update->error) {
+    if (!update->error || !*update->error) {
+        delegate.errorMessage = nil;
+        delegate.errorUntil = 0;
+        delegate.errorDismissed = NO;
+    } else {
         NSString *error = [NSString stringWithUTF8String:update->error] ?: @"";
         if (error.length) {
-            delegate.hasError = YES;
-            delegate.preview.stringValue = error;
-            delegate.preview.textColor = NSColor.systemOrangeColor;
-            [delegate.panel orderFrontRegardless];
+            BOOL fresh = ![delegate.errorMessage isEqualToString:error];
+            if (fresh) {
+                delegate.errorMessage = error;
+                delegate.errorDismissed = NO;
+                delegate.errorUntil = mdMonotonicNow() + 5.0;
+            }
+            delegate.hasError = !delegate.errorDismissed && mdMonotonicNow() < delegate.errorUntil;
+            if (delegate.hasError || delegate.hovered || delegate.manuallyShown) {
+                delegate.preview.stringValue = error;
+                delegate.preview.textColor = delegate.hasError ? NSColor.systemOrangeColor : [NSColor colorWithWhite:1 alpha:0.72];
+            }
+            if (delegate.hasError) {
+                [delegate.panel orderFrontRegardless];
+            }
         }
     }
-    BOOL open = delegate.hovered || delegate.recording || delegate.busy || delegate.hasError;
+    BOOL open = delegate.manuallyShown || delegate.hovered || delegate.recording || delegate.busy || delegate.hasError;
     if (open != wasOpen) [delegate layoutNotchAnimated:YES];
     if (update->recording && !wasRecording) [delegate.panel orderFrontRegardless];
 }
