@@ -181,11 +181,68 @@ pub fn inject_text(target: &TargetSnapshot, text: &str) -> Result<()> {
     if text.is_empty() {
         return Ok(());
     }
-    let text = cstring(text)?;
+    let receipt = deliver_text(target, text);
+    if receipt.is_verified() {
+        Ok(())
+    } else {
+        Err(anyhow!(receipt.message.unwrap_or_else(|| {
+            "Native macOS delivery was not verified".to_owned()
+        })))
+    }
+}
+
+/// Deliver final text and preserve uncertainty from the native target. The
+/// legacy `inject_text` wrapper remains available for callers that only need a
+/// `Result`, while new code should persist this receipt before retrying.
+pub fn deliver_text(target: &TargetSnapshot, value: &str) -> DeliveryReceipt {
+    if value.is_empty() {
+        return DeliveryReceipt {
+            outcome: DeliveryOutcome::NotAttempted,
+            method: DeliveryMethod::None,
+            message: None,
+        };
+    }
+    let text = match cstring(value) {
+        Ok(text) => text,
+        Err(error) => {
+            return DeliveryReceipt {
+                outcome: DeliveryOutcome::NotAttempted,
+                method: DeliveryMethod::None,
+                message: Some(error.to_string()),
+            }
+        }
+    };
     let mut error = std::ptr::null_mut();
     let native = target.native.0.lock().expect("snapshot lock poisoned");
     let result = unsafe { md_inject_text(*native, text.as_ptr(), &mut error) };
-    native_result(result, error)
+    let message = unsafe { take_string(error) };
+    let (outcome, method) = match result {
+        1 => (DeliveryOutcome::Verified, DeliveryMethod::Accessibility),
+        2 => (
+            DeliveryOutcome::AttemptedUnverified,
+            DeliveryMethod::Accessibility,
+        ),
+        3 => (
+            DeliveryOutcome::PartialOrAmbiguous,
+            DeliveryMethod::Accessibility,
+        ),
+        4 => (DeliveryOutcome::CopyRequired, DeliveryMethod::None),
+        5 => (
+            DeliveryOutcome::AttemptedUnverified,
+            DeliveryMethod::UnicodeEvents,
+        ),
+        6 => (
+            DeliveryOutcome::PartialOrAmbiguous,
+            DeliveryMethod::UnicodeEvents,
+        ),
+        7 => (DeliveryOutcome::Verified, DeliveryMethod::UnicodeEvents),
+        _ => (DeliveryOutcome::NotAttempted, DeliveryMethod::None),
+    };
+    DeliveryReceipt {
+        outcome,
+        method,
+        message: (!message.is_empty()).then_some(message),
+    }
 }
 
 /// Replace only the AX range MicDrop inserted during this session. `Unsupported`

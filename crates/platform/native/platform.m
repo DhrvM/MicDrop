@@ -22,6 +22,23 @@ typedef struct {
 static void fail(char **out, NSString *message) {
     if (out) *out = strdup(message.UTF8String ?: "Native macOS operation failed");
 }
+static void clear_error(char **out) {
+    if (out && *out) {
+        free(*out);
+        *out = NULL;
+    }
+}
+enum {
+    MD_DELIVERY_NOT_ATTEMPTED = 0,
+    MD_DELIVERY_VERIFIED_AX = 1,
+    MD_DELIVERY_UNVERIFIED_AX = 2,
+    MD_DELIVERY_AMBIGUOUS_AX = 3,
+    MD_DELIVERY_COPY_REQUIRED = 4,
+    MD_DELIVERY_UNVERIFIED_UNICODE = 5,
+    MD_DELIVERY_AMBIGUOUS_UNICODE = 6,
+    MD_DELIVERY_VERIFIED_UNICODE = 7,
+};
+static const CFTimeInterval kMDAXTimeout = 0.75;
 void md_free(void *value) { free(value); }
 
 @interface MDPanel : NSPanel
@@ -498,11 +515,14 @@ static BOOL secureElement(AXUIElementRef element) {
 }
 static AXUIElementRef focusedElement(pid_t expectedPid) {
     AXUIElementRef app = AXUIElementCreateApplication(expectedPid);
+    if (app) AXUIElementSetMessagingTimeout(app, kMDAXTimeout);
     CFTypeRef value = NULL;
+    if (!app) return NULL;
     AXError result = AXUIElementCopyAttributeValue(app, kAXFocusedUIElementAttribute, &value);
     CFRelease(app);
     if (result != kAXErrorSuccess || !value) return NULL;
     if (CFGetTypeID(value) != AXUIElementGetTypeID()) { CFRelease(value); return NULL; }
+    AXUIElementSetMessagingTimeout((AXUIElementRef)value, kMDAXTimeout);
     return (AXUIElementRef)value;
 }
 static BOOL validateTarget(MDTarget *target, char **error) {
@@ -540,6 +560,7 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
         target.pid = front.processIdentifier;
         target.bundle = front.bundleIdentifier ?: @"";
         target.element = focused;
+        AXUIElementSetMessagingTimeout(target.element, kMDAXTimeout);
         NSRange selection;
         target.hasSelection = selectedRange(focused,&selection);
         if (target.hasSelection) target.selection = selection;
@@ -551,6 +572,7 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
             }
         }
         AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
+        if (app) AXUIElementSetMessagingTimeout(app, kMDAXTimeout);
         id window = attribute(app, kAXFocusedWindowAttribute);
         NSString *windowTitle = window ? attribute((__bridge AXUIElementRef)window, kAXTitleAttribute) : nil;
         CFRelease(app);
@@ -736,7 +758,7 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
         MDTarget *target = (__bridge MDTarget *)snapshot;
         NSString *string = text ? [NSString stringWithUTF8String:text] : nil;
         if (!string) { fail(error, @"Transcript is not valid UTF-8"); return 0; }
-        if (!validateTarget(target, error)) return 0;
+        if (!validateTarget(target, error)) return MD_DELIVERY_NOT_ATTEMPTED;
         // A slow cleanup must not insert at a caret the user moved, or overwrite
         // manual edits made while the microphone was active. Compare only here,
         // before our own events begin to change the field.
@@ -745,25 +767,46 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
         id currentValue = attribute(target.element, kAXValueAttribute);
         if ((target.hasSelection && (!hasSelection || !NSEqualRanges(selection,target.selection))) ||
             (target.originalValue && ![target.originalValue isEqual:currentValue])) {
-            fail(error, @"The text or cursor changed during dictation. Use Copy to insert the saved transcript."); return 0;
+            fail(error, @"The text or cursor changed during dictation. Use Copy to insert the saved transcript."); return MD_DELIVERY_NOT_ATTEMPTED;
         }
         BOOL multiline = [string rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound;
-        if (multiline && terminalTarget(target.bundle)) { fail(error, @"Multiline terminal text was held for copy to avoid running a command"); return 0; }
+        if (multiline && terminalTarget(target.bundle)) { fail(error, @"Multiline terminal text was held for copy to avoid running a command"); return MD_DELIVERY_COPY_REQUIRED; }
         // Control characters are never turned into keyboard shortcuts or shell
         // control sequences. Newlines may be inserted only through AX below.
         NSMutableCharacterSet *controls = [NSCharacterSet.controlCharacterSet mutableCopy];
         [controls removeCharactersInString:@"\n\r\t"];
-        if ([string rangeOfCharacterFromSet:controls].location != NSNotFound) { fail(error, @"Transcript contains unsupported control characters"); return 0; }
+        if ([string rangeOfCharacterFromSet:controls].location != NSNotFound) { fail(error, @"Transcript contains unsupported control characters"); return MD_DELIVERY_COPY_REQUIRED; }
         Boolean settable = false;
         if (AXUIElementIsAttributeSettable(target.element, kAXSelectedTextAttribute, &settable) == kAXErrorSuccess && settable) {
             AXError result = AXUIElementSetAttributeValue(target.element, kAXSelectedTextAttribute, (__bridge CFStringRef)string);
-            if (result == kAXErrorSuccess) return 1;
+            if (result == kAXErrorSuccess) {
+                if (!validateTarget(target, error)) return MD_DELIVERY_AMBIGUOUS_AX;
+                // A readable value proves the mutation. If the target does not
+                // expose one, retain the receipt as unverified and never fall
+                // through to HID after AX has had a chance to mutate it.
+                id after = attribute(target.element, kAXValueAttribute);
+                if ([after isKindOfClass:NSString.class] && [currentValue isKindOfClass:NSString.class] && hasSelection
+                    && NSMaxRange(selection) <= [currentValue length]) {
+                    NSString *expected = [currentValue stringByReplacingCharactersInRange:selection withString:string];
+                    NSRange caret;
+                    if ([expected isEqual:after] && selectedRange(target.element, &caret)
+                        && NSEqualRanges(caret, NSMakeRange(selection.location + string.length, 0))) return MD_DELIVERY_VERIFIED_AX;
+                }
+                return MD_DELIVERY_UNVERIFIED_AX;
+            }
+            fail(error, @"Accessibility insertion failed; the target may have changed. Use Copy and do not retry automatically.");
+            return MD_DELIVERY_AMBIGUOUS_AX;
         }
-        if (multiline || [string containsString:@"\t"]) { fail(error, @"This field requires manual paste for multiline or tabbed text. Use Copy."); return 0; }
+        if (multiline || [string containsString:@"\t"]) { fail(error, @"This field requires manual paste for multiline or tabbed text. Use Copy."); return MD_DELIVERY_COPY_REQUIRED; }
         CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
-        if (!source) { fail(error, @"Could not create keyboard event source"); return 0; }
+        if (!source) { fail(error, @"Could not create keyboard event source"); return MD_DELIVERY_NOT_ATTEMPTED; }
+        BOOL posted = NO;
         for (NSUInteger offset = 0; offset < string.length;) {
-            if (!validateTarget(target, error)) { CFRelease(source); return 0; }
+            if (!validateTarget(target, error)) {
+                CFRelease(source);
+                if (posted) { clear_error(error); fail(error, @"Unicode insertion stopped after text events were posted; the result is ambiguous. Use Copy and do not retry automatically."); return MD_DELIVERY_AMBIGUOUS_UNICODE; }
+                return MD_DELIVERY_NOT_ATTEMPTED;
+            }
             NSUInteger count = MIN((NSUInteger)20, string.length - offset);
             if (offset + count < string.length && CFStringIsSurrogateHighCharacter([string characterAtIndex:offset + count - 1])) count--;
             UniChar units[20]; [string getCharacters:units range:NSMakeRange(offset, count)];
@@ -771,17 +814,29 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
             CGEventRef up = CGEventCreateKeyboardEvent(source, 0, false);
             if (!down || !up) {
                 if (down) CFRelease(down); if (up) CFRelease(up); CFRelease(source);
-                fail(error, @"Could not create text keyboard events"); return 0;
+                if (posted) clear_error(error);
+                fail(error, posted ? @"Unicode insertion stopped after partial text events; use Copy and do not retry automatically." : @"Could not create text keyboard events");
+                return posted ? MD_DELIVERY_AMBIGUOUS_UNICODE : MD_DELIVERY_NOT_ATTEMPTED;
             }
             CGEventSetFlags(down, 0); CGEventSetFlags(up, 0);
             CGEventKeyboardSetUnicodeString(down, count, units);
             CGEventKeyboardSetUnicodeString(up, count, units);
             CGEventPost(kCGHIDEventTap, down); CGEventPost(kCGHIDEventTap, up);
+            posted = YES;
             CFRelease(down); CFRelease(up);
             offset += count;
         }
         CFRelease(source);
-        return 1;
+        if (!validateTarget(target, error)) return MD_DELIVERY_AMBIGUOUS_UNICODE;
+        id after = attribute(target.element, kAXValueAttribute);
+        if ([after isKindOfClass:NSString.class] && [currentValue isKindOfClass:NSString.class] && hasSelection
+            && NSMaxRange(selection) <= [currentValue length]) {
+            NSString *expected = [currentValue stringByReplacingCharactersInRange:selection withString:string];
+            NSRange caret;
+            if ([expected isEqual:after] && selectedRange(target.element, &caret)
+                && NSEqualRanges(caret, NSMakeRange(selection.location + string.length, 0))) return MD_DELIVERY_VERIFIED_UNICODE;
+        }
+        return MD_DELIVERY_UNVERIFIED_UNICODE;
     }
 }
 int md_delete_word(void *snapshot, char **error) {

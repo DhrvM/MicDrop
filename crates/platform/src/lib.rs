@@ -57,6 +57,54 @@ pub enum LiveUpdate {
     Unsupported,
 }
 
+/// The honest result of a delivery attempt. A successful native call is not
+/// proof that another application accepted the text, so callers must retain
+/// the transcript unless the outcome is `Verified`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryOutcome {
+    NotAttempted,
+    Verified,
+    AttemptedUnverified,
+    PartialOrAmbiguous,
+    CopyRequired,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeliveryMethod {
+    None,
+    Accessibility,
+    UnicodeEvents,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeliveryReceipt {
+    pub outcome: DeliveryOutcome,
+    pub method: DeliveryMethod,
+    pub message: Option<String>,
+}
+
+impl DeliveryReceipt {
+    pub fn safe_to_retry(&self) -> bool {
+        matches!(
+            self.outcome,
+            DeliveryOutcome::NotAttempted | DeliveryOutcome::CopyRequired
+        )
+    }
+
+    pub fn is_verified(&self) -> bool {
+        self.outcome == DeliveryOutcome::Verified
+    }
+
+    pub fn mutation_possible(&self) -> bool {
+        matches!(
+            self.outcome,
+            DeliveryOutcome::Verified
+                | DeliveryOutcome::AttemptedUnverified
+                | DeliveryOutcome::PartialOrAmbiguous
+        )
+    }
+}
+
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
@@ -82,6 +130,13 @@ mod unsupported {
     }
     pub fn inject_text(_: &TargetSnapshot, _: &str) -> Result<()> {
         unsupported()
+    }
+    pub fn deliver_text(_: &TargetSnapshot, _: &str) -> DeliveryReceipt {
+        DeliveryReceipt {
+            outcome: DeliveryOutcome::NotAttempted,
+            method: DeliveryMethod::None,
+            message: Some("MicDrop's native shell requires macOS 13.3 or later".to_owned()),
+        }
     }
     pub fn replace_live_text(_: &TargetSnapshot, _: &str) -> Result<LiveUpdate> {
         unsupported()
@@ -128,3 +183,31 @@ mod unsupported {
 }
 #[cfg(not(target_os = "macos"))]
 pub use unsupported::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn receipt(outcome: DeliveryOutcome) -> DeliveryReceipt {
+        DeliveryReceipt {
+            outcome,
+            method: DeliveryMethod::None,
+            message: None,
+        }
+    }
+
+    #[test]
+    fn delivery_retry_and_verification_mapping_is_conservative() {
+        assert!(receipt(DeliveryOutcome::NotAttempted).safe_to_retry());
+        assert!(receipt(DeliveryOutcome::CopyRequired).safe_to_retry());
+        assert!(!receipt(DeliveryOutcome::Verified).safe_to_retry());
+        assert!(!receipt(DeliveryOutcome::AttemptedUnverified).safe_to_retry());
+        assert!(!receipt(DeliveryOutcome::PartialOrAmbiguous).safe_to_retry());
+        assert!(receipt(DeliveryOutcome::Verified).is_verified());
+        assert!(!receipt(DeliveryOutcome::AttemptedUnverified).is_verified());
+        assert!(!receipt(DeliveryOutcome::NotAttempted).mutation_possible());
+        assert!(!receipt(DeliveryOutcome::CopyRequired).mutation_possible());
+        assert!(receipt(DeliveryOutcome::AttemptedUnverified).mutation_possible());
+        assert!(receipt(DeliveryOutcome::PartialOrAmbiguous).mutation_possible());
+    }
+}
