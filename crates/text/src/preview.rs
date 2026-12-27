@@ -26,6 +26,67 @@ fn has_stable_continuation(suffix: &str) -> bool {
         .any(|ch| !ch.is_whitespace() && !".,!?;:".contains(ch))
 }
 
+fn correction_target_is_incomplete(prefix: &str, suffix: &str) -> bool {
+    let previous = prefix.trim_end_matches(|c: char| c.is_whitespace() || ",;:.!?".contains(c));
+    let target = suffix
+        .trim()
+        .trim_end_matches(|c: char| ",;:.!?".contains(c))
+        .trim();
+    if target.is_empty() {
+        return true;
+    }
+
+    static PREVIOUS_CLOCK: OnceLock<Regex> = OnceLock::new();
+    let previous_clock = PREVIOUS_CLOCK.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:\d{1,2}(?::\d{2})?|\d{3,4})[ \t]*[ap]\.?m\.?$").unwrap()
+    });
+    if previous_clock.is_match(previous) {
+        static TARGET_CLOCK: OnceLock<Regex> = OnceLock::new();
+        static MERIDIEM: OnceLock<Regex> = OnceLock::new();
+        let target_clock = TARGET_CLOCK.get_or_init(|| {
+            Regex::new(r"(?i)^(?:\d{1,2}(?::\d{0,2})?|\d{3,4}|\d{1,2}[ \t]+\d{1,2})(?:[ \t]*[ap](?:\.?m\.?)?)?$").unwrap()
+        });
+        let meridiem = MERIDIEM.get_or_init(|| Regex::new(r"(?i)[ \t]*[ap]\.?m\.?$").unwrap());
+        if target_clock.is_match(target) && !meridiem.is_match(target) {
+            return true;
+        }
+    }
+
+    static PREVIOUS_DATE: OnceLock<Regex> = OnceLock::new();
+    let previous_date = PREVIOUS_DATE.get_or_init(|| {
+        Regex::new(&format!(
+            r"(?i)(?:\b{MONTH_NAMES}\s+\d{{1,2}}(?:st|nd|rd|th)?|\b\d{{1,2}}(?:st|nd|rd|th)?\s+of\s+{MONTH_NAMES})$"
+        ))
+        .unwrap()
+    });
+    if previous_date.is_match(previous) {
+        let parts: Vec<_> = target.split_whitespace().collect();
+        static MONTH_NAME: OnceLock<Regex> = OnceLock::new();
+        let month_name =
+            MONTH_NAME.get_or_init(|| Regex::new(&format!(r"(?i)^{MONTH_NAMES}$")).unwrap());
+        let month = parts.first().is_some_and(|word| month_name.is_match(word));
+        if month
+            && (parts.len() == 1
+                || (parts.len() == 2
+                    && parts[1].len() == 1
+                    && parts[1].chars().all(|ch| ch.is_ascii_digit())))
+        {
+            return true;
+        }
+        static PARTIAL_ORDINAL_DATE: OnceLock<Regex> = OnceLock::new();
+        let partial_ordinal = PARTIAL_ORDINAL_DATE.get_or_init(|| {
+            Regex::new(r"(?i)^(?:the\s+)?(?:\d{1,2}(?:st|nd|rd|th)?(?:\s+of)?|the)$").unwrap()
+        });
+        if partial_ordinal.is_match(target) {
+            return true;
+        }
+    }
+    false
+}
+
+const MONTH_NAMES: &str =
+    r"(?:january|february|march|april|may|june|july|august|september|october|november|december)";
+
 /// `stable_bytes` is the length of the last finalized draft. A provisional
 /// command must not mutate another app. Also wait on a trailing scratch at a
 /// segment boundary until more context arrives or recording stops.
@@ -51,6 +112,9 @@ pub fn hold_edit_preview(raw: &str, stable_bytes: usize) -> bool {
         }
         let stable_suffix = &raw[correction.end()..stable_bytes];
         if !has_stable_continuation(stable_suffix) {
+            return true;
+        }
+        if correction_target_is_incomplete(&raw[..correction.start()], stable_suffix) {
             return true;
         }
     }
@@ -122,5 +186,49 @@ mod tests {
         ));
         let prose = "Please make that sauce for dinner.";
         assert!(!hold_edit_preview(prose, prose.len()));
+    }
+
+    #[test]
+    fn holds_partial_multi_token_time_and_date_targets() {
+        for provisional in [
+            "Meet at 3 PM, no, I mean 4",
+            "Meet at 3:30 p.m., actually make that 4:15",
+            "Meet at 10:30 AM, no, I mean 10:45",
+            "Meet at 1030 a.m., no, I mean 1045",
+            "Book it for 2 pm. Make that 2",
+            "Book it for 2 pm. Make that 2 30",
+            "Move it to March 12, no, I mean April",
+            "Move it to March 12th, no, I mean April 1",
+            "Move it to the 12th of March. No, I mean the 15th",
+            "Move it to the 12th of March. No, I mean the 15th of",
+        ] {
+            assert!(
+                hold_edit_preview(provisional, provisional.len()),
+                "{provisional:?}"
+            );
+        }
+
+        for finalized in [
+            "Meet at 3 PM, no, I mean 4 PM.",
+            "Meet at 3:30 p.m., actually make that 4:15 p.m.",
+            "Meet at 10:30 AM, no, I mean 10:45 AM.",
+            "Meet at 1030 a.m., no, I mean 1045 a.m.",
+            "Book it for 2 pm. Make that 2 30 p.m.",
+            "Move it to March 12, no, I mean April 15.",
+            "Move it to March 12th, no, I mean April 15th.",
+            "Move it to the 12th of March. No, I mean the 15th of April.",
+        ] {
+            assert!(
+                !hold_edit_preview(finalized, finalized.len()),
+                "{finalized:?}"
+            );
+        }
+
+        let partial = "Meet at 3 PM, no, I mean 4 PM.";
+        let stable_before_meridiem = partial.find(" PM.").unwrap();
+        assert!(hold_edit_preview(partial, stable_before_meridiem));
+        let date = "Move it to March 12, no, I mean April 15.";
+        let stable_before_day = date.find(" 15.").unwrap();
+        assert!(hold_edit_preview(date, stable_before_day));
     }
 }
