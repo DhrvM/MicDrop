@@ -96,6 +96,9 @@ static AXUIElementRef focusedElement(pid_t expectedPid) {
     AXUIElementSetMessagingTimeout((AXUIElementRef)value, kMDAXTimeout);
     return (AXUIElementRef)value;
 }
+static BOOL md_targetElementMatches(AXUIElementRef expected, AXUIElementRef focused) {
+    return expected && focused && CFEqual(expected, focused);
+}
 static BOOL validateTarget(MDTarget *target, char **error) {
     if (!AXIsProcessTrusted()) { fail(error, @"Accessibility is denied for this build. If already enabled, remove and re-add MicDrop.app in Accessibility, then relaunch."); return NO; }
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -103,7 +106,7 @@ static BOOL validateTarget(MDTarget *target, char **error) {
         fail(error, @"The active app changed. Copy the transcript into the intended field."); return NO;
     }
     AXUIElementRef current = focusedElement(target.pid);
-    BOOL same = current && CFEqual(current, target.element);
+    BOOL same = md_targetElementMatches(target.element, current);
     BOOL secure = current && secureElement(current);
     if (current) CFRelease(current);
     if (!same || secure) { fail(error, secure ? @"Text insertion into a protected field is disabled" : @"The focused field changed. Copy the transcript into the intended field."); return NO; }
@@ -169,6 +172,46 @@ void md_release_snapshot(void *snapshot) { if (snapshot) CFRelease(snapshot); }
 static BOOL terminalTarget(NSString *bundle) {
     NSString *lower = bundle.lowercaseString;
     return [lower containsString:@"terminal"] || [lower containsString:@"iterm"] || [lower containsString:@"warp"] || [lower containsString:@"alacritty"] || [lower containsString:@"kitty"] || [lower containsString:@"ghostty"] || [lower containsString:@"wezterm"];
+}
+
+typedef AXError (^MDSetSelectedText)(NSString *text);
+typedef id (^MDReadTextValue)(void);
+typedef BOOL (^MDReadTextSelection)(NSRange *range);
+
+// Shared production mutation/readback sequence. The self-insertion fixture
+// supplies local AppKit accessibility accessors, so it never needs HID, the
+// system clipboard, or permission to target another process.
+static int md_applySelectedTextUsing(id originalValue, BOOL hasSelection, NSRange selection,
+                                     NSString *text, MDSetSelectedText setText,
+                                     MDReadTextValue readValue,
+                                     MDReadTextSelection readSelection,
+                                     BOOL (^validateAfterWrite)(void)) {
+    if (!setText || setText(text) != kAXErrorSuccess) return MD_DELIVERY_AMBIGUOUS_AX;
+    if (validateAfterWrite && !validateAfterWrite()) return MD_DELIVERY_AMBIGUOUS_AX;
+    if ([originalValue isKindOfClass:NSString.class] && hasSelection &&
+        NSMaxRange(selection) <= [originalValue length]) {
+        id after = readValue ? readValue() : nil;
+        NSString *expected = [originalValue stringByReplacingCharactersInRange:selection
+                                                                     withString:text];
+        NSRange caret = NSMakeRange(selection.location + text.length, 0);
+        NSRange actual = NSMakeRange(0, 0);
+        if ([expected isEqual:after] && readSelection && readSelection(&actual) &&
+            NSEqualRanges(actual, caret)) return MD_DELIVERY_VERIFIED_AX;
+    }
+    return MD_DELIVERY_UNVERIFIED_AX;
+}
+
+static int md_applySelectedTextByAX(AXUIElementRef element, NSString *text,
+                                    id originalValue, BOOL hasSelection, NSRange selection,
+                                    BOOL (^validateAfterWrite)(void)) {
+    return md_applySelectedTextUsing(originalValue, hasSelection, selection, text,
+        ^AXError(NSString *replacement) {
+            return AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute,
+                                                (__bridge CFStringRef)replacement);
+        },
+        ^id { return attribute(element, kAXValueAttribute); },
+        ^BOOL(NSRange *range) { return selectedRange(element, range); },
+        validateAfterWrite);
 }
 
 static BOOL liveAttributesSettable(MDTarget *target) {
@@ -408,24 +451,20 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
                 fail(error, @"The focused field changed while MicDrop was verifying insertion. Use Copy to preserve the transcript.");
                 return MD_DELIVERY_AMBIGUOUS_AX;
             }
-            AXError result = AXUIElementSetAttributeValue(target.element, kAXSelectedTextAttribute, (__bridge CFStringRef)string);
-            if (result == kAXErrorSuccess) {
-                if (!validateTarget(target, error)) return MD_DELIVERY_AMBIGUOUS_AX;
-                // A readable value proves the mutation. If the target does not
-                // expose one, retain the receipt as unverified and never fall
-                // through to HID after AX has had a chance to mutate it.
-                id after = attribute(target.element, kAXValueAttribute);
-                if ([after isKindOfClass:NSString.class] && [currentValue isKindOfClass:NSString.class] && hasSelection
-                    && NSMaxRange(selection) <= [currentValue length]) {
-                    NSString *expected = [currentValue stringByReplacingCharactersInRange:selection withString:string];
-                    NSRange caret;
-                    if ([expected isEqual:after] && selectedRange(target.element, &caret)
-                        && NSEqualRanges(caret, NSMakeRange(selection.location + string.length, 0))) return MD_DELIVERY_VERIFIED_AX;
+            int delivery = md_applySelectedTextByAX(target.element, string, currentValue,
+                                                    hasSelection, selection, ^BOOL {
+                return validateTarget(target, error);
+            });
+            if (delivery == MD_DELIVERY_AMBIGUOUS_AX) {
+                if (!error || !*error) {
+                    fail(error, @"Accessibility insertion was requested, but verification did not complete. The text may have changed; check before using Copy.");
                 }
-                return MD_DELIVERY_UNVERIFIED_AX;
+                return delivery;
             }
-            fail(error, @"Accessibility insertion failed; the target may have changed. Use Copy and do not retry automatically.");
-            return MD_DELIVERY_AMBIGUOUS_AX;
+            // A readable value proves the mutation. If the target does not
+            // expose one, retain the receipt as unverified and never fall
+            // through to HID after AX has had a chance to mutate it.
+            return delivery;
         }
         if (multiline || [string containsString:@"\t"]) { fail(error, @"This field requires manual paste for multiline or tabbed text. Use Copy."); return MD_DELIVERY_COPY_REQUIRED; }
         CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
