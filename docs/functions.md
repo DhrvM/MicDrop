@@ -76,7 +76,8 @@ Types private to this file: `Work`, `SttEvent`, `Session`.
 | `launch` | `micdrop run` and the default command | Spawns the controller thread, runs the AppKit loop on the main thread, then sends `Quit` and joins. |
 | `start_stt` | Process lifetime | Loads Parakeet or Whisper once. Reloads only when a job's hotword list differs. Emits `Ready`, `Failed`, or `Text`. Bounded queue of 2. |
 | `queue_segment` | Final VAD utterances only | Increments `pending` and enqueues samples. Previews do not use this. |
-| `stop_session` | Shortcut release, toggle stop, cancel, max duration, failure | Drops the microphone so callbacks stop, drains queued frames into the journal and VAD, flushes the tail utterance, marks the journal `processing`. |
+| `stop_session` | Shortcut release, toggle stop, cancel, max duration | Stops callbacks and saves the queued frames before submitting remaining speech work. |
+| `drain_capture_to_recovery` | Capture or processing failure | Saves buffered frames without sending more audio to recognition. The controller checks live rollback and journal status before offering Retry. |
 | `hotwords` | Parakeet decoder bias | Canonical written forms, sorted, deduped, truncated to 512. Drops phrases over 256 bytes or containing NUL, newline, `/`, or `:`. Whisper returns an empty list. |
 | `control` | The session state machine | Handles `UserAction`, pumps the mic, requests a preview at most every 700 ms, inserts once when stopped and the latest revision has been edited, records explicit corrections, updates the panel about every 50 ms. |
 | `append_transcript` | Join utterance text into the raw draft | Trims, inserts a space, and if the chunk has no terminal punctuation adds `.` at a pause of at least 900 ms or `,` at 350 ms. Callers pass `0` in code, terminal, and `cleanup = none`. |
@@ -176,7 +177,7 @@ Test: `splitting_keeps_all_unicode_evidence`.
 
 | Function | Use | Summary |
 | --- | --- | --- |
-| `Microphone::start` | Open the default or named input | CPAL callback converts to mono, resamples, optionally applies AGC, and `try_send`s on a 256-slot queue. A full queue counts dropped samples and never blocks the callback. |
+| `Microphone::start` | Open the default or uniquely named input | On macOS the watchdog compares the current CoreAudio device to the one selected at startup. The callback converts to mono, resamples, optionally applies AGC, and uses a 256-slot queue. A full queue counts dropped samples without blocking the callback. |
 | `Microphone::receiver` | Controller and `record` loops | Borrow the event receiver. |
 | `Microphone::dropped_samples` | Diagnostics | Cumulative dropped 16 kHz samples. |
 | `Microphone::stop` | End of dictation or recording | Drops the stream first, then drains the queue and appends one overflow event if drops were not yet reported. The sinc look-ahead is discarded. |

@@ -31,7 +31,9 @@ Use **Dictionary** or **Snippets** in the menu bar to manage entries. Say “ins
 
 In the ChatGPT and Codex desktop apps, stop recording before looking for text. MicDrop requests one paste and checks the draft and cursor when the app exposes them. It never presses Return. If the notch asks you to check the draft, look for your text before pasting again. For a missing draft, click **Copy**, click back in the intended field and press **⌘V**. If only part is missing, use **Dictation History** to select that part.
 
-If the input changes or stops delivering audio for more than three seconds, capture stops. Check the input, then use Retry for the captured portion if offered. Start a fresh dictation to use the new default microphone.
+MicDrop follows the macOS default input unless you set `microphone` in `config.toml`. To use one of two microphones with the same name, remove the `microphone` line, choose the device in **System Settings → Sound → Input**, then restart MicDrop. A configured name must identify a single input.
+
+If the selected input disconnects, the default changes while in use, or audio stops arriving for more than three seconds, MicDrop stops capture. Check the original field for a partial draft. When **Retry** is available, focus the intended field and use it to transcribe the saved portion. Start a fresh dictation to record from the new input.
 
 ### Design preview
 

@@ -33,6 +33,10 @@ STRESS CHECKS
   for unintended changes. Inspect the destination before using Copy.
 • Switch inputs and disconnect a Bluetooth mic mid-dictation. Check for a
   clear alert and try a new session. Retry can recover captured audio only.
+• If two microphones have the same name, use the system default. Switch
+  between them in Sound → Input during a long sentence. Expect capture
+  to stop. Check for a partial draft before retrying in an empty document.
+  Confirm the last few words you spoke before the switch appear only once.
 • Add a dictionary entry and a multiline snippet. Say “insert snippet”
   followed by its name. Check capitalization, whitespace and punctuation.
 • Quit during a test dictation and relaunch. Search Dictation History and

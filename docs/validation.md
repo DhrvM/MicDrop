@@ -2,6 +2,20 @@
 
 ## Local dictation and commands
 
+### Microphone recovery in 0.1.18
+
+The audio tests simulate two inputs with the same name, a full event
+queue and a pending microphone error at shutdown. A controller test
+writes three groups of samples around a simulated fault and overflow,
+then reopens the recovery WAV and checks that all 560 buffered samples
+were saved. Samples lost before they entered the queue cannot be recovered.
+
+Notice tests check the actions shown after a stall, lost audio, an unsafe
+live rollback or a failed recovery write. The nine native suites passed,
+including shortcut transitions and paste verification in a private WebKit
+editor. Physical Bluetooth switching, real speech and the ChatGPT editor
+still need hands-on testing.
+
 ### Spoken clocks and live previews in 0.1.17
 
 High cleanup now accepts English words, digit pairs and dotted times in
