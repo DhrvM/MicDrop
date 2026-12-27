@@ -257,19 +257,53 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
         {
             result.push_str(command.as_str());
         } else if let (Some(old), Some(new)) = (captures.get(1), captures.get(2)) {
+            let (replacement, followed_by_scratch) = split_trailing_scratch(new.as_str());
+            if has_unfinished_scratch_suffix(new.as_str()) {
+                result.push_str(command.as_str());
+                end = command.end();
+                continue;
+            }
             let pattern =
                 Regex::new(&format!("(?i){}", regex::escape(old.as_str().trim()))).unwrap();
-            if let Some(found) = pattern
+            if followed_by_scratch && replacement.trim().is_empty() {
+                result.push_str(command.as_str());
+            } else if let Some(found) = pattern
                 .find_iter(&result)
                 .filter(|m| has_word_boundaries(&result, m.start(), m.end()))
                 .last()
                 .filter(|m| !is_protected_literal_or_comment(&result, m.start()))
             {
-                result.replace_range(found.range(), new.as_str().trim());
-                let correction = (old.as_str().trim().into(), new.as_str().trim().into());
+                let before_replace = followed_by_scratch.then(|| result.clone());
+                let correction_count = corrections.len();
+                let position_count = correction_positions.len();
+                result.replace_range(found.range(), replacement);
+                let correction = (old.as_str().trim().into(), replacement.into());
                 if !corrections.contains(&correction) {
                     corrections.push(correction);
                     correction_positions.push(result.len());
+                }
+                if followed_by_scratch {
+                    let (removed, next_end) = apply_scratch(
+                        &mut result,
+                        &mut corrections,
+                        &mut correction_positions,
+                        raw,
+                        command,
+                        prose,
+                    );
+                    if removed {
+                        if let Some(next_end) = next_end {
+                            end = next_end;
+                            continue;
+                        }
+                    } else {
+                        result = before_replace.unwrap_or_default();
+                        corrections.truncate(correction_count);
+                        correction_positions.truncate(position_count);
+                        result.push_str(command.as_str());
+                    }
+                    end = command.end();
+                    continue;
                 }
                 result = result.trim_end_matches(' ').to_string();
                 if let Some(punctuation @ ('.' | '!' | '?')) = command.as_str().chars().last() {
@@ -286,63 +320,18 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
                 result.push_str(command.as_str());
             }
         } else {
-            // "Scratch that" removes only the most recent clause/sentence. A
-            // trailing sentence delimiter belongs to that clause, not an empty one.
-            let trimmed =
-                result.trim_end_matches(|c: char| c.is_whitespace() || ".!?;,:".contains(c));
-            let boundary = trimmed
-                .rfind(['.', '!', '?', ';', ',', '\n'])
-                .map(|i| i + 1)
-                .unwrap_or(0);
-            // Refuse to truncate a literal, including a clause beginning inside
-            // a quoted sentence. The command itself may be outside the quote.
-            let removed = &result[boundary..];
-            if is_protected_literal_or_comment(&result, boundary)
-                || removed.contains(['"', '“', '”', '‘', '`'])
-                || removed
-                    .split_whitespace()
-                    .any(|word| word.starts_with('\''))
-            {
+            let (removed, next_end) = apply_scratch(
+                &mut result,
+                &mut corrections,
+                &mut correction_positions,
+                raw,
+                command,
+                prose,
+            );
+            if !removed {
                 result.push_str(command.as_str());
-                end = command.end();
-                continue;
-            }
-            let sentence_start =
-                boundary == 0 || result[..boundary].ends_with(['.', '!', '?', '\n']);
-            result.truncate(boundary);
-            if prose
-                && command.end() == raw.len()
-                && result.ends_with(',')
-                && command.as_str().trim_end().ends_with(['.', '!', '?'])
-            {
-                result.pop();
-                result.push('.');
-            }
-            let mut kept = Vec::new();
-            let mut kept_positions = Vec::new();
-            for (correction, position) in corrections.into_iter().zip(correction_positions) {
-                if position <= boundary {
-                    kept.push(correction);
-                    kept_positions.push(position);
-                }
-            }
-            corrections = kept;
-            correction_positions = kept_positions;
-            if !result.is_empty() && !result.ends_with('\n') && command.end() < raw.len() {
-                result.push(' ');
-            }
-            // Restore sentence case for prose only. Do not change identifiers
-            // or consume the first letter of a following command.
-            let tail = &raw[command.end()..];
-            let word = tail.split_whitespace().next().unwrap_or("");
-            if prose
-                && sentence_start
-                && word.chars().all(|ch| ch.is_ascii_lowercase())
-                && !matches!(word, "scratch" | "replace")
-                && !word.is_empty()
-            {
-                result.push(word.as_bytes()[0].to_ascii_uppercase() as char);
-                end = command.end() + 1;
+            } else if let Some(next_end) = next_end {
+                end = next_end;
                 continue;
             }
         }
@@ -350,6 +339,94 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
     }
     result.push_str(&raw[end..]);
     (result, corrections)
+}
+
+fn split_trailing_scratch(value: &str) -> (&str, bool) {
+    let trimmed = value.trim_end();
+    let Some(start) = trimmed.len().checked_sub("scratch that".len()) else {
+        return (trimmed, false);
+    };
+    if !trimmed
+        .get(start..)
+        .is_some_and(|suffix| suffix.eq_ignore_ascii_case("scratch that"))
+    {
+        return (trimmed, false);
+    }
+    let Some(prefix) = trimmed.get(..start).map(str::trim_end) else {
+        return (trimmed, false);
+    };
+    if let Some(replacement) = prefix.strip_suffix(',') {
+        (replacement.trim_end(), true)
+    } else {
+        (trimmed, false)
+    }
+}
+
+fn has_unfinished_scratch_suffix(value: &str) -> bool {
+    let Some((_, suffix)) = value.trim_end().rsplit_once(',') else {
+        return false;
+    };
+    let suffix = suffix.trim().to_ascii_lowercase();
+    ["scratch", "scratch t", "scratch th", "scratch tha"].contains(&suffix.as_str())
+}
+
+fn apply_scratch(
+    result: &mut String,
+    corrections: &mut Vec<(String, String)>,
+    correction_positions: &mut Vec<usize>,
+    raw: &str,
+    command: regex::Match<'_>,
+    prose: bool,
+) -> (bool, Option<usize>) {
+    let trimmed = result.trim_end_matches(|c: char| c.is_whitespace() || ".!?;,:".contains(c));
+    let boundary = trimmed
+        .rfind(['.', '!', '?', ';', ',', '\n'])
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let removed = &result[boundary..];
+    if is_protected_literal_or_comment(result, boundary)
+        || removed.contains(['"', '“', '”', '‘', '`'])
+        || removed
+            .split_whitespace()
+            .any(|word| word.starts_with('\''))
+    {
+        return (false, None);
+    }
+    let sentence_start = boundary == 0 || result[..boundary].ends_with(['.', '!', '?', '\n']);
+    result.truncate(boundary);
+    if prose
+        && command.end() == raw.len()
+        && result.ends_with(',')
+        && command.as_str().trim_end().ends_with(['.', '!', '?'])
+    {
+        result.pop();
+        result.push('.');
+    }
+    let mut kept_corrections = Vec::new();
+    let mut kept_positions = Vec::new();
+    for (correction, position) in corrections.drain(..).zip(correction_positions.drain(..)) {
+        if position <= boundary {
+            kept_corrections.push(correction);
+            kept_positions.push(position);
+        }
+    }
+    *corrections = kept_corrections;
+    *correction_positions = kept_positions;
+    if !result.is_empty() && !result.ends_with('\n') && command.end() < raw.len() {
+        result.push(' ');
+    }
+    let tail = &raw[command.end()..];
+    let word = tail.split_whitespace().next().unwrap_or("");
+    if prose
+        && sentence_start
+        && word.chars().all(|ch| ch.is_ascii_lowercase())
+        && !matches!(word, "scratch" | "replace")
+        && !word.is_empty()
+    {
+        result.push(word.as_bytes()[0].to_ascii_uppercase() as char);
+        return (true, Some(command.end() + 1));
+    }
+    (true, None)
 }
 
 /// Spoken-command words are content when the speaker is describing, quoting,
@@ -798,6 +875,55 @@ mod tests {
         assert_eq!(
             plain("Meet Tuesday, replace Tuesday with Wednesday."),
             "Meet Wednesday."
+        );
+    }
+
+    #[test]
+    fn comma_scratch_after_replace_discards_the_revised_sentence_without_learning() {
+        let source = "Keep this. Book a room for Monday, replace Monday with Friday, scratch that.";
+        assert_eq!(plain(source), "Keep this.");
+        assert!(extract_corrections(source).is_empty());
+        assert_eq!(
+            plain("Book a room for Monday, replace Monday with Friday, scratch that."),
+            ""
+        );
+        assert_eq!(
+            plain("Keep this. Monday is coming, replace Monday with Friday, scratch that."),
+            "Keep this."
+        );
+
+        let unmatched =
+            "Keep this. Book a room for Monday, replace Tuesday with Friday, scratch that.";
+        assert_eq!(plain(unmatched), unmatched);
+        assert!(extract_corrections(unmatched).is_empty());
+        assert_eq!(
+            plain("Book a room for Monday, replace Monday with Friday, scratch that itch."),
+            "Book a room for Friday, scratch that itch."
+        );
+        assert_eq!(
+            plain("Book a room for Monday, replace Monday with Friday, then call Ana."),
+            "Book a room for Friday, then call Ana."
+        );
+        let malformed = "Meet Monday. replace Monday with , scratch that.";
+        assert_eq!(plain(malformed), malformed);
+        assert!(extract_corrections(malformed).is_empty());
+        let unfinished = "Meet Monday. replace Monday with Friday, scratch";
+        assert_eq!(plain(unfinished), unfinished);
+        assert!(extract_corrections(unfinished).is_empty());
+        let quoted = "The note says ‘replace Monday with Friday, scratch that.’";
+        assert_eq!(plain(quoted), quoted);
+        assert!(extract_corrections(quoted).is_empty());
+        let code = AppContext {
+            bundle_id: "com.todesktop.cursor".into(),
+            window_title: "main.rs".into(),
+        };
+        let quoted =
+            "let s = \"Book a room for Monday, replace Monday with Friday, scratch that.\";";
+        assert_eq!(
+            TextEngine::default()
+                .process(quoted, CleanupLevel::None, &code)
+                .text,
+            quoted
         );
     }
 
