@@ -460,12 +460,15 @@ fn format_numbered_list(text: &str) -> String {
     for captures in list_commands().captures_iter(text) {
         let command = captures.get(0).unwrap();
         result.push_str(&text[end..command.start()]);
+        let spoken_command = captures[1].to_ascii_lowercase();
+        let current_item = text[end..command.start()].trim().to_ascii_lowercase();
+        let active_list_item =
+            point > 0 && matches!(current_item.as_str(), "read" | "write" | "type");
         if is_protected_literal_or_comment(text, command.start())
-            || is_command_discussion(text, command.start())
+            || (is_command_discussion(text, command.start()) && !active_list_item)
         {
             result.push_str(command.as_str());
         } else {
-            let spoken_command = captures[1].to_ascii_lowercase();
             let terminal_and_list = spoken_command == "and list"
                 && point >= 2
                 && text[command.end()..]
@@ -486,16 +489,9 @@ fn format_numbered_list(text: &str) -> String {
                     point += 1;
                     result.push_str(&format!("\n{point}. "));
                 }
-                "end list" if point > 0 => {
-                    trim_spaces_end(&mut result);
-                    result.push('\n');
-                    point = 0;
-                    if matches!(text[command.end()..].trim(), "." | "!" | "?") {
-                        end = text.len();
-                        continue;
-                    }
-                }
-                "and list" if terminal_and_list => {
+                "end list" | "and list"
+                    if point > 0 && (spoken_command == "end list" || terminal_and_list) =>
+                {
                     trim_spaces_end(&mut result);
                     result.push('\n');
                     point = 0;
@@ -789,6 +785,22 @@ mod tests {
         assert_eq!(
             plain("And list the options before deciding."),
             "And list the options before deciding."
+        );
+        assert_eq!(
+            plain("Tasks start numbered list read next point review and list."),
+            "Tasks\n1. read\n2. review\n"
+        );
+        assert_eq!(
+            plain("Tasks start numbered list read next point write end list."),
+            "Tasks\n1. read\n2. write\n"
+        );
+        assert_eq!(
+            plain("Tasks start numbered list alpha. The docs say next point."),
+            "Tasks\n1. alpha. The docs say next point."
+        );
+        assert_eq!(
+            plain("Tasks start numbered list alpha. The note says ‘next point’ is literal."),
+            "Tasks\n1. alpha. The note says ‘next point’ is literal."
         );
     }
 
