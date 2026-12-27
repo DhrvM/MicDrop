@@ -11,7 +11,7 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
 
     let mut result = text.to_owned();
     if level == CleanupLevel::High {
-        result = correct_actually_time_backtrack(&result);
+        result = correct_final_time_backtrack(&result);
     }
     for _ in 0..8 {
         let mut edits = Vec::new();
@@ -110,12 +110,14 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
     result
 }
 
-fn correct_actually_time_backtrack(text: &str) -> String {
+fn correct_final_time_backtrack(text: &str) -> String {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     let regex = REGEX.get_or_init(|| {
-        let time = r"(?:\d{1,2}(?:(?::|[ \t]+)\d{2})?|\d{3,4})[ \t]*[ap]\.?[ \t]*m";
+        let hour = r"(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)";
+        let minute = r"(?:oh[ \t-]+(?:one|two|three|four|five|six|seven|eight|nine)|(?:ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?)";
+        let time = format!(r"(?:\d{{1,2}}(?:(?::|[.])\d{{2}}|[ \t]+\d{{2}})?|\d{{3,4}}|{hour}(?:[ \t-]+{minute})?)[ \t]*[ap]\.?[ \t]*m");
         Regex::new(&format!(
-            r"(?i)^(.*?)(\b{time})(?:[.!?]+[ \t]+|[.!?]*,[ \t]*|[ \t]+)actually(?:[.!])?[ \t]+({time})([.!?]?)$"
+            r"(?i)^(.*?)(\b{time})(?:[.!?]+[ \t]+|[.!?]*,[ \t]*|[ \t]+)(?:actually[,;:]?(?:[.!])?[ \t]+(?:(?:make[ \t]+that)[ \t]+)?|make[ \t]+that[ \t]+|no[,;:]?[ \t]+i[ \t]+mean[ \t]+|sorry[,;:]?[ \t]+i[ \t]+mean[ \t]+)({time})([.!?]?)$"
         ))
         .unwrap()
     });
@@ -126,19 +128,112 @@ fn correct_actually_time_backtrack(text: &str) -> String {
     let old = captures.get(2).unwrap().as_str();
     let target = captures.get(3).unwrap().as_str();
     let trailing_punctuation = captures.get(4).unwrap().as_str();
+    let separator = &text[captures.get(2).unwrap().end()..captures.get(3).unwrap().start()];
+    let sentence_prefix = prefix.rsplit(['.', '!', '?']).next().unwrap_or(prefix);
+    let Some(normalized_target) = parse_explicit_clock(target) else {
+        return text.to_owned();
+    };
     if !prefix.ends_with(char::is_whitespace)
         || trailing_punctuation == "?"
+        || separator.contains('?')
         || !is_time_context(prefix)
-        || parse_time(old).is_none_or(|(_, _, meridiem)| meridiem.is_none())
-        || parse_time(target).is_none_or(|(_, _, meridiem)| meridiem.is_none())
+        || has_mentioned_clock_context(sentence_prefix)
+        || parse_explicit_clock(old).is_none()
         || is_protected_literal_or_comment(text, prefix.len())
     {
         return text.to_owned();
     }
-    format!(
-        "{prefix}{}{trailing_punctuation}",
-        normalize_explicit_time(target).unwrap()
-    )
+    format!("{prefix}{}{trailing_punctuation}", normalized_target)
+}
+
+fn has_mentioned_clock_context(prefix: &str) -> bool {
+    prefix.split_whitespace().any(is_mentioned_correction)
+}
+
+fn parse_explicit_clock(value: &str) -> Option<String> {
+    if let Some(normalized) = normalize_explicit_time(value) {
+        return Some(normalized);
+    }
+    static SPOKEN: OnceLock<Regex> = OnceLock::new();
+    let regex = SPOKEN.get_or_init(|| {
+        Regex::new(r"(?i)^([a-z]+(?:[ \t-]+[a-z]+){0,2})[ \t]*([ap])\.?[ \t]*m\.?$").unwrap()
+    });
+    let captures = regex.captures(value.trim())?;
+    let phrase = captures
+        .get(1)?
+        .as_str()
+        .to_ascii_lowercase()
+        .replace('-', " ");
+    let words: Vec<_> = phrase.split_whitespace().collect();
+    let hour = spoken_number(words.first().copied()?)?;
+    if !(1..=12).contains(&hour) {
+        return None;
+    }
+    let minute = match words.get(1..) {
+        None | Some([]) => 0,
+        Some(["oh", digit]) => spoken_number(digit)?,
+        Some(rest) => spoken_minute(rest)?,
+    };
+    if minute > 59 {
+        return None;
+    }
+    let meridiem = if captures.get(2)?.as_str().eq_ignore_ascii_case("a") {
+        "AM"
+    } else {
+        "PM"
+    };
+    Some(if minute == 0 {
+        format!("{hour} {meridiem}")
+    } else {
+        format!("{hour}:{minute:02} {meridiem}")
+    })
+}
+
+fn spoken_minute(words: &[&str]) -> Option<u8> {
+    if words.len() == 1 {
+        return spoken_number(words[0]).filter(|n| (10..=59).contains(n));
+    }
+    if words.len() == 2 {
+        let tens = match words[0] {
+            "twenty" => 20,
+            "thirty" => 30,
+            "forty" => 40,
+            "fifty" => 50,
+            _ => return None,
+        };
+        let ones = spoken_number(words[1])?;
+        return (1..=9).contains(&ones).then_some(tens + ones);
+    }
+    None
+}
+
+fn spoken_number(word: &str) -> Option<u8> {
+    Some(match word {
+        "one" => 1,
+        "two" => 2,
+        "three" => 3,
+        "four" => 4,
+        "five" => 5,
+        "six" => 6,
+        "seven" => 7,
+        "eight" => 8,
+        "nine" => 9,
+        "ten" => 10,
+        "eleven" => 11,
+        "twelve" => 12,
+        "thirteen" => 13,
+        "fourteen" => 14,
+        "fifteen" => 15,
+        "sixteen" => 16,
+        "seventeen" => 17,
+        "eighteen" => 18,
+        "nineteen" => 19,
+        "twenty" => 20,
+        "thirty" => 30,
+        "forty" => 40,
+        "fifty" => 50,
+        _ => return None,
+    })
 }
 
 fn has_replacement_continuation(text: &str, end: usize, replacement: &str) -> bool {
@@ -986,6 +1081,22 @@ mod tests {
         ] {
             assert_eq!(autocorrect(raw, CleanupLevel::High), raw, "{raw:?}");
         }
+        for (raw, expected) in [
+            ("Meet at eight AM. Actually, nine AM.", "Meet at 9 AM."),
+            (
+                "Meet at eight AM. Actually, make that nine AM.",
+                "Meet at 9 AM.",
+            ),
+        ] {
+            assert_eq!(autocorrect(raw, CleanupLevel::High), expected, "{raw:?}");
+        }
+        for raw in [
+            "Meet at 8 AM? Actually 9 AM.",
+            "The phrase meet at eight AM actually nine AM.",
+            "He said, quote, meet at eight AM. Actually nine AM.",
+        ] {
+            assert_eq!(autocorrect(raw, CleanupLevel::High), raw, "{raw:?}");
+        }
         assert_eq!(
             autocorrect("Meet at 3 30 p.m. Actually 415 pm.", CleanupLevel::Medium),
             "Meet at 3 30 p.m. Actually 415 pm."
@@ -1008,6 +1119,39 @@ mod tests {
                 "Leave at 9 AM."
             };
             assert_eq!(autocorrect(raw, CleanupLevel::High), expected);
+        }
+        for (raw, expected) in [
+            (
+                "Call me by two thirty PM actually three fifteen PM",
+                "Call me by 3:15 PM",
+            ),
+            (
+                "Meet at eight oh five a.m. Actually nine forty-five AM.",
+                "Meet at 9:45 AM.",
+            ),
+            (
+                "Meet at two PM, make that nine forty-five AM.",
+                "Meet at 9:45 AM.",
+            ),
+            (
+                "Meet at eight thirty AM, sorry I mean 9:05 PM.",
+                "Meet at 9:05 PM.",
+            ),
+            ("Meet at 8:30 AM, no I mean nine PM.", "Meet at 9 PM."),
+            ("Meet at 8.05 a.m. Actually 945 AM", "Meet at 9:45 AM"),
+        ] {
+            assert_eq!(autocorrect(raw, CleanupLevel::High), expected, "{raw:?}");
+        }
+        for raw in [
+            "The phrase two PM actually three PM is in the notes.",
+            "Meet at two PM actually three PM tomorrow.",
+            "Meet at two PM actually three PM?",
+            "Meet at two PM actually three PM please.",
+            "Meet at two PM actually three.",
+            "Meet at two PM actually three sixty PM.",
+            "Meet at two PM Actu three PM.",
+        ] {
+            assert_eq!(autocorrect(raw, CleanupLevel::High), raw, "{raw:?}");
         }
     }
 
