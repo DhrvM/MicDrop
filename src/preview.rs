@@ -115,7 +115,7 @@ fn sample(phase: UiPhase, elapsed: Duration) -> UiUpdate {
             UiPhase::Speaking => "The waveform follows simulated speech.".into(),
             UiPhase::Transcribing => "Transcribing preview audio…".into(),
             UiPhase::Cleaning => "Cleaning up the preview…".into(),
-            UiPhase::LocalSuccess => "AI cleanup timed out. Local edits kept.".into(),
+            UiPhase::LocalSuccess => "She has two meetings tomorrow.".into(),
             UiPhase::Copied => "Transcript copied.".into(),
             UiPhase::Success => "Inserted once, under the notch.".into(),
             UiPhase::Error => "Preview error state.".into(),
@@ -123,6 +123,7 @@ fn sample(phase: UiPhase, elapsed: Duration) -> UiUpdate {
         error: (phase == UiPhase::Error)
             .then(|| crate::notice::delivery("paste", false, "Paste was requested.")),
         opacity: None,
+        cleanup_level: None,
     }
 }
 

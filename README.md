@@ -66,7 +66,16 @@ BIN=./dist/MicDrop.app/Contents/MacOS/micdrop
 "$BIN" recover purge <uuid>
 ```
 
-Choose `cleanup = "none"`, `"light"`, `"medium"`, or `"high"`. New profiles use medium. [Local autocorrect](docs/text.md) handles short “no, I mean” corrections and repeated starts in prose. Older profiles keep their existing level. The legacy `--remote` flag has no effect. Use `micdrop key clear` to remove a credential from an earlier build. `whisper_mode = true` enables bounded automatic gain control. Restart to apply settings; dictionary/snippet changes are picked up on the next dictation. Hotword changes reload the speech model once.
+Choose **Local Cleanup** from the menu bar while MicDrop is idle. Your choice applies to the next dictation and is saved in the current profile. New profiles start on Medium. [Local autocorrect](docs/text.md) runs on your Mac.
+
+| Level | What changes in prose |
+| --- | --- |
+| None | Keeps fillers and repetitions. Explicit commands still work. |
+| Light | Removes common hesitations and handles short “no, I mean” corrections. |
+| Medium | Also removes repeated starts such as “we should we should go”. |
+| High | Also checks English sentence capitalization and a small set of subject–verb agreement errors. |
+
+The corresponding config values are `none`, `light`, `medium` and `high`. Restart after editing the config file directly. Dictionary and snippet changes apply on the next dictation. Hotword changes reload the speech model once. Set `whisper_mode = true` for bounded automatic gain control. The legacy `--remote` flag has no effect. Use `micdrop key clear` to remove a credential from an earlier build.
 
 See [spoken formatting](docs/spoken-formatting.md) for punctuation and line breaks. The following commands also work locally.
 

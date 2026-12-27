@@ -10,6 +10,7 @@ pub enum UserAction {
     Toggle,
     Start,
     Stop,
+    SetCleanupLevel(i32),
     Copy,
     Retry,
     DeleteWord,
@@ -55,6 +56,8 @@ pub struct UiUpdate {
     pub transcript: Option<String>,
     pub error: Option<Notice>,
     pub opacity: Option<f64>,
+    /// 0 leaves the native control unavailable; values 1–4 map to none/light/medium/high.
+    pub cleanup_level: Option<i32>,
 }
 impl Default for UiUpdate {
     fn default() -> Self {
@@ -67,7 +70,18 @@ impl Default for UiUpdate {
             transcript: None,
             error: None,
             opacity: None,
+            cleanup_level: None,
         }
+    }
+}
+
+pub fn cleanup_level_from_ui(value: f64) -> Option<i32> {
+    match value {
+        1.0 => Some(1),
+        2.0 => Some(2),
+        3.0 => Some(3),
+        4.0 => Some(4),
+        _ => None,
     }
 }
 
@@ -241,5 +255,15 @@ mod tests {
         assert!(!receipt(DeliveryOutcome::CopyRequired).mutation_possible());
         assert!(receipt(DeliveryOutcome::AttemptedUnverified).mutation_possible());
         assert!(receipt(DeliveryOutcome::PartialOrAmbiguous).mutation_possible());
+    }
+
+    #[test]
+    fn cleanup_menu_accepts_only_exact_level_values() {
+        for value in 1..=4 {
+            assert_eq!(cleanup_level_from_ui(value as f64), Some(value));
+        }
+        for value in [0.0, 5.0, -1.0, 1.5, f64::NAN, f64::INFINITY] {
+            assert_eq!(cleanup_level_from_ui(value), None);
+        }
     }
 }

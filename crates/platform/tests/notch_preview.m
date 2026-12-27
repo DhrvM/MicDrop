@@ -8,6 +8,7 @@ void md_library_free(char *response) { (void)response; abort(); }
 
 static void action(void *context, int code, double value) {
     if (code == 9 || code == 10) *(int *)context = code;
+    if (code == 11) *(int *)context = 110 + (int)value;
 }
 
 // Only render our synthetic views. Never capture the screen or other apps.
@@ -41,10 +42,10 @@ static void pollPreview(void *context) {
     MDDelegate *d = activeDelegate;
     assert(!d.hotkey && !d.hotkeyHandler);
     MDUpdate update = {.phase = MDSpeaking, .recording = 1, .rms = 0.08,
-        .elapsed_seconds = 16, .transcript = "A quiet morning in the city."};
+        .elapsed_seconds = 16, .transcript = "A quiet morning in the city.", .cleanup_level = 4};
     if (step >= 3) { update.phase = MDError; update.recording = 0; }
     switch (step++) {
-        case 0:
+        case 0: {
             d.hovered = NO;
             md_update_ui(&update);
             assert(d.compact && d.panel.visible && !d.panel.canBecomeKeyWindow);
@@ -55,7 +56,40 @@ static void pollPreview(void *context) {
             assert(*(int *)context == 9);
             [d previous:nil];
             assert(*(int *)context == 10);
+            assert(d.cleanupLevel == 4 && d.cleanupMenuChoices.count == 4);
+            NSMenuItem *light = d.cleanupMenuChoices[1];
+            NSMenuItem *high = d.cleanupMenuChoices[3];
+            assert(high.state == NSControlStateValueOn && light.state == NSControlStateValueOff);
+            int previewDisplay = d.display;
+            [d chooseCleanup:light];
+            assert(*(int *)context == 10); // Preview mode never sends a preference change.
+            d.display = -1;
+            update.recording = 0;
+            update.busy = 1;
+            md_update_ui(&update);
+            assert(!light.enabled);
+            [d chooseCleanup:light];
+            assert(*(int *)context == 10); // Busy mode never sends a preference change.
+            update.busy = 0;
+            md_update_ui(&update);
+            assert(light.enabled);
+            [d chooseCleanup:light];
+            assert(*(int *)context == 112);
+            assert(high.state == NSControlStateValueOn); // Wait for Rust state, never optimistically check.
+            update.cleanup_level = 2;
+            md_update_ui(&update);
+            assert(d.cleanupLevel == 2 && light.state == NSControlStateValueOn);
+            update.recording = 1;
+            md_update_ui(&update);
+            assert(!light.enabled);
+            [d chooseCleanup:high];
+            assert(*(int *)context == 112);
+            d.display = previewDisplay;
+            update.cleanup_level = 4;
+            update.busy = 0;
+            md_update_ui(&update);
             break;
+        }
         case 1:
             assert(d.logoView.active && d.logoView.speech == 0);
             snapshot(d.notchView, @"recording");

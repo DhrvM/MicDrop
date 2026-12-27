@@ -34,5 +34,5 @@ typedef struct {
     double opacity;
     const char *error_title;
     int error_actions; // Copy 1, Retry 2, Permissions 4, History 8
-
+    int cleanup_level; // 0 unavailable, 1 None, 2 Light, 3 Medium, 4 High
 } MDUpdate;

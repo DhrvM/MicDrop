@@ -12,7 +12,7 @@ use micdrop_platform::{self as platform, TargetSnapshot, UiPhase, UiUpdate, User
 use micdrop_text::{AppContext, CleanupLevel, Store, TextEngine};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         mpsc::{self, Receiver, Sender},
         Arc,
@@ -29,6 +29,37 @@ pub fn level(config: &Config) -> CleanupLevel {
         "high" => CleanupLevel::High,
         _ => CleanupLevel::Light,
     }
+}
+
+fn cleanup_ui_value(config: &Config) -> i32 {
+    match config.cleanup.as_str() {
+        "none" => 1,
+        "light" => 2,
+        "medium" => 3,
+        "high" => 4,
+        _ => 3,
+    }
+}
+
+fn cleanup_name_from_ui(value: i32) -> Option<&'static str> {
+    match value {
+        1 => Some("none"),
+        2 => Some("light"),
+        3 => Some("medium"),
+        4 => Some("high"),
+        _ => None,
+    }
+}
+
+fn persist_cleanup_level(config: &mut Config, path: &Path, value: i32) -> Result<()> {
+    let name = cleanup_name_from_ui(value).context("Cleanup menu sent an invalid level")?;
+    let mut persisted = Config::load(path).context("Could not load saved configuration")?;
+    persisted.cleanup = name.to_owned();
+    persisted
+        .save(path)
+        .context("Could not save the cleanup setting")?;
+    config.cleanup = name.to_owned();
+    Ok(())
 }
 
 pub fn recognizer_options(config: &Config) -> RecognizerOptions {
@@ -377,6 +408,7 @@ fn control(
         phase: UiPhase::Loading,
         busy: true,
         opacity: Some(config.overlay_opacity),
+        cleanup_level: Some(cleanup_ui_value(&config)),
         transcript: Some("Loading local speech model…".into()),
         ..Default::default()
     };
@@ -500,6 +532,27 @@ fn control(
                         )));
                     }
                     state.opacity = Some(config.overlay_opacity);
+                }
+                UserAction::SetCleanupLevel(value) => {
+                    if !ready || session.is_some() || state.busy || state.recording {
+                        continue;
+                    }
+                    if persist_cleanup_level(&mut config, &config_path, value).is_err() {
+                        state.error = Some(platform::Notice {
+                            title: "Cleanup setting not saved".into(),
+                            body: "Check that config.toml is valid and writable. The previous setting remains active.".into(),
+                            actions: 0,
+                        });
+                    } else {
+                        if state
+                            .error
+                            .as_ref()
+                            .is_some_and(|notice| notice.title == "Cleanup setting not saved")
+                        {
+                            state.error = None;
+                        }
+                        state.cleanup_level = Some(value);
+                    }
                 }
                 UserAction::DeleteWord => {
                     if let Err(error) =
@@ -636,6 +689,7 @@ fn control(
                                 recording: !active.stopped,
                                 busy: active.stopped,
                                 opacity: Some(config.overlay_opacity),
+                                cleanup_level: Some(cleanup_ui_value(&config)),
                                 transcript: Some(String::new()),
                                 ..Default::default()
                             };
@@ -1196,6 +1250,66 @@ fn should_auto_pause(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleanup_menu_saves_only_the_fresh_disk_setting() -> Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("micdrop-cleanup-ui-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let path = root.join("config.toml");
+        let persisted_model = root.join("saved-model");
+        Config {
+            model_dir: persisted_model.clone(),
+            cleanup: "light".into(),
+            ..Config::default()
+        }
+        .save(&path)?;
+        let mut runtime = Config {
+            model_dir: root.join("transient-cli-model"),
+            cleanup: "medium".into(),
+            ..Config::default()
+        };
+        persist_cleanup_level(&mut runtime, &path, 4)?;
+        assert_eq!(runtime.cleanup, "high");
+        assert!(runtime.model_dir.ends_with("transient-cli-model"));
+        let saved = Config::load(&path)?;
+        assert_eq!(saved.cleanup, "high");
+        assert_eq!(saved.model_dir, persisted_model);
+
+        let before_invalid = std::fs::read(&path)?;
+        for invalid in [0, 5, -1] {
+            assert!(persist_cleanup_level(&mut runtime, &path, invalid).is_err());
+            assert_eq!(runtime.cleanup, "high");
+            assert_eq!(std::fs::read(&path)?, before_invalid);
+        }
+
+        let blocked_parent = root.join("not-a-directory");
+        std::fs::write(&blocked_parent, "block")?;
+        let save_failure = blocked_parent.join("config.toml");
+        assert!(persist_cleanup_level(&mut runtime, &save_failure, 1).is_err());
+        assert_eq!(runtime.cleanup, "high");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_menu_value_mapping_matches_the_native_contract() {
+        for (name, value) in [("none", 1), ("light", 2), ("medium", 3), ("high", 4)] {
+            assert_eq!(cleanup_name_from_ui(value), Some(name));
+            assert_eq!(
+                cleanup_ui_value(&Config {
+                    cleanup: name.into(),
+                    ..Config::default()
+                }),
+                value
+            );
+        }
+        for invalid in [0, 5, -1] {
+            assert_eq!(cleanup_name_from_ui(invalid), None);
+        }
+    }
+
     #[test]
     fn phase_reflects_work_and_never_masks_an_error_with_success() {
         let mut state = UiUpdate {

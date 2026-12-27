@@ -133,9 +133,14 @@ static NSColor *mdPureBlack(void) {
 @property BOOL testingKey;
 @property (strong) MDPermissions *setup;
 @property (strong) NSMenuItem *setupItem;
+@property (strong) NSMenuItem *cleanupMenuItem;
+@property (strong) NSMutableArray<NSMenuItem *> *cleanupMenuChoices;
+@property int cleanupLevel;
 @property (copy) NSString *shortcut;
 - (void)showSetup:(id)sender;
 - (void)registerShortcut:(id)sender;
+- (void)chooseCleanup:(id)sender;
+- (void)updateCleanupMenu;
 @property BOOL recording;
 @property MDPhase phase;
 @property int display;
@@ -387,6 +392,26 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     NSMenuItem *toggle = [[NSMenuItem alloc] initWithTitle:@"Start / stop dictation" action:@selector(toggle:) keyEquivalent:@""];
     toggle.target = self;
     [menu addItem:toggle];
+    self.cleanupMenuItem = [[NSMenuItem alloc] initWithTitle:@"Local Cleanup" action:nil keyEquivalent:@""];
+    NSMenu *cleanupMenu = [[NSMenu alloc] initWithTitle:@"Local Cleanup"];
+    cleanupMenu.autoenablesItems = NO;
+    NSArray<NSString *> *cleanupTitles = @[
+        @"None · Keep fillers",
+        @"Light · Remove fillers",
+        @"Medium · Remove repeated starts",
+        @"High · Check grammar and capitalization",
+    ];
+    self.cleanupMenuChoices = [NSMutableArray arrayWithCapacity:cleanupTitles.count];
+    [cleanupTitles enumerateObjectsUsingBlock:^(NSString *title, NSUInteger index, BOOL *stop) {
+        (void)stop;
+        NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title action:@selector(chooseCleanup:) keyEquivalent:@""];
+        item.target = self;
+        item.representedObject = @(index + 1);
+        [cleanupMenu addItem:item];
+        [self.cleanupMenuChoices addObject:item];
+    }];
+    self.cleanupMenuItem.submenu = cleanupMenu;
+    [menu addItem:self.cleanupMenuItem];
     NSMenuItem *show = [[NSMenuItem alloc] initWithTitle:@"Show / hide microphone" action:@selector(showPanel:) keyEquivalent:@""];
     show.target = self;
     [menu addItem:show];
@@ -766,6 +791,22 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     [self showLibrary:item];
 }
 - (void)deleteWord:(id)sender { (void)sender; if (self.action) self.action(self.context, 3, 0); }
+- (void)updateCleanupMenu {
+    BOOL enabled = self.cleanupLevel > 0 && !self.recording && !self.busy && self.display < 0;
+    for (NSMenuItem *item in self.cleanupMenuChoices) {
+        int level = [item.representedObject intValue];
+        item.state = level == self.cleanupLevel ? NSControlStateValueOn : NSControlStateValueOff;
+        item.enabled = enabled && level > 0;
+    }
+    self.cleanupMenuItem.enabled = !self.recording && !self.busy && self.display < 0;
+}
+- (void)chooseCleanup:(id)sender {
+    NSMenuItem *item = [sender isKindOfClass:NSMenuItem.class] ? sender : nil;
+    int level = [item.representedObject intValue];
+    if (!item || level < 1 || level > 4 || self.cleanupLevel == 0 ||
+        self.recording || self.busy || self.display >= 0) return;
+    if (self.action) self.action(self.context, 11, (double)level);
+}
 - (void)noteAction:(int)action {
     if (action == 6) {
         self.errorDismissed = YES;
@@ -845,6 +886,8 @@ void md_update_ui(const MDUpdate *update) {
     BOOL wasOpen = delegate.expanded;
     delegate.recording = update->recording != 0;
     delegate.busy = update->busy != 0;
+    delegate.cleanupLevel = (update->cleanup_level >= 0 && update->cleanup_level <= 4) ? update->cleanup_level : 0;
+    [delegate updateCleanupMenu];
     if (delegate.recording) delegate.cursorSessionActive = YES;
     else if (!delegate.busy) delegate.cursorSessionActive = NO;
     delegate.phase = (MDPhase)update->phase;

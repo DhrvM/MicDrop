@@ -15,6 +15,7 @@ struct NativeUpdate {
     opacity: f64,
     error_title: *const c_char,
     error_actions: i32,
+    cleanup_level: i32,
 }
 
 extern "C" {
@@ -120,6 +121,10 @@ extern "C" fn action_callback(context: *mut c_void, action: i32, value: f64) {
         8 => UserAction::Stop,
         9 => UserAction::NextState,
         10 => UserAction::PreviousState,
+        11 => match cleanup_level_from_ui(value) {
+            Some(level) => UserAction::SetCleanupLevel(level),
+            None => return,
+        },
         _ => return,
     };
     let _ = context.actions.send(action);
@@ -145,6 +150,7 @@ extern "C" fn poll_callback(context: *mut c_void) {
             error: error.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
             error_title: title.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
             error_actions: notice.map_or(0, |n| n.actions),
+            cleanup_level: update.cleanup_level.unwrap_or(0),
             opacity: update.opacity.map_or(-1.0, |v| v.clamp(0.25, 1.0)),
         };
         unsafe { md_update_ui(&native) };
