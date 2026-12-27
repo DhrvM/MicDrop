@@ -52,6 +52,31 @@ int main(void) {
                                         &expectedValue, &expectedCaret));
         assert(md_replacementIsNoop(axText, NSMakeRange(7, 5), @"draft"));
 
+        NSString *originalDraft = @"before after";
+        NSString *expectedDraft = @"before new after";
+        NSRange expectedPosition = NSMakeRange(10, 0);
+        assert(mdComposerClassifyPasteSample(YES, originalDraft, expectedDraft, expectedDraft,
+                                             YES, expectedPosition, expectedPosition) ==
+               MDComposerPasteSampleVerified);
+        assert(mdComposerClassifyPasteSample(YES, originalDraft, expectedDraft, expectedDraft,
+                                             NO, NSMakeRange(0, 0), expectedPosition) ==
+               MDComposerPasteSampleExpectedTextCaretUnconfirmed);
+        assert(mdComposerClassifyPasteSample(YES, originalDraft, expectedDraft, expectedDraft,
+                                             YES, NSMakeRange(8, 0), expectedPosition) ==
+               MDComposerPasteSampleExpectedTextCaretUnconfirmed);
+        assert(mdComposerClassifyPasteSample(YES, originalDraft, expectedDraft, originalDraft,
+                                             YES, NSMakeRange(7, 0), expectedPosition) ==
+               MDComposerPasteSampleUnchanged);
+        assert(mdComposerClassifyPasteSample(YES, originalDraft, expectedDraft, nil,
+                                             NO, NSMakeRange(0, 0), expectedPosition) ==
+               MDComposerPasteSampleUnreadable);
+        assert(mdComposerClassifyPasteSample(YES, originalDraft, expectedDraft, @"other draft",
+                                             YES, NSMakeRange(11, 0), expectedPosition) ==
+               MDComposerPasteSampleChangedMismatch);
+        assert(mdComposerClassifyPasteSample(NO, originalDraft, expectedDraft, expectedDraft,
+                                             YES, expectedPosition, expectedPosition) ==
+               MDComposerPasteSampleFocusChanged);
+
         for (NSString *host in @[@"com.openai.codex", @"com.openai.chat", @"com.openai.chatgpt"]) {
             MDTarget *target = [MDTarget new];
             target.bundle = host;

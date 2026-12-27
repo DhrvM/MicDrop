@@ -184,7 +184,31 @@ fn paste_protected_notice() -> Notice {
 fn paste_unreadable_notice() -> Notice {
     notice(
         "Check the original field",
-        "This app didn’t share enough text to confirm the paste. If it’s missing, click Copy and press ⌘V.",
+        "MicDrop couldn’t read the draft or selection. Check the field before pasting again.",
+        COPY | HISTORY,
+    )
+}
+
+fn paste_caret_unconfirmed_notice() -> Notice {
+    notice(
+        "Check the cursor",
+        "The text matches. Click where you want to keep typing. No need to paste again.",
+        COPY | HISTORY,
+    )
+}
+
+fn paste_unchanged_notice() -> Notice {
+    notice(
+        "Draft looks unchanged",
+        "If your words are missing, click Copy, return to the field and press ⌘V.",
+        COPY | HISTORY,
+    )
+}
+
+fn paste_changed_notice() -> Notice {
+    notice(
+        "Check for missing text",
+        "The draft changed. Open History to copy only the missing words.",
         COPY | HISTORY,
     )
 }
@@ -204,6 +228,15 @@ pub fn delivery(method: &str, safe_retry: bool, message: &str) -> Notice {
         );
     }
     if method == "paste" {
+        if e.contains("draft matches, but the caret could not be confirmed") {
+            return paste_caret_unconfirmed_notice();
+        }
+        if e.contains("draft appears unchanged") {
+            return paste_unchanged_notice();
+        }
+        if e.contains("draft changed unexpectedly") {
+            return paste_changed_notice();
+        }
         if e.contains("focus")
             || e.contains("field changed")
             || e.contains("selection changed")
@@ -324,7 +357,9 @@ mod tests {
             "Paste was requested. The original text or selection was unreadable.",
         );
         assert_eq!(unreadable.title, "Check the original field");
-        assert!(unreadable.body.contains("didn’t share enough text"));
+        assert!(unreadable
+            .body
+            .contains("couldn’t read the draft or selection"));
         assert_eq!(unreadable.actions & RETRY, 0);
 
         let clipboard_after_request = delivery(
@@ -346,6 +381,50 @@ mod tests {
         );
         assert!(protected.body.contains("destination became protected"));
         assert_eq!(protected.actions, COPY | HISTORY);
+    }
+
+    #[test]
+    fn paste_delivery_classifies_final_text_and_caret_samples_without_retry() {
+        let caret = delivery(
+            "paste",
+            true,
+            "Paste was requested. The resulting draft matches, but the caret could not be confirmed.",
+        );
+        assert_eq!(caret.title, "Check the cursor");
+        assert!(caret.body.contains("No need to paste again"));
+        assert_eq!(caret.actions, COPY | HISTORY);
+
+        let unchanged = delivery(
+            "paste",
+            true,
+            "Paste was requested. The draft appears unchanged.",
+        );
+        assert_eq!(unchanged.title, "Draft looks unchanged");
+        assert!(unchanged.body.contains("return to the field"));
+        assert_eq!(unchanged.actions, COPY | HISTORY);
+
+        let unreadable = delivery(
+            "paste",
+            true,
+            "Paste was requested. The draft or selection was unreadable for verification.",
+        );
+        assert_eq!(unreadable.title, "Check the original field");
+        assert!(unreadable
+            .body
+            .contains("couldn’t read the draft or selection"));
+        assert_eq!(unreadable.actions, COPY | HISTORY);
+
+        let mismatch = delivery(
+            "paste",
+            true,
+            "Paste was requested. The draft changed unexpectedly.",
+        );
+        assert_eq!(mismatch.title, "Check for missing text");
+        assert!(mismatch.body.contains("copy only the missing words"));
+        assert_eq!(mismatch.actions, COPY | HISTORY);
+        for notice in [caret, unchanged, unreadable, mismatch] {
+            assert_eq!(notice.actions & RETRY, 0);
+        }
     }
 
     #[test]

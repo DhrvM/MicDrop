@@ -158,6 +158,51 @@ static BOOL mdComposerExpectedValue(NSString *original, NSRange range, NSString 
     return YES;
 }
 
+typedef NS_ENUM(NSInteger, MDComposerPasteSample) {
+    MDComposerPasteSampleUnreadable,
+    MDComposerPasteSampleVerified,
+    MDComposerPasteSampleExpectedTextCaretUnconfirmed,
+    MDComposerPasteSampleUnchanged,
+    MDComposerPasteSampleChangedMismatch,
+    MDComposerPasteSampleFocusChanged,
+};
+
+static MDComposerPasteSample mdComposerClassifyPasteSample(BOOL focused,
+                                                            NSString *original,
+                                                            NSString *expected,
+                                                            id value,
+                                                            BOOL hasSelection,
+                                                            NSRange selection,
+                                                            NSRange expectedCaret) {
+    if (!focused) return MDComposerPasteSampleFocusChanged;
+    if (![value isKindOfClass:NSString.class]) return MDComposerPasteSampleUnreadable;
+    if (expected && [value isEqualToString:expected]) {
+        return hasSelection && NSEqualRanges(selection, expectedCaret)
+            ? MDComposerPasteSampleVerified
+            : MDComposerPasteSampleExpectedTextCaretUnconfirmed;
+    }
+    if (original && [value isEqual:original]) return MDComposerPasteSampleUnchanged;
+    return MDComposerPasteSampleChangedMismatch;
+}
+
+static NSString *mdComposerPasteDiagnostic(MDComposerPasteSample sample) {
+    switch (sample) {
+        case MDComposerPasteSampleExpectedTextCaretUnconfirmed:
+            return @"Paste was requested. The resulting draft matches, but the caret could not be confirmed. Check the field before continuing.";
+        case MDComposerPasteSampleUnchanged:
+            return @"Paste was requested. The draft appears unchanged. Check the field before using Copy.";
+        case MDComposerPasteSampleUnreadable:
+            return @"Paste was requested. The draft or selection was unreadable for verification.";
+        case MDComposerPasteSampleChangedMismatch:
+            return @"Paste was requested. The draft changed unexpectedly. Check the field before using Copy.";
+        case MDComposerPasteSampleFocusChanged:
+            return @"The focused field changed while MicDrop was verifying the paste. Check it before using Copy.";
+        case MDComposerPasteSampleVerified:
+            return @"";
+    }
+    return @"Paste was requested. The original text or selection was unreadable for verification.";
+}
+
 // Materialize every representation before touching the clipboard. Decline
 // if a provider cannot supply its data, or another process changed ownership.
 static NSArray<NSPasteboardItem *> *mdSaveClipboard(NSPasteboard *board) {
@@ -305,30 +350,38 @@ static int mdPasteComposer(MDTarget *target, NSString *text, char **error) {
         CGEventPostToPid(target.pid, up);
         result = MD_DELIVERY_UNVERIFIED_PASTE;
         NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.5;
-        BOOL sawUnreadable = NO;
+        MDComposerPasteSample sample = MDComposerPasteSampleUnreadable;
         do {
             [NSThread sleepForTimeInterval:0.025];
-            if (!validateTarget(target, error)) break;
+            if (!validateTarget(target, error)) {
+                sample = MDComposerPasteSampleFocusChanged;
+                break;
+            }
+            NSString *value = nil;
+            BOOL hasRange = NO;
+            NSRange actual = NSMakeRange(0, 0);
             if (canVerify) {
                 NSInteger valueMethod = target.composerValueMethod;
-                NSString *value = mdComposerReadWholeValue(target, &valueMethod);
-                NSRange actual = NSMakeRange(0, 0);
+                value = mdComposerReadWholeValue(target, &valueMethod);
                 NSInteger selectionMethod = target.composerSelectionMethod;
-                BOOL hasRange = mdComposerReadSelection(target.element, &selectionMethod, &actual);
-                if (!value || !hasRange) {
-                    sawUnreadable = YES;
-                } else if (md_textAndSelectionMatch(value, expected, YES, actual, YES, caret)) {
+                hasRange = mdComposerReadSelection(target.element, &selectionMethod, &actual);
+                if (!validateTarget(target, error)) {
+                    sample = MDComposerPasteSampleFocusChanged;
+                    break;
+                }
+                sample = mdComposerClassifyPasteSample(YES, target.originalValue, expected,
+                                                       value, hasRange, actual, caret);
+                if (sample == MDComposerPasteSampleVerified) {
                     result = MD_DELIVERY_VERIFIED_PASTE;
                     break;
                 }
+            } else {
+                sample = mdComposerClassifyPasteSample(YES, target.originalValue, nil,
+                                                       nil, NO, actual, caret);
             }
         } while (board.changeCount == owner && NSProcessInfo.processInfo.systemUptime < deadline);
         if (result != MD_DELIVERY_VERIFIED_PASTE && (!error || !*error)) {
-            if (!canVerify || sawUnreadable) {
-                fail(error, @"Paste was requested. The original text or selection was unreadable for verification.");
-            } else {
-                fail(error, @"Paste was requested. The resulting draft or caret did not match; check it before using Copy.");
-            }
+            fail(error, mdComposerPasteDiagnostic(sample));
         }
     } @finally {
         CFRelease(down);

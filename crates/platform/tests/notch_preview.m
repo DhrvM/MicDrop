@@ -200,6 +200,51 @@ static void pollPreview(void *context) {
             assert(d.expanded && d.compact && d.dismissButton.hidden && d.historyErrorButton.hidden);
             assert(d.permissionsErrorButton.hidden && d.cancelButton.hidden);
             break;
+        case 8:
+            update.phase = MDError;
+            update.error = "The text matches. Click where you want to keep typing. No need to paste again.";
+            update.error_title = "Check the cursor";
+            update.error_actions = 1 | 8;
+            md_update_ui(&update);
+            assert([d.statusLabel.stringValue isEqualToString:@"Check the cursor"]);
+            assertPreviewFits(d);
+            assert(!d.clipboardButton.hidden && !d.historyErrorButton.hidden);
+            assert(d.retryButton.hidden && d.permissionsErrorButton.hidden);
+            snapshot(d.notchView, @"paste-caret-unconfirmed");
+            break;
+        case 9:
+            update.error = "If your words are missing, click Copy, return to the field and press ⌘V.";
+            update.error_title = "Draft looks unchanged";
+            update.error_actions = 1 | 8;
+            md_update_ui(&update);
+            assert([d.statusLabel.stringValue isEqualToString:@"Draft looks unchanged"]);
+            assertPreviewFits(d);
+            assert(!d.clipboardButton.hidden && !d.historyErrorButton.hidden);
+            assert(d.retryButton.hidden);
+            snapshot(d.notchView, @"paste-unchanged");
+            break;
+        case 10:
+            update.error = "MicDrop couldn’t read the draft or selection. Check the field before pasting again.";
+            update.error_title = "Check the original field";
+            update.error_actions = 1 | 8;
+            md_update_ui(&update);
+            assert([d.statusLabel.stringValue isEqualToString:@"Check the original field"]);
+            assertPreviewFits(d);
+            assert(!d.clipboardButton.hidden && !d.historyErrorButton.hidden);
+            assert(d.retryButton.hidden);
+            snapshot(d.notchView, @"paste-unreadable");
+            break;
+        case 11:
+            update.error = "The draft changed. Open History to copy only the missing words.";
+            update.error_title = "Check for missing text";
+            update.error_actions = 1 | 8;
+            md_update_ui(&update);
+            assert([d.statusLabel.stringValue isEqualToString:@"Check for missing text"]);
+            assertPreviewFits(d);
+            assert(!d.clipboardButton.hidden && !d.historyErrorButton.hidden);
+            assert(d.retryButton.hidden);
+            snapshot(d.notchView, @"paste-mismatched");
+            break;
         default:
             update.error = NULL;
             update.error_title = NULL;
