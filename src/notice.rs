@@ -341,6 +341,13 @@ pub fn delivery(method: &str, safe_retry: bool, message: &str) -> Notice {
         );
     }
     if method == "paste" {
+        if e.contains("paste matched once, but a second check was unavailable") {
+            return notice(
+                "Check the original field",
+                "The draft matched once. Check it before using Copy to avoid a duplicate.",
+                COPY | HISTORY,
+            );
+        }
         if e.contains("draft matches, but the caret could not be confirmed") {
             return paste_caret_unconfirmed_notice();
         }
@@ -372,6 +379,50 @@ pub fn delivery(method: &str, safe_retry: bool, message: &str) -> Notice {
             );
         }
         return paste_notice();
+    }
+    if method == "none" {
+        if e.contains("selection is invalid or ambiguous") {
+            return notice(
+                "Check the selection",
+                "Click Copy, select one range in the field, then press ⌘V.",
+                COPY | HISTORY,
+            );
+        }
+        if e.contains("selected text range is invalid") {
+            return notice(
+                "Check the selection",
+                "Click Copy, return to the field, select the text, then press ⌘V.",
+                COPY | HISTORY,
+            );
+        }
+        if e.contains("original selection became unreadable") {
+            return notice(
+                "Check the field",
+                "Click Copy, return to the field, then press ⌘V.",
+                COPY | HISTORY,
+            );
+        }
+        if e.contains("original text became unreadable") {
+            return notice(
+                "Check the field",
+                "Click Copy, return to the field, then press ⌘V.",
+                COPY | HISTORY,
+            );
+        }
+        if e.contains("the draft changed") {
+            return notice(
+                "Draft changed",
+                "MicDrop held your text because the draft changed. Review it before using Copy.",
+                COPY | HISTORY,
+            );
+        }
+        if e.contains("selected text already matches") {
+            return notice(
+                "Text already matches",
+                "The selected text already matches the transcript. Review it before using Copy.",
+                COPY | HISTORY,
+            );
+        }
     }
     if e.contains("clipboard") || e.contains("could not prepare paste") {
         return notice(
@@ -498,6 +549,18 @@ mod tests {
 
     #[test]
     fn paste_delivery_classifies_final_text_and_caret_samples_without_retry() {
+        let once = delivery(
+            "paste",
+            true,
+            "Paste matched once, but a second check was unavailable. Check the field before continuing.",
+        );
+        assert_eq!(once.title, "Check the original field");
+        assert_eq!(
+            once.body,
+            "The draft matched once. Check it before using Copy to avoid a duplicate."
+        );
+        assert_eq!(once.actions, COPY | HISTORY);
+
         let caret = delivery(
             "paste",
             true,
@@ -565,6 +628,42 @@ mod tests {
         let field = delivery("none", true, "No focused text field");
         assert_eq!(field.title, "Choose a text field");
         assert!(!field.body.to_lowercase().contains("paste"));
+    }
+
+    #[test]
+    fn composer_preflight_errors_get_specific_guidance_without_retry() {
+        let cases = [
+            (
+                "The selection is invalid or ambiguous. Use Copy.",
+                "Check the selection",
+            ),
+            (
+                "The selected text range is invalid. Use Copy.",
+                "Check the selection",
+            ),
+            (
+                "The original selection became unreadable. Use Copy.",
+                "Check the field",
+            ),
+            (
+                "The original text became unreadable. Use Copy.",
+                "Check the field",
+            ),
+            (
+                "The draft changed. Check the field and use Copy.",
+                "Draft changed",
+            ),
+            (
+                "The selected text already matches the transcript. Use Copy if needed.",
+                "Text already matches",
+            ),
+        ];
+        for (message, title) in cases {
+            let n = delivery("none", true, message);
+            assert_eq!(n.title, title, "{message}");
+            assert_eq!(n.actions & RETRY, 0, "{message}");
+            assert_eq!(n.actions & (COPY | HISTORY), COPY | HISTORY, "{message}");
+        }
     }
 
     #[test]
