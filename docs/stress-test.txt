@@ -67,7 +67,12 @@ quit the test app and move it to Trash. Keep the profile until you are done
 reviewing test results. Removing the profile permanently discards that history.
 
 CHATGPT DESKTOP
-The desktop composer receives one paste on release. The draft stays out
-of the field while you speak. MicDrop temporarily uses the clipboard and
-restores it unless another copy has taken its place. It never presses Return.
-If verification fails, inspect the draft before copying from History.
+In an unsent draft, type “Meet 🍎 on Monday” and select “Monday”. Hold the
+shortcut, say “Friday” and release. Check that the selection changed once,
+the emoji survived and nothing was sent. Try Undo. Repeat while switching
+apps before release and check that neither field was changed.
+
+MicDrop keeps the draft in its panel until release. It uses the clipboard
+for one targeted paste and tries to restore it unless you copied something
+else. If you see “Check the original field”, look there first. If the text
+is missing, click Copy, focus the draft and press ⌘V. History keeps a copy.
