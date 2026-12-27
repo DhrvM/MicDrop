@@ -86,6 +86,7 @@ struct Work {
     pause_ms: u64,
     hotwords: Vec<String>,
     preview_revision: Option<u64>,
+    clock_review: bool,
 }
 enum SttEvent {
     Ready,
@@ -118,6 +119,7 @@ struct Session {
     is_retry: bool,
     retry_source: Option<String>,
     hotwords: Vec<String>,
+    clock_review: bool,
     preview_pending: bool,
     last_preview: Instant,
     stop_requested: Option<Instant>,
@@ -314,7 +316,13 @@ fn start_stt(
                             Recognizer::load_with_hotwords(options.clone(), &work.hotwords)?;
                         current_hotwords = work.hotwords;
                     }
-                    recognizer.transcribe(&work.samples)
+                    let original = recognizer.transcribe(&work.samples)?;
+                    Ok(crate::clock_review::review(
+                        original,
+                        &work.samples,
+                        work.clock_review && work.preview_revision.is_none(),
+                        |samples| recognizer.transcribe(samples),
+                    ))
                 })();
                 if result_tx
                     .send(SttEvent::Text {
@@ -352,6 +360,7 @@ fn queue_segment(
             pause_ms,
             hotwords: session.hotwords.clone(),
             preview_revision: None,
+            clock_review: session.clock_review,
         },
         weight,
     );
@@ -741,6 +750,12 @@ fn control(
                                 whisper_mode: config.whisper_mode,
                             })?)
                         };
+                        let clock_review = crate::clock_review::enabled(
+                            &config.backend,
+                            &config.cleanup,
+                            &context,
+                            true,
+                        );
                         let mut active = Session {
                             generation,
                             microphone,
@@ -760,6 +775,7 @@ fn control(
                             is_retry: retry,
                             retry_source: retry_audio.as_ref().map(|(id, _)| id.clone()),
                             hotwords: hotwords(&store, &config)?,
+                            clock_review,
                             preview_pending: false,
                             last_preview: Instant::now(),
                             stop_requested: None,
@@ -932,6 +948,7 @@ fn control(
                         pause_ms: 0,
                         hotwords: active.hotwords.clone(),
                         preview_revision: Some(active.revision),
+                        clock_review: false,
                     };
                     let weight = work.samples.len();
                     if work_queue.replace_preview(active.generation, work, weight) {

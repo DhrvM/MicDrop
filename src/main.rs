@@ -1,3 +1,4 @@
+mod clock_review;
 mod config;
 mod controller;
 mod delivery;
@@ -288,7 +289,7 @@ fn run(cli: Cli) -> Result<()> {
                 None
             };
             let context = target.as_ref().map(context).unwrap_or_default();
-            let (raw, report) = transcribe_file(&config, &input)?;
+            let (raw, report) = transcribe_file(&config, &input, &context, clean)?;
             let text = if clean {
                 cleanup(&config, &open_store()?, &raw, &context, true)?
             } else {
@@ -399,8 +400,13 @@ fn run(cli: Cli) -> Result<()> {
                     } else {
                         None
                     };
-                    let (raw, _) = transcribe_file(&config, &recovery::audio_path(&root, &id)?)?;
                     let context = target.as_ref().map(context).unwrap_or_default();
+                    let (raw, _) = transcribe_file(
+                        &config,
+                        &recovery::audio_path(&root, &id)?,
+                        &context,
+                        true,
+                    )?;
                     let text = cleanup(&config, &open_store()?, &raw, &context, true)?;
                     println!("{text}");
                     if copy {
@@ -523,6 +529,8 @@ fn doctor(config: &Config) -> Result<()> {
 fn transcribe_file(
     config: &Config,
     path: &std::path::Path,
+    context: &AppContext,
+    cleaned: bool,
 ) -> Result<(String, Vec<micdrop_audio::Transcript>)> {
     let samples = micdrop_audio::read_wav(path)?;
     let recognizer = Recognizer::load_with_hotwords(
@@ -533,11 +541,23 @@ fn transcribe_file(
     let mut reports = Vec::new();
     for chunk in samples.chunks(1600) {
         for utterance in segmenter.push(chunk) {
-            reports.push(recognizer.transcribe(&utterance.samples)?);
+            let original = recognizer.transcribe(&utterance.samples)?;
+            reports.push(review_segment(
+                &recognizer,
+                original,
+                &utterance.samples,
+                clock_review::enabled(&config.backend, &config.cleanup, context, cleaned),
+            ));
         }
     }
     if let Some(tail) = segmenter.flush() {
-        reports.push(recognizer.transcribe(&tail.samples)?);
+        let original = recognizer.transcribe(&tail.samples)?;
+        reports.push(review_segment(
+            &recognizer,
+            original,
+            &tail.samples,
+            clock_review::enabled(&config.backend, &config.cleanup, context, cleaned),
+        ));
     }
     let text = reports
         .iter()
@@ -546,6 +566,17 @@ fn transcribe_file(
         .collect::<Vec<_>>()
         .join(" ");
     Ok((text, reports))
+}
+
+fn review_segment(
+    recognizer: &Recognizer,
+    original: micdrop_audio::Transcript,
+    samples: &[f32],
+    enabled: bool,
+) -> micdrop_audio::Transcript {
+    clock_review::review(original, samples, enabled, |audio| {
+        recognizer.transcribe(audio)
+    })
 }
 
 fn benchmark(config: &Config, input: &std::path::Path, iterations: usize) -> Result<()> {
