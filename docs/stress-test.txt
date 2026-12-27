@@ -35,11 +35,18 @@ STRESS CHECKS
 LOCAL EDITS
 • In TextEdit, try “Meet on Tuesday, no, I mean Wednesday.” Check that
   “Meet on” survives and only Wednesday remains.
+• Pause after “Call Emma.” Then say “No, I mean Alice tomorrow.”
+  Check for “Call Alice tomorrow.” Try a dollar amount and check the digits.
+• Compare “Um. We should go.” with “The word um is a filler.”
+  The second sentence should keep the word if the recognizer heard it.
 • Say “We should we should go.” Medium and High should keep one “We should”.
   Then try “very very good” and check that the emphasis survives.
 • Say “Hello insert comma Sam insert period” and check for “Hello, Sam.”
 • Try “First insert new paragraph Second” and check for a blank line.
 • Say “The trial period ends today.” The word “period” should stay intact.
+• In an empty code editor, say “Pascal case order history end name” and
+  “Kebab case order history end name” in separate dictations. Expect
+  OrderHistory and order-history. Check for stray sentence punctuation.
 • Repeat offline with Wi-Fi off. Compare the recognized words in History
   with the intended edit before reporting a suspected command failure.
 
