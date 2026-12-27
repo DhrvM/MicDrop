@@ -308,11 +308,19 @@ pasteboard. The prior items are restored unless clipboard ownership changes.
 History marks unconfirmed paste attempts as unverified and blocks replay.
 Browser tabs keep their existing insertion behavior.
 
-Run `scripts/tests/composer.sh` in a macOS desktop session. It exercises
-preview suppression, selected-text replacement, emoji, tabs and multiline
-text, multiple clipboard representations and concurrent copies on a private
-pasteboard. The fixture uses NSTextView. It cannot establish that a live
-ChatGPT composer accepted a real keyboard event.
+Run `scripts/tests/composer.sh` in a macOS desktop session. Injected
+Accessibility readings cover initially empty editors without a readable
+value, changes from plain to attributed text, inconsistent character
+counts and invalid selections. A private pasteboard test covers multiple
+clipboard representations and concurrent copies.
+
+Run `scripts/tests/composer-transaction.sh` for the shared paste logic.
+It builds a Command–V key pair without posting it and substitutes a local
+NSTextView paste for event delivery. A simulated delay of at least 650 ms
+checks the longer verification window. The fixture checks one paste,
+focus changes, refused insertion, clipboard ownership and unverified
+outcomes. The polling budget is one second. A slow Accessibility call can
+still take longer to return.
 
 Run `scripts/tests/native-self-insertion.sh` to test the delivery logic
 with an in-process NSTextView. The fixture replaces selected text with
@@ -323,9 +331,11 @@ Accessibility delivery and the receiving app's undo support still need
 live checks.
 
 Run `sh scripts/tests/web-composer.sh` for an inline WebKit contenteditable
-fixture. It checks selected text, Unicode, line breaks, caret placement,
-Undo and accidental submission. The fixture uses WebKit’s insertText command
-and a private pasteboard. A live Command-V test in ChatGPT is still needed.
+fixture. It runs the same transaction in empty and populated editors with
+a private pasteboard and WebKit’s insertText command. It checks Unicode,
+line breaks, selected text, caret placement, Undo and accidental submission.
+These checks leave the system clipboard alone. They do not establish that
+the ChatGPT desktop app accepts a live Command–V.
 
 ## Notch recovery messages
 

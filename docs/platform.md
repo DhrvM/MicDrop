@@ -54,9 +54,15 @@ again. It never sends Return. A changed destination stops insertion.
 
 MicDrop can read plain or attributed text. If the editor only exposes a
 character count and a range query, MicDrop checks the count before and after
-reading and requires an exact UTF-16 length match. It can also read a single
-selection from the editor’s list of ranges. Confirmation requires the expected
-full draft and caret position. Missing information leaves the paste unconfirmed.
+reading and requires an exact UTF-16 length match. Some blank editors expose
+no text at all. Two consistent integer counts of zero with no conflicting
+value can establish that the original draft was empty. The editor still has
+to expose a single selection. MicDrop checks the entire draft and caret
+after insertion, even when the editor changes how it exposes the text.
+
+A slow editor can take several checks to show the pasted text and update
+the cursor. MicDrop waits for those updates without sending another paste.
+If the app or focused field changes, verification stops.
 
 The temporary clipboard item is marked transient, concealed and local to this
 Mac. MicDrop saves the existing representations before it writes, then attempts

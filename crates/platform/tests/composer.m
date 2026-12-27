@@ -41,6 +41,18 @@ int main(void) {
             emptyReader, unavailableEmptyRange, &emptyMethod) isEqual:@"new text"]);
         assert(emptyMethod == MD_COMPOSER_VALUE_STRING);
 
+        __block id changingRepresentation = @"before";
+        MDComposerAttributeReader representationReader = ^id(CFStringRef name) {
+            return CFEqual(name, kAXValueAttribute) ? changingRepresentation : nil;
+        };
+        NSInteger representationMethod = MD_COMPOSER_VALUE_UNSET;
+        assert([mdComposerReadWholeValueWithReaders(
+            representationReader, unavailableEmptyRange, &representationMethod) isEqual:@"before"]);
+        changingRepresentation = [[NSAttributedString alloc] initWithString:@"after"];
+        assert([mdComposerReadWholeValueWithReaders(
+            representationReader, unavailableEmptyRange, &representationMethod) isEqual:@"after"]);
+        assert(representationMethod == MD_COMPOSER_VALUE_ATTRIBUTED);
+
         __block NSUInteger rangedCountReads = 0;
         MDComposerAttributeReader absentValueReader = ^id(CFStringRef name) {
             if (CFEqual(name, kAXValueAttribute)) return nil;
@@ -58,6 +70,19 @@ int main(void) {
         assert([mdComposerReadWholeValueWithReaders(
             absentValueReader, exactRangeReader, &rangedMethod) isEqual:rangedText]);
         assert(rangedMethod == MD_COMPOSER_VALUE_RANGED && rangedCountReads == 2);
+
+        __block NSUInteger changedCountReads = 0;
+        MDComposerAttributeReader changedCountReader = ^id(CFStringRef name) {
+            if (CFEqual(name, kAXNumberOfCharactersAttribute)) {
+                changedCountReads++;
+                return changedCountReads == 1 ? @(rangedText.length) : @(rangedText.length - 1);
+            }
+            return nil;
+        };
+        NSInteger changedCountMethod = MD_COMPOSER_VALUE_UNSET;
+        assert(mdComposerReadWholeValueWithReaders(
+            changedCountReader, exactRangeReader, &changedCountMethod) == nil);
+        assert(changedCountReads == 2 && changedCountMethod == MD_COMPOSER_VALUE_UNSET);
 
         MDComposerAttributeReader invalidEmptyCountReader = ^id(CFStringRef name) {
             if (CFEqual(name, kAXNumberOfCharactersAttribute)) return @(0.0);

@@ -120,6 +120,11 @@ quit the test app and move it to Trash. Keep the profile until you are done
 reviewing test results. Removing the profile permanently discards that history.
 
 CHATGPT DESKTOP
+Start with a blank, unsent draft. Say “First test” and release. Wait for
+the notch to finish, then check for one copy of the text and a cursor at
+the end. Use Undo once. Repeat with “First line insert new line second
+line” and check that both lines stay in the draft. Never press Return.
+
 In an unsent draft, type “Meet 🍎 on Monday” and select “Monday”. Hold the
 shortcut, say “Friday” and release. Check that the selection changed once,
 the emoji survived and nothing was sent. Try Undo. Repeat while switching
