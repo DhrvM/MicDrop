@@ -14,7 +14,11 @@ Local commands work without an API key:
 | `insert snippet signature` | Insert the stored `signature` exactly, including whitespace. The entire draft must be this invocation, with optional terminal punctuation. |
 | `camel case user account id end name` | `userAccountId` in a developer/terminal application. |
 | `snake case user account id end name` | `user_account_id` in a developer/terminal application. |
+| `pascal case user account id end name` | `UserAccountId` in a developer or terminal application. |
+| `kebab case user account id end name` | `user-account-id` in a developer or terminal application. |
 | `mention file src/main.rs end file` | `@src/main.rs` in Cursor or Windsurf. The path must already be transcribed literally. |
+
+For identifiers, say “end name” to close the command. When the recognizer hears “and name” instead, MicDrop accepts it only at the end of a standalone identifier command with at least two words. It drops a single trailing sentence mark in that case. Inline code requires the explicit ending.
 
 These are reserved spoken phrases. The parser does not infer arbitrary natural
 language corrections or know which files exist. `next point` has no effect outside

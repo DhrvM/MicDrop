@@ -558,39 +558,84 @@ fn remove_fillers(text: &str) -> String {
 fn format_identifiers(text: &str) -> String {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     let regex = REGEX.get_or_init(|| {
-        Regex::new(r"(?i)\b(camel case|snake case)\s+([\p{L}\p{N}_ ]+?)\s+end name\b").unwrap()
+        Regex::new(
+            r"(?i)\b(camel|snake|pascal|kebab)[ \t]+case[ \t]+([\p{L}\p{N}_]+(?:[ \t]+[\p{L}\p{N}_]+)*?)[ \t]+(end[ \t]+name|and[ \t]+name)\b([.!?]?)",
+        )
+        .unwrap()
     });
     regex
         .replace_all(text, |captures: &Captures| {
             let whole = captures.get(0).unwrap();
-            if is_protected_literal_or_comment(text, whole.start()) {
+            if is_protected_literal_or_comment(text, whole.start())
+                || is_command_discussion(text, whole.start())
+                || is_identifier_command_discussion(text, whole.start())
+            {
                 return whole.as_str().to_string();
             }
             let words: Vec<String> = captures[2]
                 .split_whitespace()
                 .map(str::to_lowercase)
                 .collect();
-            if captures[1].eq_ignore_ascii_case("snake case") {
-                words.join("_")
-            } else {
-                words
+            let and_name = captures[3]
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .eq_ignore_ascii_case("and name");
+            let after = text[whole.end()..].trim();
+            let before = text[..whole.start()].trim();
+            if and_name && (words.len() < 2 || !after.is_empty() || !before.is_empty()) {
+                return whole.as_str().to_string();
+            }
+            let formatted = match captures[1].to_ascii_lowercase().as_str() {
+                "snake" => words.join("_"),
+                "kebab" => words.join("-"),
+                "pascal" => words
+                    .into_iter()
+                    .map(|word| capitalize_identifier_word(&word))
+                    .collect(),
+                _ => words
                     .into_iter()
                     .enumerate()
                     .map(|(index, word)| {
                         if index == 0 {
                             word
                         } else {
-                            let mut chars = word.chars();
-                            chars
-                                .next()
-                                .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
-                                .unwrap_or_default()
+                            capitalize_identifier_word(&word)
                         }
                     })
-                    .collect()
+                    .collect(),
+            };
+            if and_name {
+                formatted
+            } else {
+                formatted + &captures[4]
             }
         })
         .into_owned()
+}
+
+fn capitalize_identifier_word(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|c| c.to_uppercase().collect::<String>() + chars.as_str())
+        .unwrap_or_default()
+}
+
+fn is_identifier_command_discussion(text: &str, byte_index: usize) -> bool {
+    static DISCUSSION: OnceLock<Regex> = OnceLock::new();
+    let prefix = text[..byte_index].trim_end_matches(char::is_whitespace);
+    let sentence_start = prefix
+        .rfind(['.', '!', '?', '\n'])
+        .map_or(0, |index| index + 1);
+    DISCUSSION
+        .get_or_init(|| {
+            Regex::new(
+                r"(?i)(?:\b(?:we|i|they|you)\s+(?:use|prefer|recommend|follow)|\b(?:the|this|our)\s+(?:docs?|documentation|guide|example|team|project|codebase|style|convention)\s+(?:say|says|use|uses|prefer|prefers|recommend|recommends|follow|follows))\s*$",
+            )
+            .unwrap()
+        })
+        .is_match(&prefix[sentence_start..])
 }
 
 fn developer_jargon(text: &str) -> String {
@@ -887,6 +932,47 @@ mod tests {
             "\n\tlet um = 2;\n"
         );
         assert_eq!(engine.process("camel case request user id end name snake case HTTP response end name mention file src/main.rs end file", CleanupLevel::High, &context).text, "requestUserId http_response @src/main.rs");
+    }
+
+    #[test]
+    fn identifier_commands_require_explicit_safe_terminators() {
+        assert_eq!(
+            format_identifiers("Camel case request user ID end name."),
+            "requestUserId."
+        );
+        assert_eq!(
+            format_identifiers("Pascal case api response body end name!"),
+            "ApiResponseBody!"
+        );
+        assert_eq!(
+            format_identifiers("Kebab case account settings page end name?"),
+            "account-settings-page?"
+        );
+        assert_eq!(
+            format_identifiers("Camel case request user ID and name."),
+            "requestUserId"
+        );
+        assert_eq!(
+            format_identifiers("Snake case account  lookup  key and  name."),
+            "account_lookup_key"
+        );
+
+        for text in [
+            "Camel case first and name fields",
+            "Camel case user and name is a bad example.",
+            "let x = camel case user ID and name;",
+            "Explain camel case user ID and name.",
+            "We use camel case request user ID end name.",
+            "The docs recommend camel case request user ID end name.",
+            "Do not camel case request user ID end name.",
+            "Hamel case request user ID end name.",
+            "Get case request user ID end name.",
+            "Camel case one and name.",
+            "`camel case request user ID end name`",
+            "// camel case request user ID end name",
+        ] {
+            assert_eq!(format_identifiers(text), text, "changed {text:?}");
+        }
     }
 
     #[test]
