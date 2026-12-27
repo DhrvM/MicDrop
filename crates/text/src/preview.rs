@@ -23,6 +23,11 @@ fn possible_correction() -> &'static Regex {
     })
 }
 
+fn standalone_actually() -> &'static Regex {
+    static ACTUALLY: OnceLock<Regex> = OnceLock::new();
+    ACTUALLY.get_or_init(|| Regex::new(r"(?i)\bactually\b").unwrap())
+}
+
 fn has_stable_continuation(suffix: &str) -> bool {
     suffix
         .chars()
@@ -33,6 +38,7 @@ fn correction_target_is_incomplete(prefix: &str, suffix: &str) -> bool {
     let previous = prefix.trim_end_matches(|c: char| c.is_whitespace() || ",;:.!?".contains(c));
     let target = suffix
         .trim()
+        .trim_start_matches(|c: char| ",;:.!?".contains(c))
         .trim_end_matches(|c: char| ",;:.!?".contains(c))
         .trim();
     if target.is_empty() {
@@ -87,6 +93,40 @@ fn correction_target_is_incomplete(prefix: &str, suffix: &str) -> bool {
     false
 }
 
+fn standalone_clock_correction_is_incomplete(suffix: &str) -> bool {
+    let target = suffix
+        .trim()
+        .trim_start_matches(|c: char| ",;:.!?".contains(c))
+        .trim_end_matches(|c: char| ",;:.!?".contains(c))
+        .trim();
+    if target.is_empty() {
+        return true;
+    }
+    // Exact clock-shaped tails are provisional until a meridiem arrives.
+    // Allow digit clocks, split hour/minute speech, and spoken number words.
+    static CLOCK: OnceLock<Regex> = OnceLock::new();
+    let clock = CLOCK.get_or_init(|| {
+        Regex::new(r"(?i)^(?:\d{1,2}(?::\d{0,2}|\.\d{0,2})?|\d{3,4}|\d{1,2}[ \t]+\d{1,2}|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:[ \t]+(?:oh(?:[ \t]+(?:one|two|three|four|five|six|seven|eight|nine))?|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))?))?)(?:[ \t]*[ap](?:\.?m\.?)?)?$").unwrap()
+    });
+    static PARTIAL_MINUTE: OnceLock<Regex> = OnceLock::new();
+    let partial_minute = PARTIAL_MINUTE.get_or_init(|| {
+        Regex::new(r"(?i)^(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)[ \t]+(?:twenty|thirty|forty|fifty)-[a-z]{1,5}$").unwrap()
+    });
+    static MERIDIEM: OnceLock<Regex> = OnceLock::new();
+    let meridiem =
+        MERIDIEM.get_or_init(|| Regex::new(r"(?i)[ \t]*[ap]\.m\.?$|[ \t]*[ap]m\.?$").unwrap());
+    (clock.is_match(target) || partial_minute.is_match(target)) && !meridiem.is_match(target)
+}
+
+fn has_clock_correction_context(prefix: &str) -> bool {
+    static CONTEXT: OnceLock<Regex> = OnceLock::new();
+    let context = CONTEXT.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:at|by|around|until|before|after)[ \t]+(?:\d{1,2}(?::\d{2}|\.\d{2})?|\d{3,4}|\d{1,2}[ \t]+\d{1,2}|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:[ \t]+(?:oh[ \t]+)?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))?)?)[ \t]*[ap]\.?m\.?$").unwrap()
+    });
+    let prefix = prefix.trim_end_matches(|c: char| c.is_whitespace() || ",;:.!?".contains(c));
+    context.is_match(prefix)
+}
+
 const MONTH_NAMES: &str =
     r"(?:january|february|march|april|may|june|july|august|september|october|november|december)";
 
@@ -117,7 +157,23 @@ pub fn hold_edit_preview(raw: &str, stable_bytes: usize) -> bool {
         if !has_stable_continuation(stable_suffix) {
             return true;
         }
-        if correction_target_is_incomplete(&raw[..correction.start()], stable_suffix) {
+        let clock_context = has_clock_correction_context(&raw[..correction.start()]);
+        if correction_target_is_incomplete(&raw[..correction.start()], stable_suffix)
+            || (clock_context && standalone_clock_correction_is_incomplete(stable_suffix))
+        {
+            return true;
+        }
+    }
+    for correction in standalone_actually().find_iter(raw) {
+        let prefix = raw[..correction.start()]
+            .trim_end_matches(|c: char| c.is_whitespace() || ",;:.!?".contains(c));
+        if !has_clock_correction_context(prefix) {
+            continue;
+        }
+        if correction.end() > stable_bytes {
+            return true;
+        }
+        if standalone_clock_correction_is_incomplete(&raw[correction.end()..stable_bytes]) {
             return true;
         }
     }
@@ -233,6 +289,58 @@ mod tests {
         let date = "Move it to March 12, no, I mean April 15.";
         let stable_before_day = date.find(" 15.").unwrap();
         assert!(hold_edit_preview(date, stable_before_day));
+    }
+
+    #[test]
+    fn holds_standalone_actually_only_for_clock_revisions() {
+        for provisional in [
+            "Meet at 3 30 p.m. Actually 415 pm.",
+            "Call me by two thirty PM actually three fifteen PM",
+        ] {
+            let target_start = provisional.to_lowercase().rfind("actually").unwrap();
+            let target = provisional[target_start..].find(' ').unwrap() + target_start + 1;
+            assert!(hold_edit_preview(provisional, target), "{provisional:?}");
+            assert!(
+                !hold_edit_preview(provisional, provisional.len()),
+                "{provisional:?}"
+            );
+        }
+        let partial = "Call me by two thirty PM actually three fifteen PM";
+        let before_meridiem = partial.rfind(" PM").unwrap();
+        assert!(hold_edit_preview(partial, before_meridiem));
+        let prose = "Meet at 3 PM actually, bring notes";
+        assert!(!hold_edit_preview(prose, prose.len()));
+        assert!(!hold_edit_preview("Actually bring notes", 20));
+        assert!(!hold_edit_preview("Actually, bring notes", 0));
+        let incomplete = "Meet until 10:30 a.m. Actually five";
+        assert!(hold_edit_preview(incomplete, incomplete.len()));
+        let numeric_incomplete = "Meet around 3 PM actually 4";
+        assert!(hold_edit_preview(
+            numeric_incomplete,
+            numeric_incomplete.len()
+        ));
+        for partial in [
+            "Call me by 8.05 a.m. actually 8.05 P",
+            "Call me by eight oh five AM actually four forty-fi",
+            "Call me by eight AM actually eight oh",
+        ] {
+            assert!(hold_edit_preview(partial, partial.len()), "{partial:?}");
+        }
+        assert!(hold_edit_preview(
+            "Call by two thirty PM, no I mean three fifteen",
+            "Call by two thirty PM, no I mean three fifteen".len()
+        ));
+        assert!(hold_edit_preview(
+            "Meet at 3 PM actually, nine",
+            "Meet at 3 PM actually, nine".len()
+        ));
+        assert!(hold_edit_preview(
+            "Meet at 3 PM actually, make that nine",
+            "Meet at 3 PM actually, make that nine".len()
+        ));
+        let unicode = "Été, call me by two PM actually three";
+        assert!(hold_edit_preview(unicode, unicode.len()));
+        assert!(hold_edit_preview(unicode, 1));
     }
 
     #[test]
