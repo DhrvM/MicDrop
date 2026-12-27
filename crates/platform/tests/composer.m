@@ -5,6 +5,7 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         NSString *axText = @"Before draft after";
+        NSString *rangedText = @"Before 🎙️\nline after";
         NSInteger stringMethod = MD_COMPOSER_VALUE_UNSET;
         assert([mdComposerStringFromAttribute(axText, &stringMethod) isEqual:axText]);
         assert(stringMethod == MD_COMPOSER_VALUE_STRING);
@@ -13,7 +14,79 @@ int main(void) {
         assert([mdComposerStringFromAttribute(richText, &attributedMethod) isEqual:richText.string]);
         assert(attributedMethod == MD_COMPOSER_VALUE_ATTRIBUTED);
 
-        NSString *rangedText = @"Before 🎙️\nline after";
+        __block id changingValue = nil;
+        __block NSUInteger emptyCountReads = 0;
+        __block NSUInteger emptyRangeReads = 0;
+        MDComposerAttributeReader emptyReader = ^id(CFStringRef name) {
+            if (CFEqual(name, kAXValueAttribute)) return changingValue;
+            if (CFEqual(name, kAXNumberOfCharactersAttribute)) {
+                emptyCountReads++;
+                return @0;
+            }
+            return nil;
+        };
+        MDComposerRangeReader unavailableEmptyRange = ^id(CFRange range) {
+            assert(range.location == 0 && range.length == 0);
+            emptyRangeReads++;
+            return nil;
+        };
+        NSInteger emptyMethod = MD_COMPOSER_VALUE_UNSET;
+        NSString *emptyDraft = mdComposerReadWholeValueWithReaders(
+            emptyReader, unavailableEmptyRange, &emptyMethod);
+        assert(emptyDraft && emptyDraft.length == 0);
+        assert(emptyMethod == MD_COMPOSER_VALUE_EMPTY);
+        assert(emptyCountReads == 2 && emptyRangeReads == 1);
+        changingValue = @"new text";
+        assert([mdComposerReadWholeValueWithReaders(
+            emptyReader, unavailableEmptyRange, &emptyMethod) isEqual:@"new text"]);
+        assert(emptyMethod == MD_COMPOSER_VALUE_STRING);
+
+        __block NSUInteger rangedCountReads = 0;
+        MDComposerAttributeReader absentValueReader = ^id(CFStringRef name) {
+            if (CFEqual(name, kAXValueAttribute)) return nil;
+            if (CFEqual(name, kAXNumberOfCharactersAttribute)) {
+                rangedCountReads++;
+                return @(rangedText.length);
+            }
+            return nil;
+        };
+        MDComposerRangeReader exactRangeReader = ^id(CFRange range) {
+            assert(range.location == 0 && range.length == rangedText.length);
+            return rangedText;
+        };
+        NSInteger rangedMethod = MD_COMPOSER_VALUE_UNSET;
+        assert([mdComposerReadWholeValueWithReaders(
+            absentValueReader, exactRangeReader, &rangedMethod) isEqual:rangedText]);
+        assert(rangedMethod == MD_COMPOSER_VALUE_RANGED && rangedCountReads == 2);
+
+        MDComposerAttributeReader invalidEmptyCountReader = ^id(CFStringRef name) {
+            if (CFEqual(name, kAXNumberOfCharactersAttribute)) return @(0.0);
+            return nil;
+        };
+        __block NSUInteger invalidRangeReads = 0;
+        MDComposerRangeReader invalidRangeReader = ^id(CFRange range) {
+            invalidRangeReads++;
+            return @"";
+        };
+        NSInteger invalidMethod = MD_COMPOSER_VALUE_UNSET;
+        assert(mdComposerReadWholeValueWithReaders(
+            invalidEmptyCountReader, invalidRangeReader, &invalidMethod) == nil);
+        assert(invalidRangeReads == 0 && invalidMethod == MD_COMPOSER_VALUE_UNSET);
+
+        __block NSUInteger contradictoryValueReads = 0;
+        MDComposerAttributeReader contradictoryEmptyReader = ^id(CFStringRef name) {
+            if (CFEqual(name, kAXValueAttribute)) {
+                contradictoryValueReads++;
+                return contradictoryValueReads == 1 ? nil : @"placeholder";
+            }
+            if (CFEqual(name, kAXNumberOfCharactersAttribute)) return @0;
+            return nil;
+        };
+        NSInteger contradictoryMethod = MD_COMPOSER_VALUE_UNSET;
+        assert(mdComposerReadWholeValueWithReaders(
+            contradictoryEmptyReader, unavailableEmptyRange, &contradictoryMethod) == nil);
+        assert(contradictoryMethod == MD_COMPOSER_VALUE_UNSET);
+
         NSNumber *rangedCount = @(rangedText.length);
         assert([mdComposerVerifiedRangeResponse(rangedCount, rangedText, rangedCount) isEqual:rangedText]);
         NSNumber *richCount = @(richText.length);
@@ -76,6 +149,12 @@ int main(void) {
         assert(mdComposerClassifyPasteSample(NO, originalDraft, expectedDraft, expectedDraft,
                                              YES, expectedPosition, expectedPosition) ==
                MDComposerPasteSampleFocusChanged);
+        assert(mdComposerClassifyPasteSample(YES, @"", @"new", @"new", YES,
+                                             NSMakeRange(3, 0), NSMakeRange(3, 0)) ==
+               MDComposerPasteSampleVerified);
+        assert(mdComposerClassifyPasteSample(YES, @"", @"new", @"new", NO,
+                                             NSMakeRange(0, 0), NSMakeRange(3, 0)) ==
+               MDComposerPasteSampleExpectedTextCaretUnconfirmed);
 
         for (NSString *host in @[@"com.openai.codex", @"com.openai.chat", @"com.openai.chatgpt"]) {
             MDTarget *target = [MDTarget new];

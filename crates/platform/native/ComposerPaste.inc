@@ -11,6 +11,7 @@ enum {
     MD_COMPOSER_VALUE_STRING = 1,
     MD_COMPOSER_VALUE_ATTRIBUTED = 2,
     MD_COMPOSER_VALUE_RANGED = 3,
+    MD_COMPOSER_VALUE_EMPTY = 4,
     MD_COMPOSER_SELECTION_UNSET = 0,
     MD_COMPOSER_SELECTION_SINGLE = 1,
     MD_COMPOSER_SELECTION_RANGES = 2,
@@ -74,13 +75,6 @@ static BOOL mdComposerReadSelection(AXUIElementRef element, NSInteger *method, N
 }
 
 static NSString *mdComposerStringFromAttribute(id value, NSInteger *method) {
-    if (*method == MD_COMPOSER_VALUE_STRING) {
-        return [value isKindOfClass:NSString.class] ? value : nil;
-    }
-    if (*method == MD_COMPOSER_VALUE_ATTRIBUTED) {
-        return [value isKindOfClass:NSAttributedString.class] ? [value string] : nil;
-    }
-    if (*method != MD_COMPOSER_VALUE_UNSET) return nil;
     if ([value isKindOfClass:NSString.class]) {
         *method = MD_COMPOSER_VALUE_STRING;
         return value;
@@ -94,6 +88,12 @@ static NSString *mdComposerStringFromAttribute(id value, NSInteger *method) {
 
 static NSUInteger mdComposerCharacterCount(id value, BOOL *valid) {
     if (![value isKindOfClass:NSNumber.class]) {
+        *valid = NO;
+        return 0;
+    }
+    CFTypeRef number = (__bridge CFTypeRef)value;
+    if (CFGetTypeID(number) != CFNumberGetTypeID() ||
+        CFNumberIsFloatType((__bridge CFNumberRef)value)) {
         *valid = NO;
         return 0;
     }
@@ -118,35 +118,69 @@ static NSString *mdComposerVerifiedRangeResponse(id countBefore, id response, id
     return text;
 }
 
-static NSString *mdComposerReadRangedValue(AXUIElementRef element) {
-    id countBefore = attribute(element, kAXNumberOfCharactersAttribute);
+typedef id (^MDComposerAttributeReader)(CFStringRef name);
+typedef id (^MDComposerRangeReader)(CFRange range);
+
+static BOOL mdComposerVerifiedEmptyValue(id countBefore, id countAfter, id valueAfter) {
+    BOOL beforeValid = NO, afterValid = NO;
+    NSUInteger before = mdComposerCharacterCount(countBefore, &beforeValid);
+    NSUInteger after = mdComposerCharacterCount(countAfter, &afterValid);
+    if (!beforeValid || !afterValid || before != 0 || after != 0) return NO;
+    if (!valueAfter) return YES;
+    NSInteger method = MD_COMPOSER_VALUE_UNSET;
+    NSString *text = mdComposerStringFromAttribute(valueAfter, &method);
+    return text && text.length == 0;
+}
+
+static NSString *mdComposerReadWholeValueWithReaders(MDComposerAttributeReader readAttribute,
+                                                       MDComposerRangeReader readRange,
+                                                       NSInteger *method) {
+    id value = readAttribute(kAXValueAttribute);
+    NSString *text = mdComposerStringFromAttribute(value, method);
+    if (text) return text;
+    if (value) return nil;
+
+    id countBefore = readAttribute(kAXNumberOfCharactersAttribute);
     BOOL valid = NO;
     NSUInteger count = mdComposerCharacterCount(countBefore, &valid);
     if (!valid) return nil;
     CFRange range = CFRangeMake(0, (CFIndex)count);
-    AXValueRef wrapped = AXValueCreate(kAXValueCFRangeType, &range);
-    if (!wrapped) return nil;
-    CFTypeRef result = NULL;
-    AXError error = AXUIElementCopyParameterizedAttributeValue(
-        element, kAXStringForRangeParameterizedAttribute, wrapped, &result);
-    CFRelease(wrapped);
-    if (error != kAXErrorSuccess || !result) return nil;
-    id response = CFBridgingRelease(result);
-    id countAfter = attribute(element, kAXNumberOfCharactersAttribute);
-    return mdComposerVerifiedRangeResponse(countBefore, response, countAfter);
+    id response = readRange(range);
+    id countAfter = readAttribute(kAXNumberOfCharactersAttribute);
+    if (count == 0) {
+        id valueAfter = readAttribute(kAXValueAttribute);
+        NSString *rangeText = mdComposerVerifiedRangeResponse(countBefore, response, countAfter);
+        if (rangeText && rangeText.length == 0 &&
+            mdComposerVerifiedEmptyValue(countBefore, countAfter, valueAfter)) {
+            *method = MD_COMPOSER_VALUE_RANGED;
+            return @"";
+        }
+        if (!response && mdComposerVerifiedEmptyValue(countBefore, countAfter, valueAfter)) {
+            *method = MD_COMPOSER_VALUE_EMPTY;
+            return @"";
+        }
+        return nil;
+    }
+    text = mdComposerVerifiedRangeResponse(countBefore, response, countAfter);
+    if (text) *method = MD_COMPOSER_VALUE_RANGED;
+    return text;
 }
 
 static NSString *mdComposerReadWholeValue(MDTarget *target, NSInteger *method) {
-    id value = attribute(target.element, kAXValueAttribute);
-    NSString *text = mdComposerStringFromAttribute(value, method);
-    if (text) return text;
-    if (*method == MD_COMPOSER_VALUE_UNSET) {
-        text = mdComposerReadRangedValue(target.element);
-        if (text) *method = MD_COMPOSER_VALUE_RANGED;
-        return text;
-    }
-    if (*method == MD_COMPOSER_VALUE_RANGED) return mdComposerReadRangedValue(target.element);
-    return nil;
+    MDComposerAttributeReader readAttribute = ^id(CFStringRef name) {
+        return attribute(target.element, name);
+    };
+    MDComposerRangeReader readRange = ^id(CFRange range) {
+        AXValueRef wrapped = AXValueCreate(kAXValueCFRangeType, &range);
+        if (!wrapped) return nil;
+        CFTypeRef result = NULL;
+        AXError error = AXUIElementCopyParameterizedAttributeValue(
+            target.element, kAXStringForRangeParameterizedAttribute, wrapped, &result);
+        CFRelease(wrapped);
+        if (error != kAXErrorSuccess || !result) return nil;
+        return CFBridgingRelease(result);
+    };
+    return mdComposerReadWholeValueWithReaders(readAttribute, readRange, method);
 }
 
 static BOOL mdComposerExpectedValue(NSString *original, NSRange range, NSString *replacement,
