@@ -7,6 +7,7 @@ mod autocorrect;
 mod fillers;
 mod formatting;
 mod grammar;
+mod snippets;
 mod spelling;
 
 pub(crate) use autocorrect::is_explicit_clock_context;
@@ -48,6 +49,7 @@ impl AppContext {
             Tone::Terminal
         } else if [
             "cursor",
+            "com.todesktop.230313mzl4w4u92",
             "windsurf",
             "vscode",
             "com.microsoft.vs",
@@ -176,8 +178,13 @@ impl TextEngine {
                 };
             }
         }
+        let (protected_raw, snippet_replacements) = if context.preserves_whitespace() {
+            (raw.to_owned(), Vec::new())
+        } else {
+            snippets::protect_inline(raw, &self.snippets, &self.mappings)
+        };
         let (mut text, _, unchanged_replacement) = replay_commands(
-            raw,
+            &protected_raw,
             !context.preserves_whitespace(),
             level == CleanupLevel::High && !context.preserves_whitespace(),
         );
@@ -227,9 +234,11 @@ impl TextEngine {
                 text = grammar::capitalize_sentence_starts(&text, &self.mappings);
             }
         }
+        let snippet_expanded = !snippet_replacements.is_empty();
+        let text = snippets::restore(&text, &snippet_replacements);
         ProcessedText {
             text,
-            snippet_expanded: false,
+            snippet_expanded,
             unchanged_replacement: unchanged_replacement && !context.preserves_whitespace(),
         }
     }
