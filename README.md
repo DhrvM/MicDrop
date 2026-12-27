@@ -19,13 +19,17 @@ open ./dist/MicDrop.app
 
 Once setup has installed the model, dictation works offline. No API key is required.
 
-Focus an editable field, then **hold Control–Option–Space while speaking and release to finish**. The panel's Start/Stop button toggles hands-free recording. Grant MicDrop **Microphone** and **Accessibility** access when macOS requests them, then hold the shortcut again after the first permission dialog. A subtle animated rainbow halo follows the normal mouse pointer during dictation and finishing. It does not intercept clicks or replace the system cursor.
+Open **Permissions & Shortcut** from the menu bar. Allow **Microphone** and **Accessibility**, then click **Test Shortcut**. Keep setup in front and press and release the displayed keys. This test leaves the microphone off. Close setup and click in an editable field. By default, **hold Control–Option–Space while speaking and release to finish**.
 
-In fields exposing a readable value and editable Accessibility text/selection, local speech previews appear directly in the field. Final cleanup revises that same dictation range on release. Moving the caret, typing, or changing focus stops automatic updates. Unsupported fields, including terminals, retain the final-insertion workflow and panel preview. The notch panel retains Start/Stop, Copy, Retry, and Cancel; the current UI has no opacity slider. This is a barebones live-text prototype: app compatibility, undo behavior, and rich-text formatting still need device testing.
+If regular MicDrop is open, MicDrop Stress tries **Control–Option–Shift–Space** on first use. Check the menu bar for the active shortcut. You can also choose **Control–Option–D** or **Control–Option–Shift–D**. To dictate hands-free, choose **Press to start and stop** and press the shortcut once to start and again to finish. The panel’s Start/Stop button also works in either mode.
+
+A rainbow halo follows the pointer during dictation and processing. It leaves clicks and the system cursor alone.
+
+In fields that support live previews, MicDrop updates the draft in place and cleans up that same range when you stop. Moving the caret, typing or changing focus stops automatic updates. Other fields, including terminals, use the panel preview and final insertion. App compatibility, undo behavior and rich-text formatting still need device testing.
 
 Use **Dictionary** or **Snippets** in the menu bar to manage entries. Say “insert snippet” followed by its name. Open **Dictation History** to read and copy saved text without triggering another insertion.
 
-In the ChatGPT and Codex desktop apps, finish speaking and release the shortcut before looking for text. MicDrop requests one paste and checks the draft and cursor when the app exposes them. It never presses Return. If the notch asks you to check the draft, look for your text before pasting again. For a missing draft, click **Copy**, click back in the intended field and press **⌘V**. If only part is missing, use **Dictation History** to select that part.
+In the ChatGPT and Codex desktop apps, stop recording before looking for text. MicDrop requests one paste and checks the draft and cursor when the app exposes them. It never presses Return. If the notch asks you to check the draft, look for your text before pasting again. For a missing draft, click **Copy**, click back in the intended field and press **⌘V**. If only part is missing, use **Dictation History** to select that part.
 
 If the input changes or stops delivering audio for more than three seconds, capture stops. Check the input, then use Retry for the captured portion if offered. Start a fresh dictation to use the new default microphone.
 
@@ -106,7 +110,7 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 
 ### Review repeated corrections
 
-To correct one word, pause after the draft and say “change the last word to” followed by the new word. Keep holding the shortcut until you finish the edit. The command only works within the current dictation.
+To correct one word, pause after the draft and say “change the last word to” followed by the new word. Keep recording until you finish the edit. The command only works within the current dictation.
 
 If MicDrop misheard a name, say “replace the last word with spelled” and spell it out. You can also say “letters” followed by phonetic alphabet words. MicDrop skips dictionary learning for dictations with positional edits.
 

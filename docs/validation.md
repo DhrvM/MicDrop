@@ -2,6 +2,21 @@
 
 ## Local dictation and commands
 
+### Shortcut checks in 0.1.15
+
+Run `scripts/tests/permissions.sh` in a logged-in Mac session with
+MicDrop Stress closed. The fixture registers shortcuts with macOS,
+simulates permission states and setup focus, and delivers events directly
+to the test app. Physical key delivery and focus still need a manual check.
+
+For a physical test, open Permissions & Shortcut and press the displayed
+keys. Check for confirmation on both press and release. The microphone
+should stay off. Close setup, focus a disposable TextEdit document and
+try both modes. In hands-free mode, release the keys, speak a sentence
+and press again to finish. Check for one draft and a stopped microphone.
+Repeat after relaunch to verify the saved choice. See the
+[stress checklist](stress-test.txt) for longer trials.
+
 ### Last-word edits in 0.1.13
 
 In one dictation, pause after “Meet Thursday” and say “replace the last

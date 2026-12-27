@@ -29,11 +29,15 @@ it. Reduce Motion freezes the rainbow. It never hides the system pointer or
 intercepts clicks. The current drawing uses native AppKit/CoreGraphics paths;
 no external UI toolkit is involved.
 
-The global **Control–Option–Space** shortcut uses Carbon's registered hotkey API:
-key-down starts dictation, key-up stops it. The panel button separately toggles
-hands-free recording.
-A conflicting shortcut produces an explicit startup error. It does not install a
-global keyboard event tap or collect unrelated keystrokes. Whole-word deletion is
+The global shortcut uses Carbon’s registered hotkey API. The default is
+**Control–Option–Space**. Users can choose Space or D with Control and Option,
+with or without Shift. By default, key-down starts dictation and key-up stops
+it. In hands-free mode, successive presses start and stop recording. Release
+rearms the shortcut so key repeats do not toggle recording.
+
+MicDrop checks the requested shortcut before releasing a working registration.
+Setup can test both modes without recording. MicDrop does not install a global
+keyboard event tap or collect unrelated keystrokes. Whole-word deletion is
 available through `delete_word`, which sends Option–Delete only to a freshly
 validated captured target through the “Delete previous word” menu command.
 

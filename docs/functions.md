@@ -17,7 +17,7 @@ Crates:
 
 | Change | Open |
 | --- | --- |
-| Hold Control–Option–Space, live field drafts, final range replacement, fallback insertion | `src/controller.rs` (`control`, `stop_session`, `final_write`, `append_transcript`) |
+| Hold or toggle dictation, live field drafts, final range replacement, fallback insertion | `src/controller.rs` (`control`, `stop_session`, `final_write`, `append_transcript`) |
 | A CLI subcommand or flag | `src/main.rs` (`Command`, `run`) |
 | Config fields, defaults, `0700`/`0600` files | `src/config.rs` |
 | Interrupted-dictation WAV and `record.json` | `src/recovery.rs` |
@@ -357,7 +357,7 @@ Panel and hotkey in `native/notch/NotchController.m` (drawing in `WaveformView.m
 | `fail` | Every native error | `strdup`s a message into the caller's `char **`. |
 | `md_free` | Release strings and pointers returned to Rust | `free`. |
 | `MDPanel canBecomeKeyWindow` / `canBecomeMainWindow` | Keep the HUD from stealing focus | Both return `NO`. |
-| `hotkeyHandler` | Control–Option–Space | Key code 49 with control and option. Pressed calls action `7`, released calls action `8`. Ignores other hotkey ids. |
+| `hotkeyHandler` | Registered dictation shortcut | In hold mode, press sends `7` and release sends `8`. In hands-free mode, each distinct press sends `0`. Ignores unrelated registrations. |
 | `label` / `button` | Panel construction | Non-editable text field, or a rounded button. |
 | `applicationDidFinishLaunching:` | Menu bar and notch chrome | Status item, dictation menu, pure black side wings, white audio mark on the menu-bar text line, dropdown only while active, 50 ms poll timer. |
 | `tick:` | Poll Rust | Calls the poll function. |

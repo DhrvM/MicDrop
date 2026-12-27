@@ -19,7 +19,7 @@ The comparison covers the seven areas requested for MicDrop. Wispr Flow's docume
 | Dictionary and snippets | Local editor, persisted changes, literal multiline snippets | Compare adding, finding, editing, deleting and invoking entries. MicDrop requires “insert snippet” followed by the name. Flow also supports inline triggers. |
 | Crash recovery | Journal, history preview and copy, abrupt process exit and mismatched record tests | Terminate at first preview, release, cleanup, native write and receipt persistence. Verify copy after relaunch, no duplicate delivery, and retained audio when available. |
 | Insertion | Focus, value and UTF-16 selection checks, redundant live replacement avoidance | Verify real undo, selection restoration, rich text, IME, terminal and protected fields in the app matrix below. |
-| Shortcut | Press/release deduplication and sleep/wake handling | Exercise 100 physical holds, rapid taps, modifier-first release, cancel while held, sleep and relaunch. Check one session per hold and no stuck microphone. Flow also offers configurable shortcuts and hands-free keyboard activation. |
+| Shortcut | Four presets, hold and hands-free modes, press/release detection in setup and conflict recovery | Exercise 100 physical holds, rapid taps, modifier-first release, cancel while held, sleep and relaunch. Check one session per hold and no stuck microphone. Repeat with two presses per session in hands-free mode. |
 
 ## Paired trials
 

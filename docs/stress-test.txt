@@ -6,19 +6,25 @@ INSTALL
    installed copy. It runs in the menu bar. This is a local test build.
 3. In Permissions & Shortcut, click Allow Microphone and Allow Accessibility.
    Enable MicDrop Stress in System Settings. Both rows should say Allowed.
-4. With setup in front, hold and release the displayed shortcut to test it
-   without recording. Click Done and focus a disposable TextEdit document.
-   If regular MicDrop is open, use Control–Option–Shift–Space for Stress.
-   Quit regular MicDrop and click Retry Primary Shortcut to switch back.
+4. Click Test Shortcut. Keep setup in front and press and release the keys.
+   Check for confirmation. Click Done and focus a disposable TextEdit document.
+   If regular MicDrop is open, check the active shortcut in the menu.
+   Try Control–Option–D or Control–Option–Shift–D if Space is unavailable.
    Reopen Permissions & Shortcut from the menu bar at any time.
 
 DICTATE
-Hold the shortcut shown in the menu while speaking. Release to finish. Try the
-menu-bar Start and Stop controls for hands-free use. This build includes
+By default, hold the displayed shortcut and release to finish. In “Press to
+start and stop” mode, press once to start, release, then press again to stop.
+Check that the recording indicator goes away. This build includes
 Parakeet v3 and runs dictation and cleanup entirely on your Mac.
 Use synthetic sentences. Keep sensitive information out of test recordings.
 
 STRESS CHECKS
+• Select another shortcut. Test it in setup, then close setup and dictate.
+  Reopen MicDrop Stress and check that the shortcut and mode are remembered.
+• In hands-free mode, hold the first press through several key repeats.
+  Check that recording continues after release and stops on the next press.
+  Switch back to Hold to dictate for the remaining release tests.
 • Repeat 100 holds, mixing quick taps, long pauses and rapid restarts.
   Check for lost releases, duplicate text or a microphone that stays active.
 • Select text beside an emoji. Speak, cancel, then repeat and release.
