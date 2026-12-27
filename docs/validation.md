@@ -440,6 +440,20 @@ Reproduce:
 
 ## ChatGPT desktop insertion
 
+### Blank drafts and delayed editor changes in 0.1.21
+
+When the editor reports an empty draft but omits the initial selection,
+the only possible insertion point is zero. An unknown draft or an invalid
+selection cannot establish that starting point. If a single selection
+range disappears, MicDrop also checks the alternate Accessibility attribute.
+Malformed and multiple ranges do not qualify.
+
+After a paste, MicDrop checks the full draft and cursor twice in succession.
+The second check costs another polling interval (25 ms for a fast response).
+Both checks must match in the same field while MicDrop owns the clipboard.
+If the editor reverts the text or the user changes focus, MicDrop stops
+short of confirming delivery and never posts another paste.
+
 MicDrop uses one targeted Command-V on release for the ChatGPT and Codex
 desktop bundle IDs. This temporarily writes plain text to the general
 pasteboard. The prior items are restored unless clipboard ownership changes.
@@ -477,9 +491,9 @@ the ChatGPT desktop app accepts a live Command–V.
 
 ## Notch recovery messages
 
-The ChatGPT and Codex desktop paste checks use the final observed draft and
-selection. Only a match of the entire expected text and cursor position in
-the original field counts as verified. A matching draft with a missing or
+The ChatGPT and Codex desktop paste checks require consecutive matches of
+the entire expected text and cursor position in the original field.
+A matching draft with a missing or
 moved cursor gets separate guidance. An unchanged draft, an unexpected edit,
 an unreadable field and a focus change each have their own recovery guidance.
 These unverified outcomes offer Copy and History without automatic retry.

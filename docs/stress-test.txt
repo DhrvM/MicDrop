@@ -144,6 +144,11 @@ the notch to finish, then check for one copy of the text and a cursor at
 the end. Use Undo once. Repeat with “First line insert new line second
 line” and check that both lines stay in the draft. Never press Return.
 
+Repeat in a fresh draft with “Café in Montréal”. Check that the text
+remains after a second and the cursor is at the end. If the notch asks
+you to check the field, look for the text before using Copy. Report the
+notch title and whether the words appeared once, twice or disappeared.
+
 In an unsent draft, type “Meet 🍎 on Monday” and select “Monday”. Hold the
 shortcut, say “Friday” and release. Check that the selection changed once,
 the emoji survived and nothing was sent. Try Undo. Repeat while switching
