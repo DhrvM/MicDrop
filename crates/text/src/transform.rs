@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
 mod autocorrect;
+mod fillers;
 mod formatting;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,7 +198,7 @@ impl TextEngine {
                     .into_owned();
             }
         } else if level != CleanupLevel::None {
-            text = remove_fillers(&text);
+            text = fillers::remove_fillers(&text);
             text = autocorrect::autocorrect(&text, level);
         }
         ProcessedText {
@@ -541,18 +542,6 @@ fn replace_mappings(text: &str, pattern: &Regex, entries: &[VocabularyEntry]) ->
             matched.as_str().to_string()
         })
         .into_owned()
-}
-
-fn remove_fillers(text: &str) -> String {
-    static FILLER: OnceLock<Regex> = OnceLock::new();
-    static BEFORE_PUNCTUATION: OnceLock<Regex> = OnceLock::new();
-    let filler =
-        FILLER.get_or_init(|| Regex::new(r"(?i)\b(?:u+m+|u+h+|erm)\b[ \t]*[,;]?[ \t]*").unwrap());
-    let punctuation = BEFORE_PUNCTUATION.get_or_init(|| Regex::new(r"[ \t]+([,.!?;:])").unwrap());
-    // "Like" is meaningful in too many sentences for unconditional stripping;
-    // the optional editor removes it only when it is an actual discourse filler.
-    let result = filler.replace_all(text, "");
-    punctuation.replace_all(&result, "$1").into_owned()
 }
 
 fn format_identifiers(text: &str) -> String {
