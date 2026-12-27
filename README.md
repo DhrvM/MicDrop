@@ -84,6 +84,8 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | `Meet Tuesday. scratch that Meet Wednesday.` | `Meet Wednesday.` |
 | `Meet on Tuesday, no, I mean Wednesday.` | `Meet on Wednesday.` |
 | `Meet Tuesday. replace Tuesday with Wednesday.` | `Meet Wednesday.` |
+| `Call Sarah. Replace Sarah with spelled S A R A.` | `Call Sara.` |
+| `Call John. Replace John with letters Juliet Oscar November.` | `Call Jon.` |
 | `start numbered list ship it next point test it end list` | Two numbered lines |
 | `insert snippet signature` | Verbatim saved snippet |
 | `camel case request user end name` | `requestUser` in code/terminal apps |

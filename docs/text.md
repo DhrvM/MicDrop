@@ -31,6 +31,21 @@ All cleanup is local. None retains fillers. Light, Medium and High remove common
 
 ### Spoken corrections
 
+For names that sound alike, say the original name and spell the replacement.
+“Call Sarah. Replace Sarah with spelled S A R A.” produces “Call Sara.”
+You can also say “Call John. Replace John with letters Juliet Oscar November.”
+to get “Call Jon.” These commands operate on the last matching phrase in the
+current prose draft. Pause after the command before dictating more text.
+
+Spelling accepts 2–32 English letters, using individual letters or the phonetic
+alphabet. The result starts with a capital letter. An all-capital acronym stays
+in capitals. Use the Dictionary editor for exact mixed case or accented names.
+If the original phrase is missing or an explicit spelling is incomplete, review
+the draft before sending. MicDrop can only match the words the recognizer heard.
+
+“Book a room for Monday, replace Monday with Friday, scratch that.” removes
+the booking sentence. The discarded change does not count toward a suggestion.
+
 Light, Medium and High recognize short English corrections with “no, I mean” when the words on either side look like dates, times, numbers or capitalized names. For example, “Meet on Tuesday, no, I mean Wednesday.” becomes “Meet on Wednesday.” The command revises the previous word only. To change a longer phrase, use `replace X with Y`.
 
 The recognizer may add sentence breaks inside a correction. “Call Emma. No, I mean Alice tomorrow.” becomes “Call Alice tomorrow.” A dollar sign stays with the corrected amount. During live dictation, the previous preview stays in place while the correction cue or replacement is still provisional.

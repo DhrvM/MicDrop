@@ -7,6 +7,7 @@ mod autocorrect;
 mod fillers;
 mod formatting;
 mod grammar;
+mod spelling;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -238,7 +239,7 @@ fn commands() -> &'static Regex {
 /// learning evidence. Never call this on LLM output. Record each result once per
 /// original completed session; retries of the same audio are not new evidence.
 pub fn extract_corrections(raw: &str) -> Vec<(String, String)> {
-    replay_commands(raw, false).1
+    replay_commands(raw, true).1
 }
 
 fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
@@ -265,6 +266,25 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
             }
             let pattern =
                 Regex::new(&format!("(?i){}", regex::escape(old.as_str().trim()))).unwrap();
+            let spelling_resolution = spelling::resolve(old.as_str().trim(), replacement);
+            if !prose && spelling_resolution != spelling::SpelledTarget::NotSpelling {
+                result.push_str(command.as_str());
+                end = command.end();
+                continue;
+            }
+            let replacement = if prose {
+                match spelling_resolution {
+                    spelling::SpelledTarget::NotSpelling => replacement.to_string(),
+                    spelling::SpelledTarget::Resolved(value) => value,
+                    spelling::SpelledTarget::Invalid => {
+                        result.push_str(command.as_str());
+                        end = command.end();
+                        continue;
+                    }
+                }
+            } else {
+                replacement.to_string()
+            };
             if followed_by_scratch && replacement.trim().is_empty() {
                 result.push_str(command.as_str());
             } else if let Some(found) = pattern
@@ -276,8 +296,8 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
                 let before_replace = followed_by_scratch.then(|| result.clone());
                 let correction_count = corrections.len();
                 let position_count = correction_positions.len();
-                result.replace_range(found.range(), replacement);
-                let correction = (old.as_str().trim().into(), replacement.into());
+                result.replace_range(found.range(), &replacement);
+                let correction = (old.as_str().trim().into(), replacement);
                 if !corrections.contains(&correction) {
                     corrections.push(correction);
                     correction_positions.push(result.len());
@@ -412,11 +432,20 @@ fn apply_scratch(
     }
     *corrections = kept_corrections;
     *correction_positions = kept_positions;
-    if !result.is_empty() && !result.ends_with('\n') && command.end() < raw.len() {
-        result.push(' ');
-    }
     let tail = &raw[command.end()..];
-    let word = tail.split_whitespace().next().unwrap_or("");
+    let tail_without_leading_space = tail.trim_start();
+    let skipped_space = tail.len() - tail_without_leading_space.len();
+    let word = tail_without_leading_space
+        .split_whitespace()
+        .next()
+        .unwrap_or("");
+    if !tail_without_leading_space.is_empty() && !result.is_empty() {
+        if tail[..skipped_space].contains('\n') {
+            result.push('\n');
+        } else if !result.ends_with('\n') {
+            result.push(' ');
+        }
+    }
     if prose
         && sentence_start
         && word.chars().all(|ch| ch.is_ascii_lowercase())
@@ -424,9 +453,10 @@ fn apply_scratch(
         && !word.is_empty()
     {
         result.push(word.as_bytes()[0].to_ascii_uppercase() as char);
-        return (true, Some(command.end() + 1));
+        return (true, Some(command.end() + skipped_space + 1));
     }
-    (true, None)
+    let next_end = (skipped_space > 0).then_some(command.end() + skipped_space);
+    (true, next_end)
 }
 
 /// Spoken-command words are content when the speaker is describing, quoting,
@@ -891,6 +921,28 @@ mod tests {
             plain("Keep this. Monday is coming, replace Monday with Friday, scratch that."),
             "Keep this."
         );
+        assert_eq!(
+            plain(
+                "Keep this. Book Monday, replace Monday with Friday, scratch that. send it later."
+            ),
+            "Keep this. Send it later."
+        );
+        assert_eq!(
+            plain("Keep this. Book Monday, replace Monday with Friday, scratch that.\u{00a0}send it later."),
+            "Keep this. Send it later."
+        );
+        assert_eq!(
+            plain(
+                "Keep this. Book Monday, replace Monday with Friday, scratch that.\nsend it later."
+            ),
+            "Keep this.\nSend it later."
+        );
+        assert_eq!(
+            plain(
+                "Keep this. Book Monday, replace Monday with Friday, scratch that. Send it later."
+            ),
+            "Keep this. Send it later."
+        );
 
         let unmatched =
             "Keep this. Book a room for Monday, replace Tuesday with Friday, scratch that.";
@@ -936,6 +988,48 @@ mod tests {
         assert_eq!(
             plain("Tuesdayish. replace Tuesday with Wednesday."),
             "Tuesdayish. replace Tuesday with Wednesday."
+        );
+    }
+
+    #[test]
+    fn spelled_name_replacements_resolve_only_in_prose_and_invalid_attempts_stay_literal() {
+        assert_eq!(
+            plain("Call Sarah. Replace Sarah with spelled S-A-R-A."),
+            "Call Sara."
+        );
+        assert_eq!(
+            plain("Call John. Replace John with letters Juliet Oscar November."),
+            "Call Jon."
+        );
+        assert_eq!(
+            extract_corrections("Call Sarah. Replace Sarah with spelled S-A-R-A."),
+            vec![("Sarah".into(), "Sara".into())]
+        );
+        for text in [
+            "Call Sarah. Replace Sarah with letter C era Alpha Romeo Alpha.",
+            "Send this to Steven. Replace Steven with letters Zierra Tango Echo Papa Hotel Echo November.",
+        ] {
+            assert_eq!(plain(text), text);
+            assert!(extract_corrections(text).is_empty());
+        }
+
+        let code = AppContext {
+            bundle_id: "com.apple.Terminal".into(),
+            window_title: String::new(),
+        };
+        assert_eq!(
+            TextEngine::default()
+                .process(
+                    "Call Sarah. Replace Sarah with spelled S-A-R-A.",
+                    CleanupLevel::None,
+                    &code
+                )
+                .text,
+            "Call Sarah. Replace Sarah with spelled S-A-R-A."
+        );
+        assert_eq!(
+            plain("The note says ‘replace Sarah with spelled S-A-R-A.’ Call Sarah."),
+            "The note says ‘replace Sarah with spelled S-A-R-A.’ Call Sarah."
         );
     }
 
