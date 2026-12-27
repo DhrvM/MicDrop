@@ -793,6 +793,7 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
 - (void)deleteWord:(id)sender { (void)sender; if (self.action) self.action(self.context, 3, 0); }
 - (void)updateCleanupMenu {
     BOOL enabled = self.cleanupLevel > 0 && !self.recording && !self.busy && self.display < 0;
+    self.cleanupMenuItem.title = self.cleanupLevel > 0 ? @"Local Cleanup" : @"Local Cleanup · Unavailable";
     for (NSMenuItem *item in self.cleanupMenuChoices) {
         int level = [item.representedObject intValue];
         item.state = level == self.cleanupLevel ? NSControlStateValueOn : NSControlStateValueOff;

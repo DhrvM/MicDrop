@@ -60,6 +60,16 @@ static void pollPreview(void *context) {
             NSMenuItem *light = d.cleanupMenuChoices[1];
             NSMenuItem *high = d.cleanupMenuChoices[3];
             assert(high.state == NSControlStateValueOn && light.state == NSControlStateValueOff);
+            update.cleanup_level = 0;
+            md_update_ui(&update);
+            assert([d.cleanupMenuItem.title isEqualToString:@"Local Cleanup · Unavailable"]);
+            for (NSMenuItem *choice in d.cleanupMenuChoices) {
+                assert(!choice.enabled && choice.state == NSControlStateValueOff);
+            }
+            [d chooseCleanup:light];
+            assert(*(int *)context == 10);
+            update.cleanup_level = 4;
+            md_update_ui(&update);
             int previewDisplay = d.display;
             [d chooseCleanup:light];
             assert(*(int *)context == 10); // Preview mode never sends a preference change.
