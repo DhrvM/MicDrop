@@ -10,6 +10,7 @@ cleanup_level=medium
 corrections=0
 positional=0
 lists=0
+backtracks=0
 
 while (($#)); do
     case "$1" in
@@ -17,6 +18,7 @@ while (($#)); do
         --corrections) corrections=1 ;;
         --positional) positional=1 ;;
         --lists) lists=1 ;;
+        --backtracks) backtracks=1 ;;
         --cleanup)
             shift
             cleanup_level="${1:?--cleanup needs medium or high}"
@@ -30,7 +32,7 @@ while (($#)); do
         --audio-dir) shift; audio_dir="${1:?--audio-dir needs a path}" ;;
         -h|--help)
             cat <<'EOF'
-Usage: scripts/tests/spoken-edits.sh [--strict] [--corrections] [--positional] [--lists] [--cleanup medium|high] [--binary PATH] [--model-dir PATH] [--audio-dir DIR]
+Usage: scripts/tests/spoken-edits.sh [--strict] [--corrections] [--positional] [--lists] [--backtracks] [--cleanup medium|high] [--binary PATH] [--model-dir PATH] [--audio-dir DIR]
 
 Synthesizes clips with macOS say by default, then transcribes each with local
 Parakeet. Cases 0–11 use Samantha/Daniel/Karen at rate 160; cases 12–23 use
@@ -45,8 +47,10 @@ positional/ beneath --audio-dir. Without --audio-dir, it synthesizes the group
 with Samantha/Daniel/Karen at rate 160. It can be combined with --corrections.
 --lists enables a separate task and grocery list group under lists/ beneath
 --audio-dir. Without --audio-dir, it synthesizes the group at rate 160.
+--backtracks enables correction and literal-control cases under backtracks/
+beneath --audio-dir. It can be combined with the other opt-in groups.
 Medium is the default. High applies to both parser and audio second-stage text
-cleanup; only the parser expectation may have a separate High fixture value.
+cleanup; fixtures may provide separate High parser and audio expectations.
 Parser and literal-preservation failures always fail. Audio mismatches are
 reported and fail the command only with --strict. Missing clips and runtime
 errors always fail.
@@ -64,14 +68,14 @@ done
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/micdrop-spoken-edits.XXXXXX")"
 trap 'rm -rf -- "$tmp_dir"' EXIT
 
-python3 - "$repo_root/tests/spoken-edits.json" "$repo_root/tests/spoken-corrections.json" "$repo_root/tests/spoken-positional.json" "$repo_root/tests/spoken-lists.json" "$audio_dir" "$binary" "$model_dir" "$tmp_dir" "$strict" "$cleanup_level" "$corrections" "$positional" "$lists" <<'PY'
+python3 - "$repo_root/tests/spoken-edits.json" "$repo_root/tests/spoken-corrections.json" "$repo_root/tests/spoken-positional.json" "$repo_root/tests/spoken-lists.json" "$repo_root/tests/spoken-backtracks.json" "$audio_dir" "$binary" "$model_dir" "$tmp_dir" "$strict" "$cleanup_level" "$corrections" "$positional" "$lists" "$backtracks" <<'PY'
 import json
 import os
 import pathlib
 import subprocess
 import sys
 
-fixture_path, corrections_fixture_path, positional_fixture_path, lists_fixture_path, audio_dir, binary, model_dir, temp_root, strict, cleanup_level, corrections, positional, lists = sys.argv[1:]
+fixture_path, corrections_fixture_path, positional_fixture_path, lists_fixture_path, backtracks_fixture_path, audio_dir, binary, model_dir, temp_root, strict, cleanup_level, corrections, positional, lists, backtracks = sys.argv[1:]
 temp_root = pathlib.Path(temp_root)
 cases = json.loads(pathlib.Path(fixture_path).read_text())
 enabled_groups = []
@@ -81,6 +85,8 @@ if positional == "1":
     enabled_groups.extend(json.loads(pathlib.Path(positional_fixture_path).read_text()))
 if lists == "1":
     enabled_groups.extend(json.loads(pathlib.Path(lists_fixture_path).read_text()))
+if backtracks == "1":
+    enabled_groups.extend(json.loads(pathlib.Path(backtracks_fixture_path).read_text()))
 if not audio_dir:
     say = pathlib.Path("/usr/bin/say")
     if not say.is_file():
@@ -249,14 +255,16 @@ for group in enabled_groups:
     parser_passes = parser_failures = audio_passes = audio_failures = audio_errors = 0
     print(f"{suite_name}: id\tparser\taudio\tsupplied_transcript\tparsed\trecognized\taudio_output")
     for case in group["cases"]:
+        audio_expected = case.get("audio_expected_high", case["audio_expected"]) if cleanup_level == "high" else case["audio_expected"]
         for hypothesis_index, hypothesis in enumerate(case["hypotheses"]):
             name = f"{suite_name}-{case['id']}-{hypothesis_index}"
             parsed, error = run(["text", hypothesis["transcript"]], name, "parser", 30, cleanup_level)
+            parse_expected = hypothesis.get("parse_expected_high", case.get("parse_expected_high", hypothesis["parse_expected"])) if cleanup_level == "high" else hypothesis["parse_expected"]
             if error:
                 parser_status = "ERROR"
                 parser_failures += 1
                 parsed = ""
-            elif parsed == hypothesis["parse_expected"]:
+            elif parsed == parse_expected:
                 parser_status = "PASS"
                 parser_passes += 1
             else:
@@ -264,7 +272,7 @@ for group in enabled_groups:
                 parser_failures += 1
             print(f"{case['id']}#{hypothesis_index}\t{parser_status}\t-\t{json.dumps(hypothesis['transcript'], ensure_ascii=False)}\t{json.dumps(parsed, ensure_ascii=False)}\t-\t-")
             if parser_status != "PASS":
-                print(f"  parser expected: {json.dumps(hypothesis['parse_expected'], ensure_ascii=False)}; actual: {json.dumps(parsed, ensure_ascii=False)}")
+                print(f"  parser expected: {json.dumps(parse_expected, ensure_ascii=False)}; actual: {json.dumps(parsed, ensure_ascii=False)}")
         for voice in ("Samantha", "Daniel", "Karen"):
             wav = audio_dir / suite_name / f"{voice}-{case['index']}.wav"
             name = f"{suite_name}-{voice}-{case['index']}"
@@ -293,7 +301,7 @@ for group in enabled_groups:
                             status = "ERROR"
                             audio_errors += 1
                             audio_out = ""
-                        elif audio_out == case["audio_expected"]:
+                        elif audio_out == audio_expected:
                             status = "PASS"
                             audio_passes += 1
                         else:
@@ -301,7 +309,7 @@ for group in enabled_groups:
                             audio_failures += 1
             print(f"{case['id']}:{voice}\t-\t{status}\t-\t-\t{json.dumps(recognized, ensure_ascii=False)}\t{json.dumps(audio_out, ensure_ascii=False)}")
             if status in ("FAIL", "ERROR", "MISSING"):
-                print(f"  audio expected: {json.dumps(case['audio_expected'], ensure_ascii=False)}; actual: {json.dumps(audio_out, ensure_ascii=False)}")
+                print(f"  audio expected: {json.dumps(audio_expected, ensure_ascii=False)}; actual: {json.dumps(audio_out, ensure_ascii=False)}")
                 if error:
                     print(f"  audio detail: {error}")
     print(f"{suite_name} summary: parser pass={parser_passes}, fail={parser_failures}; audio pass={audio_passes}, mismatch={audio_failures}, error/missing={audio_errors}")

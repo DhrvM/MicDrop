@@ -2,6 +2,41 @@
 
 ## Local dictation and commands
 
+### Changing your mind while speaking
+
+Run `scripts/tests/spoken-edits.sh --backtracks --cleanup high --strict`
+after building the release binary. Repeat with `--cleanup medium`. To
+replay recordings, pass `--audio-dir` with the base clips at its root and
+the [additional prompts](../tests/spoken-backtracks.json) in `backtracks/`.
+The 24 clips use Samantha, Daniel and Karen at 160 words per minute.
+
+| Prompt group | High in 0.1.10 | High in 0.1.11 |
+| --- | --- | --- |
+| Change a weekday twice | 0/3 | 3/3 |
+| “Sorry, I mean” with a weekday | 0/3 | 1/3 |
+| “Make that” with a price | 0/3 | 3/3 |
+| “Actually make that” with a contact | 0/3 | 2/3 |
+| Ordinary speech and reported examples | 9/9 | 9/9 |
+| Subject–verb agreement after a hesitation | 0/3 | 2/3 |
+
+High matched 20 of 24 intended drafts, up from 9. Medium matched 20,
+up from 11. The grammar prompt has different targets because Medium
+removes the hesitation and leaves the original grammar intact. The four
+misses included two instances of “Meet” becoming “Me”, a misheard contact
+command, and “Come” in place of “Um”. Strict scoring still fails.
+
+In a separate check with Moira, Rishi and Tessa, all three voices
+produced the intended final weekday after two corrections and preserved
+“We can make that decision in June.” One voice transcribed “chairs” as
+“charas” and the parser left that word unchanged. These development
+checks used synthetic speech. Live accuracy still needs measurement.
+
+For a check on ordinary prose, replaying 30 reader clips with two
+recognizers in clean and noisy conditions gave 120 transcripts. In both
+Medium and High the resulting drafts matched 0.1.10 on all 120 inputs.
+These are repeated readings of the same material, so this check cannot
+establish a general false correction rate.
+
 ### Spoken lists
 
 Run `scripts/tests/spoken-edits.sh --lists --cleanup high --strict` with the

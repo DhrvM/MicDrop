@@ -1,0 +1,130 @@
+[
+  {
+    "audio_group": "backtracks",
+    "cases": [
+      {
+        "id": "chained-no-i-mean",
+        "index": 0,
+        "spoken": "Meet Friday, no, I mean Saturday, no, I mean Sunday.",
+        "audio_expected": "Meet Sunday.",
+        "hypotheses": [
+          {
+            "transcript": "Meet Friday. No. I mean Saturday. No. I mean Sunday.",
+            "parse_expected": "Meet Sunday."
+          },
+          {
+            "transcript": "Meet Friday, no, I mean Saturday, no, I mean Sunday.",
+            "parse_expected": "Meet Sunday."
+          },
+          {
+            "transcript": "Meet Friday, no. I mean Saturday, no, I mean Sunday.",
+            "parse_expected": "Meet Sunday."
+          }
+        ]
+      },
+      {
+        "id": "sorry-i-mean",
+        "index": 1,
+        "spoken": "Meet Tuesday, sorry, I mean Wednesday.",
+        "audio_expected": "Meet Wednesday.",
+        "hypotheses": [
+          {
+            "transcript": "Meet Tuesday. Sorry. I mean Wednesday.",
+            "parse_expected": "Meet Wednesday."
+          },
+          {
+            "transcript": "Me Tuesday, sorry, I mean Wednesday.",
+            "parse_expected": "Me Wednesday."
+          }
+        ]
+      },
+      {
+        "id": "cost-make-that",
+        "index": 2,
+        "spoken": "It costs $20, make that $30.",
+        "audio_expected": "It costs $30.",
+        "hypotheses": [
+          {
+            "transcript": "It costs$20. Make that$30.",
+            "parse_expected": "It costs $30."
+          },
+          {
+            "transcript": "It costs$20, make that$30.",
+            "parse_expected": "It costs $30."
+          }
+        ]
+      },
+      {
+        "id": "actually-make-that-name",
+        "index": 3,
+        "spoken": "Call Alex, actually make that Jordan.",
+        "audio_expected": "Call Jordan.",
+        "hypotheses": [
+          {
+            "transcript": "Call Alex, actually make that Jordan.",
+            "parse_expected": "Call Jordan."
+          },
+          {
+            "transcript": "Cool Alex, actually make the Jordan.",
+            "parse_expected": "Cool Alex, actually make the Jordan."
+          }
+        ]
+      },
+      {
+        "id": "genuine-make-that-prose",
+        "index": 4,
+        "spoken": "Please make that sauce for dinner.",
+        "audio_expected": "Please make that sauce for dinner.",
+        "hypotheses": [
+          {
+            "transcript": "Please make that sauce for dinner.",
+            "parse_expected": "Please make that sauce for dinner."
+          }
+        ]
+      },
+      {
+        "id": "reported-make-that-mention",
+        "index": 5,
+        "spoken": "The phrase make that appears in the instructions.",
+        "audio_expected": "The phrase make that appears in the instructions.",
+        "hypotheses": [
+          {
+            "transcript": "The phrase make that appears in the instructions.",
+            "parse_expected": "The phrase make that appears in the instructions."
+          }
+        ]
+      },
+      {
+        "id": "quoted-sorry-mention",
+        "index": 6,
+        "spoken": "She said, quote, sorry, I mean Wednesday, end quote.",
+        "audio_expected": "She said, quote, sorry, I mean Wednesday, end quote.",
+        "hypotheses": [
+          {
+            "transcript": "She said, quote, sorry, I mean Wednesday, end quote.",
+            "parse_expected": "She said, quote, sorry, I mean Wednesday, end quote."
+          }
+        ]
+      },
+      {
+        "id": "medium-high-filler",
+        "index": 7,
+        "spoken": "Um, she have two meetings.",
+        "audio_expected": "she have two meetings.",
+        "audio_expected_high": "She has two meetings.",
+        "hypotheses": [
+          {
+            "transcript": "Um, she have two meetings.",
+            "parse_expected": "she have two meetings.",
+            "parse_expected_high": "She has two meetings."
+          },
+          {
+            "transcript": "Come, she have two meetings.",
+            "parse_expected": "Come, she have two meetings.",
+            "parse_expected_high": "Come, she have two meetings."
+          }
+        ]
+      }
+    ]
+  }
+]
