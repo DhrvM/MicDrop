@@ -2,6 +2,10 @@
 
 A native macOS dictation app written in Rust, with a small Objective-C bridge to AppKit, Accessibility, Keychain, and ScreenCaptureKit. Local NVIDIA Parakeet v3 handles speech; optional OpenAI cleanup edits text before insertion. No browser, Electron, Python inference server, or cloud speech service.
 
+> **Project status:** active experimental software for macOS. The core dictation, recovery, notch UI, personal vocabulary, snippets, and meeting utilities are implemented. Compatibility across editors and reliable punctuation for conversational speech still need broader device testing.
+
+MicDrop is open source under the MIT license. Contributions, bug reports, and recordings of reproducible failures are welcome. Please do not include API keys, private audio, personal transcripts, or generated model files in issues or pull requests.
+
 This is a working developer build, not a claim of feature parity or measured superiority to Wispr Flow. See the [Mac parity plan and acceptance checks](docs/wispr-flow-parity.md). See [feature status](docs/features.md) and [validation](docs/validation.md) for exact limits. [Function index](docs/functions.md) maps each function to the file that owns it.
 
 ## Run
@@ -114,3 +118,27 @@ Private recovery directories hold interrupted recordings and transcripts. Succes
 The controller owns capture/recovery, a resident STT worker owns the native model, and a separate async worker handles cleanup. VAD endpoints are 360 ms with a 12-second maximum utterance. While speaking, one replaceable partial hypothesis is requested at most every 700 ms. Final utterances never reuse partial text. In the live-text prototype, local previews appear while speaking and remote cleanup runs once after stopping; that final network request can add latency. Recovery records expose actual first-preview and stop-to-insertion timings; see the benchmark command for isolated STT measurements.
 
 Model weights and third-party engines retain their own licenses: see [third-party notices](docs/third-party.md).
+
+## Evaluation
+
+The repository includes a reproducible English evaluation with 30 public-domain reader recordings, specialist vocabulary, command cases, parser safety cases, and seeded-noise runs. It measures recognition and command handling separately so an editor regression is not hidden by a transcription error.
+
+```sh
+python3 -B -m unittest discover -s evals/english
+python3 -B evals/english/run.py --backend both
+```
+
+See the [evaluation README](evals/english/README.md) and [command reliability plan](evals/english/command-reliability.md). Additional human command recordings must be opt-in and follow the [recording guide](evals/english/recording-guide.md).
+
+## Contributing
+
+1. Open an issue describing the macOS version, MicDrop build, target application, input device, backend, and exact reproduction steps.
+2. Run the workspace tests, clippy, and formatter before opening a pull request.
+3. Add a focused regression test for behavior changes. Keep user audio and machine-specific paths out of commits.
+4. Explain permission, privacy, accessibility, or model changes in the pull request description.
+
+The project uses the default branch for integrated work. Small changes are easier to review when they have one purpose and include their tests and documentation.
+
+## Privacy and security
+
+MicDrop can process audio locally. Optional cleanup sends draft text to the configured OpenAI endpoint. Audio is not sent to that endpoint. Never commit `.env` files, API keys, recovery recordings, dictionary databases, or model weights. If you discover a security issue, avoid posting credentials or private transcripts in a public issue and contact the maintainer through the GitHub repository's private contact options.

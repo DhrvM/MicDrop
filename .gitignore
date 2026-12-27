@@ -3,10 +3,27 @@
 /models/
 /dist/
 /.runtime/
+/runtime-stress/
 .env
 .env.*
 !.env.example
 *.wav
 *.aiff
+*.m4a
+*.caf
 *.sqlite*
 .DS_Store
+
+# Local macOS and editor state
+.AppleDouble
+.LSOverride
+Icon
+.Spotlight-V100
+.Trashes
+.vscode/
+.idea/
+
+# Evaluation outputs and private recordings
+/evals/english/run-*/
+/evals/english/noise-*/
+/evals/english/recordings/
