@@ -56,6 +56,7 @@ CLI entry. `main` prints errors and exits `1`. `run` loads config, applies globa
 | `cleanup` | `text`, `transcribe --clean`, `recover retry` | Applies `TextEngine` to the raw draft locally. |
 | `doctor` | `micdrop doctor` | Prints version, model directory, backend, Accessibility, local cleanup level, data dir, and input devices. Does not record. |
 | `transcribe_file` | `transcribe` and recovery retry | Reads a WAV, loads the recognizer with hotwords, segments with the default VAD, and joins utterance text. |
+| `clock_review::review` | Final dictation segments, cleaned WAVs and recovery retry | In High prose mode, Parakeet can recheck a clipped clock correction on a segment up to eight seconds long. The same local recognizer processes the audio with 40 ms of leading silence. A conflicting result leaves the first transcript intact. |
 | `benchmark` | `micdrop benchmark` | Times model load, one cold pass, and warm median/p95. Scope is STT only. Iterations must be 1–100. |
 
 Commands handled inside `run`, not separate functions: `config` (`path`, `show`, `init`), `key clear`, `dictionary`, `snippet`, `recover` (`list`, `retry`, `purge`), `record`, `meeting`, `summarize`, `preview`. `preview` opens the notch panel with sample states and does not load a model (`src/preview.rs`). `recover purge` and `audio_path` require a UUID.

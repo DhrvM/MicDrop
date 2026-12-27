@@ -2,6 +2,32 @@
 
 ## Local dictation and commands
 
+### Local audio review in 0.1.20
+
+We replayed the same WAV files through the 0.1.19 and 0.1.20 release
+binaries using local Parakeet and `transcribe --clean --cleanup high`.
+The first group contains the development clips from 0.1.19. The second
+uses four new requests and three controls each from Samantha, Daniel
+and Karen. Each count compares the full sentence to the intended text.
+
+| Clip group | 0.1.19 exact | 0.1.20 exact | 0.1.19 ignoring final periods | 0.1.20 ignoring final periods |
+| --- | ---: | ---: | ---: | ---: |
+| Original correction clips | 10/15 | 14/15 | 11/15 | 15/15 |
+| New correction clips | 10/12 | 10/12 | 11/12 | 11/12 |
+
+All 24 controls produced the same raw and cleaned text across builds.
+On the four improved clips, the recognition time reported by the CLI
+increased by 287–322 ms, with a median increase of 319.5 ms. This is a
+single paired run on this Mac and excludes insertion and endpoint delay.
+Raw and Medium transcription preserved the original recognition results
+on all four clips.
+
+One new alarm request lost the entire second time. The first transcript
+ended in “Actual a.m.” and had no replacement minute to check, so MicDrop
+kept the original. Two other outputs lacked a final period. The benefit
+was confined to the original development clips. No human voice or live
+editor was involved in this comparison.
+
 ### Scheduling requests in 0.1.19
 
 On this Mac, five time corrections and five ordinary sentences were

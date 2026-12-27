@@ -123,6 +123,13 @@ In High, “Call Sarah. Replace Sarah with letters Sierra Alpha Romeo Alpha” c
 
 For a time correction with “actually”, say AM or PM for both times and finish the dictation after the second time. High accepts times written as words or digits, including “eight oh five AM” and “8.05 AM”. Try “meet at”, “book a call for”, “set my alarm for” or “move our meeting to”. You can also use “make that”, “no I mean” or “sorry I mean”.
 
+When Parakeet hears a clipped “actually” between two times, High may
+listen to the same short segment once more on your Mac. This adds one
+recognition pass to affected segments. The second transcript must
+contain “actually” and agree with the words and time information already
+recognized. If the first pass missed the new hour, check the recovered
+hour before sending. Live previews and raw WAV transcription skip this step.
+
 “Replace Tuesday with Wednesday” edits the current draft. After three matching replacements in separate verified dictations, open **Dictionary Suggestions** in the menu bar. Choose **Dismiss** for a one-off change or **Add to Dictionary** to reuse a spelling in future dictations. New suggestions stay local and have no effect until accepted. Existing entries remain active and can be removed in **Dictionary**.
 
 The dictionary applies whole-word text replacements. Where supported, Parakeet also uses up to 512 written phrases as decoder hotwords. The CLI command `dictionary learn` still promotes a mapping after three matching explicit observations. MicDrop does not monitor ordinary typing in other apps.
