@@ -2,6 +2,35 @@
 
 ## Local dictation and commands
 
+### Spoken clocks and live previews in 0.1.17
+
+High cleanup now accepts English words, digit pairs and dotted times in
+an explicit AM/PM correction. The [clock tests](../crates/text/tests/spoken_clock_corrections.rs)
+exercise each of the 720 hour and minute combinations once, rotating
+through six cue forms. All passed. A separate CLI check preserved 288
+controls, including ambiguous questions, invalid times and trailing prose.
+Preview tests cover incomplete targets and the transition to a complete
+time. They simulate recognition boundaries without a live microphone.
+
+Moira, Tessa and Rishi read six additional prompts each at 165 words per
+minute. The first three asked for a final time of 9:45 AM, 10:15 PM or
+2:50 PM. The other three described opening hours, added a request to
+bring copies or gave a time range. We compared both versions on the
+same recognized text and checked the intended times independently of
+sentence punctuation.
+
+| Synthetic speech inputs | 0.1.16 | 0.1.17 |
+| --- | --- | --- |
+| Earlier time edits | 4/6 | 5/6 |
+| Additional time edits | 6/9 | 8/9 |
+| Ordinary speech unchanged relative to 0.1.16 | — | 15/15 |
+
+The remaining two misses contained “leave as” or “Actu” in place of
+“leave at” or “actually”. These development examples helped refine the
+parser. The broader 150-clip suite is separate. Replaying its saved
+transcripts left all 150 outputs unchanged at 109 exact matches. All
+100 parser outputs and 208 cached English results also stayed the same.
+
 ### High cleanup in 0.1.16
 
 The paired comparison uses the same 150 Parakeet clips as 0.1.13. The

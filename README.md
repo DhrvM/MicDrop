@@ -92,6 +92,7 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | `Meet Friday, no, I mean Saturday, no, I mean Sunday.` | `Meet Sunday.` |
 | `Call Alex, actually make that Jordan.` | `Call Jordan.` in Medium or High |
 | `Meet at 3:30 PM. Actually 4:15 PM.` | `Meet at 4:15 PM.` in High |
+| `Call me by two thirty PM, actually three fifteen PM.` | `Call me by 3:15 PM.` in High |
 | `It costs $20, make that $30.` | `It costs $30.` in Medium or High |
 | `Meet Tuesday. replace Tuesday with Wednesday.` | `Meet Wednesday.` |
 | `Call Sarah. Replace Sarah with spelled S A R A.` | `Call Sara.` |
@@ -117,7 +118,7 @@ If MicDrop misheard a name, say “replace the last word with spelled” and spe
 
 In High, “Call Sarah. Replace Sarah with letters Sierra Alpha Romeo Alpha” can still produce “Call Sara.” if the recognizer hears “Sierra” as “C era” or “Zierra”. This requires an exact match for the original word and a close spelling. MicDrop leaves these inferred changes out of dictionary learning.
 
-For a time correction with “actually”, say AM or PM for both times and finish the dictation after the second time. If you have more to say, use “make that” instead.
+For a time correction with “actually”, say AM or PM for both times and finish the dictation after the second time. High accepts times written as words or digits, including “eight oh five AM” and “8.05 AM”. Use a scheduling phrase such as “meet at” or “call by”. You can also use “make that”, “no I mean” or “sorry I mean”.
 
 “Replace Tuesday with Wednesday” edits the current draft. After three matching replacements in separate verified dictations, open **Dictionary Suggestions** in the menu bar. Choose **Dismiss** for a one-off change or **Add to Dictionary** to reuse a spelling in future dictations. New suggestions stay local and have no effect until accepted. Existing entries remain active and can be removed in **Dictionary**.
 
