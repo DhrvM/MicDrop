@@ -3,6 +3,8 @@ use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
+mod formatting;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CleanupLevel {
@@ -165,6 +167,7 @@ impl TextEngine {
             }
         }
         let mut text = replay_commands(raw, !context.preserves_whitespace()).0;
+        text = formatting::format_spoken_punctuation(&text, !context.preserves_whitespace());
         text = format_numbered_list(&text);
         if let Some(pattern) = &self.mapping_pattern {
             text = replace_mappings(&text, pattern, &self.mappings);
