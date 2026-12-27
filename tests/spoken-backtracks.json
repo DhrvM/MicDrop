@@ -124,6 +124,146 @@
             "parse_expected_high": "Come, she have two meetings."
           }
         ]
+      },
+      {
+        "id": "time-no-i-mean",
+        "index": 8,
+        "spoken": "Meet at 3 PM, no, I mean 4 PM.",
+        "audio_expected": "Meet at 4 PM.",
+        "hypotheses": [
+          {
+            "transcript": "Meet at 3 pm. No, I mean 4 p.m.",
+            "parse_expected": "Meet at 4 PM."
+          },
+          {
+            "transcript": "Meet at 3 pm? No, I mean 4 p.m.",
+            "parse_expected": "Meet at 4 PM."
+          }
+        ]
+      },
+      {
+        "id": "time-actually-make-that",
+        "index": 9,
+        "spoken": "Meet at 3:30 p.m., actually make that 4:15 p.m.",
+        "audio_expected": "Meet at 4:15 PM.",
+        "hypotheses": [
+          {
+            "transcript": "Meet at 3 30 p.m. Actually 415 pm.",
+            "parse_expected": "Meet at 3 30 p.m. Actually 415 pm."
+          },
+          {
+            "transcript": "Meet at 330 pm, actually make that 415 pm.",
+            "parse_expected": "Meet at 4:15 PM."
+          },
+          {
+            "transcript": "Meet at 3 30 pm. Actually make that 415 pm.",
+            "parse_expected": "Meet at 4:15 PM."
+          }
+        ]
+      },
+      {
+        "id": "date-no-i-mean",
+        "index": 10,
+        "spoken": "Move it to March 12, no, I mean April 15.",
+        "audio_expected": "Move it to April 15.",
+        "hypotheses": [
+          {
+            "transcript": "Move it to the 12th of March. No, I mean the 15th of April.",
+            "parse_expected": "Move it to the 15th of April."
+          },
+          {
+            "transcript": "Move it to March twelfth? No, I mean April 15th.",
+            "parse_expected": "Move it to April 15th."
+          },
+          {
+            "transcript": "Move it to March 12th. No, I mean April 15th.",
+            "parse_expected": "Move it to April 15th."
+          }
+        ]
+      },
+      {
+        "id": "date-sorry-i-mean",
+        "index": 11,
+        "spoken": "The deadline is June 3, sorry, I mean June 13.",
+        "audio_expected": "The deadline is June 13.",
+        "hypotheses": [
+          {
+            "transcript": "The deadline is the 3rd of June. Sorry. I mean the 13th of June.",
+            "parse_expected": "The deadline is the 13th of June."
+          },
+          {
+            "transcript": "The deadline is June 3rd, sorry, I mean June 13.",
+            "parse_expected": "The deadline is June 13."
+          },
+          {
+            "transcript": "The deadline is June 3, sorry, I mean June 13th.",
+            "parse_expected": "The deadline is June 13th."
+          }
+        ]
+      },
+      {
+        "id": "time-make-that",
+        "index": 12,
+        "spoken": "Book it for 2 PM, make that 2:30 PM.",
+        "audio_expected": "Book it for 2:30 PM.",
+        "hypotheses": [
+          {
+            "transcript": "Book it for 2 pm. Make that 2 30 p.m.",
+            "parse_expected": "Book it for 2:30 PM."
+          },
+          {
+            "transcript": "Book it for 2 p.m. Make the 2 30 pm.",
+            "parse_expected": "Book it for 2 p.m. Make the 2 30 pm."
+          }
+        ]
+      },
+      {
+        "id": "quoted-date-control",
+        "index": 13,
+        "spoken": "The note says, quote, March 12, no, I mean April 15, end quote.",
+        "audio_expected": "The note says, quote, March 12, no, I mean April 15, end quote.",
+        "hypotheses": [
+          {
+            "transcript": "The note says, quote, the 12th of March, no, I mean the 15th of April, end quote.",
+            "parse_expected": "The note says, quote, the 12th of March, no, I mean the 15th of April, end quote."
+          },
+          {
+            "transcript": "The note says, quote, March twelfth, no, I mean April 15th, end quote.",
+            "parse_expected": "The note says, quote, March twelfth, no, I mean April 15th, end quote."
+          },
+          {
+            "transcript": "The note says, quote, March 12th. No, I mean April 15th, end quote.",
+            "parse_expected": "The note says, quote, March 12th. No, I mean April 15th, end quote."
+          }
+        ]
+      },
+      {
+        "id": "reported-make-that-control",
+        "index": 14,
+        "spoken": "The phrase make that 4 PM appears in the schedule.",
+        "audio_expected": "The phrase make that 4 PM appears in the schedule.",
+        "hypotheses": [
+          {
+            "transcript": "The phrase make that 4 p.m. appears in the schedule.",
+            "parse_expected": "The phrase make that 4 p.m. appears in the schedule."
+          },
+          {
+            "transcript": "The phrase make that 4 pm appears in the schedule.",
+            "parse_expected": "The phrase make that 4 pm appears in the schedule."
+          }
+        ]
+      },
+      {
+        "id": "genuine-make-that-control",
+        "index": 15,
+        "spoken": "Please make that 4 PM meeting in the room.",
+        "audio_expected": "Please make that 4 PM meeting in the room.",
+        "hypotheses": [
+          {
+            "transcript": "Please make that 4 p.m. meeting in the room.",
+            "parse_expected": "Please make that 4 p.m. meeting in the room."
+          }
+        ]
       }
     ]
   }

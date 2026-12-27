@@ -2,13 +2,44 @@
 
 ## Local dictation and commands
 
+### Correcting dates and times in 0.1.12
+
+The last eight prompts in [the correction suite](../tests/spoken-backtracks.json)
+add 24 clips from Samantha, Daniel and Karen. The same recordings were used
+for both releases. At High, exact matches rose from 0/24 to 8/24. A manual
+review separates missed corrections from differences in written form.
+
+| New prompts | Intended behavior in 0.1.12 | Exact drafts |
+| --- | --- | --- |
+| Replace a time | 7/9 | 7/9 |
+| Replace a date | 6/6 | 1/6 |
+| Preserve quotes and ordinary speech | 9/9 | 0/9 |
+
+In two recordings, the recognizer dropped “make that” or heard “make the”.
+Both drafts kept the original wording. Five corrected dates used forms
+such as “April 15th” or “the 15th of April” where the target was “April 15”.
+The nine controls preserved the recognized text exactly. Their capitalization,
+punctuation or date style differed from the fixed audio targets.
+
+The [calendar test](../crates/text/tests/date_correction_boundaries.rs)
+checks seven targets for each month in both Medium and High. A bare day
+can replace the day at the end of a draft. Additional words such as
+“23 dollars” keep the correction literal. With no year, February 29 is
+allowed. Replaying 120 clean and noisy reader transcripts through both
+levels gave the same drafts as 0.1.11.
+
+Run `scripts/tests/spoken-edits.sh --lists --positional --corrections --backtracks --cleanup high --strict`.
+The combined run passed 89/89 supplied transcripts and 5/5 literal checks.
+Strict scoring still fails with 83/126 exact audio drafts. These synthetic
+voices and development prompts do not establish live dictation accuracy.
+
 ### Changing your mind while speaking
 
 Run `scripts/tests/spoken-edits.sh --backtracks --cleanup high --strict`
 after building the release binary. Repeat with `--cleanup medium`. To
 replay recordings, pass `--audio-dir` with the base clips at its root and
 the [additional prompts](../tests/spoken-backtracks.json) in `backtracks/`.
-The 24 clips use Samantha, Daniel and Karen at 160 words per minute.
+The original 24 clips below use Samantha, Daniel and Karen at 160 words per minute.
 
 | Prompt group | High in 0.1.10 | High in 0.1.11 |
 | --- | --- | --- |

@@ -54,6 +54,11 @@ LOCAL EDITS
   that decision in June.” The whole sentence should stay intact.
 • Pause after “Call Emma.” Then say “No, I mean Alice tomorrow.”
   Check for “Call Alice tomorrow.” Try a dollar amount and check the digits.
+• With Medium or High, say “Move it to March 12, no, I mean April 15.”
+  Check that only April 15 remains. Then try “Meet at 3 PM, no, I mean
+  4 PM.” Pause before the second “PM” and check the final time on release.
+• Try “Move it to February 12, no, I mean 31.” Check that MicDrop leaves
+  both parts for review instead of silently changing the date to February 31.
 • Compare “Um. We should go.” with “The word um is a filler.”
   The second sentence should keep the word if the recognizer heard it.
 • Say “We should we should go.” Medium and High should keep one “We should”.
