@@ -442,7 +442,8 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
         [main addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
         NSApp.mainMenu = main;
         self.libraryWindows = [NSMutableDictionary dictionary];
-        for (NSArray *entry in @[@[@"Dictionary…", @"dictionary"], @[@"Snippets…", @"snippet"],
+        for (NSArray *entry in @[@[@"Dictionary…", @"dictionary"], @[@"Dictionary Suggestions…", @"suggestion"],
+                                 @[@"Snippets…", @"snippet"],
                                  @[@"Dictation History…", @"history"]]) {
             NSMenuItem *item = [menu addItemWithTitle:entry[0] action:@selector(showLibrary:) keyEquivalent:@""];
             item.target = self;
@@ -831,9 +832,11 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
 - (void)showLibrary:(NSMenuItem *)sender {
     NSString *kind = sender.representedObject;
     NSWindowController *manager = self.libraryWindows[kind];
-    if (!manager.window.visible) {
+    if (!manager || !manager.window.visible) {
         manager = [[MDLibraryManager alloc] initWithKind:kind];
         self.libraryWindows[kind] = manager;
+    } else if ([kind isEqual:@"suggestion"]) {
+        [(MDLibraryManager *)manager reloadItems];
     }
     [manager showWindow:nil];
     [NSApp activateIgnoringOtherApps:YES];

@@ -92,7 +92,11 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | `kebab case request user end name` | `request-user` in code/terminal apps |
 | `mention file src/main.rs end file` | `@src/main.rs` in Cursor/Windsurf |
 
-Parakeet applies canonical vocabulary as decoder hotwords where supported (up to 512 valid phrases); every dictionary entry also participates in whole-word text replacement. Three matching **explicit** corrections promote a learned mapping. Applied spoken replacement commands count once per original successfully inserted dictation; retries and automatic edits do not. `dictionary learn` records a manual observation. Ordinary typing elsewhere is not monitored.
+### Review repeated corrections
+
+“Replace Tuesday with Wednesday” edits the current draft. After three matching replacements in separate verified dictations, open **Dictionary Suggestions** in the menu bar. Choose **Dismiss** for a one-off change or **Add to Dictionary** to reuse a spelling in future dictations. New suggestions stay local and have no effect until accepted. Existing entries remain active and can be removed in **Dictionary**.
+
+The dictionary applies whole-word text replacements. Where supported, Parakeet also uses up to 512 written phrases as decoder hotwords. The CLI command `dictionary learn` still promotes a mapping after three matching explicit observations. MicDrop does not monitor ordinary typing in other apps.
 
 ## Additional languages
 
