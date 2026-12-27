@@ -6,7 +6,7 @@ The comparison covers the seven areas requested for MicDrop. Wispr Flow's docume
 
 1. Protect the destination and recorded speech first. Guard live mutations, cancellation, shortcut releases and interruption recovery. On a microphone fault, stop and preserve captured speech instead of silently switching inputs.
 2. Make recovery and customization accessible from the menu bar. Keep literal snippets local and expose the full saved transcript before copying.
-3. Separate local cleanup success from delivery failures. Check the actual API with synthetic text only. Keep transcription quality and recognition timing with the separate evaluation effort.
+3. Verify local cleanup and recovery with networking disabled. Compare intentional corrections, literal mentions, repeated starts and mixed punctuation. Keep transcription quality and recognition timing with the separate evaluation effort.
 4. Run the automated checks below. Complete the paired trials before calling the product equivalent or better.
 
 ## Evidence and release checks
@@ -15,7 +15,7 @@ The comparison covers the seven areas requested for MicDrop. Wispr Flow's docume
 | --- | --- | --- |
 | Local recognition | Resident local model, timing fields in recovery records | Use the independent eval results for accuracy. Compare release-to-verified-insertion p50/p95 separately, including cleanup and UI time. |
 | Capture and VAD | Callback watchdog and input name checks, with simulated disconnect, default change, stall and recovery tests | Test built-in, USB and Bluetooth microphones, including profile changes, disconnects, a silent room and unplugging while speaking. Check that partial audio survives and the next session starts. Same-name devices may be indistinguishable. |
-| AI cleanup | Local result preserved on synthetic live HTTP 401. Mock coverage for successful requests, timeouts, oversized replies and rejected edits | Repeat with accepted credentials and check a real successful response. Confirm the notch shows local cleanup only after verified insertion. |
+| Local cleanup | [Command replays and literal safety checks](validation.md), local autocorrect, and spoken formatting | Compare corrections and unintended edits on matched spontaneous dictation. Test with Wi-Fi off and an older profile. |
 | Dictionary and snippets | Local editor, persisted changes, literal multiline snippets | Compare adding, finding, editing, deleting and invoking entries. MicDrop requires “insert snippet” followed by the name. Flow also supports inline triggers. |
 | Crash recovery | Journal, history preview and copy, abrupt process exit and mismatched record tests | Terminate at first preview, release, cleanup, native write and receipt persistence. Verify copy after relaunch, no duplicate delivery, and retained audio when available. |
 | Insertion | Focus, value and UTF-16 selection checks, redundant live replacement avoidance | Verify real undo, selection restoration, rich text, IME, terminal and protected fields in the app matrix below. |
@@ -28,7 +28,7 @@ Use a disposable document in TextEdit, Notes, Safari and Chrome text areas, Slac
 - Try an empty field, a selected phrase next to emoji, an edited caret, app switch, cancellation and a single Undo. Check the entire value, selection and formatting after each action.
 - In Terminal use harmless plain text. Confirm multiline content never executes. In a test password field verify zero writes.
 - Require zero wrong-field writes, duplicate insertions, destructive rollbacks, unintended submissions and lost recoverable drafts. Any incident blocks release.
-- Compare verified delivery rate, single-undo restoration rate, recovery steps and p50/p95 release latency per app. Report counts and paired differences. Treat small or noisy differences as inconclusive. Report local-only and remote cleanup separately.
+- Compare verified delivery rate, single-undo restoration rate, recovery steps and p50/p95 release latency per app. Report counts and paired differences. Treat small or noisy differences as inconclusive. Record each product’s processing mode.
 
 ## Reference workflows
 
@@ -38,11 +38,13 @@ Use a disposable document in TextEdit, Notes, Safari and Chrome text areas, Slac
 
 ## Reproduction
 
-Run from the repository root on macOS. The library and notch preview checks need a desktop session. They use synthetic data. The workspace HTTP fixtures need loopback access.
+Run from the repository root on macOS. The library and notch preview checks need a desktop session. They use synthetic data.
 
 ```sh
 scripts/cargo.sh test --workspace --offline
 scripts/cargo.sh clippy --workspace --lib --bins --tests --offline -- -D warnings
+sh scripts/tests/permissions.sh
+sh scripts/tests/composer.sh
 sh scripts/tests/insertion-safety.sh
 sh scripts/tests/panel-state.sh
 sh scripts/tests/library.sh

@@ -32,6 +32,17 @@ STRESS CHECKS
 • Quit during a test dictation and relaunch. Search Dictation History and
   check for duplicate delivery. Repeat in Notes, a browser and your editor.
 
+LOCAL EDITS
+• In TextEdit, try “Meet on Tuesday, no, I mean Wednesday.” Check that
+  “Meet on” survives and only Wednesday remains.
+• Say “We should we should go.” Medium and High should keep one “We should”.
+  Then try “very very good” and check that the emphasis survives.
+• Say “Hello insert comma Sam insert period” and check for “Hello, Sam.”
+• Try “First insert new paragraph Second” and check for a blank line.
+• Say “The trial period ends today.” The word “period” should stay intact.
+• Repeat offline with Wi-Fi off. Compare the recognized words in History
+  with the intended edit before reporting a suspected command failure.
+
 REPORT
 Record app name and version, microphone, action, expected result, actual
 result, time and reproducibility. Recovery record.json contains first_preview_ms
