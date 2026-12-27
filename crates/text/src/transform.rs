@@ -204,6 +204,9 @@ impl TextEngine {
         } else if level != CleanupLevel::None {
             text = fillers::remove_fillers(&text);
             text = autocorrect::autocorrect(&text, level);
+            if level == CleanupLevel::High {
+                text = grammar::capitalize_sentence_starts(&text, &self.mappings);
+            }
         }
         ProcessedText {
             text,

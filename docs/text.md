@@ -37,7 +37,9 @@ The recognizer may add sentence breaks inside a correction. “Call Emma. No, I 
 
 Medium and High also remove short repeated starts such as “We should we should go.” They preserve common emphasis such as “very very” and grammatical repetition such as “had had”. The recognition rules are conservative heuristics. Use None for verbatim repetitions and review names and numbers before sending.
 
-High additionally checks a small set of English present-tense agreement errors at the beginning of a sentence. “She have two meetings.” becomes “She has two meetings.” and “They is waiting.” becomes “They are waiting.” The check skips questions, recognized quotations, code and terminals. It does not infer tense or rewrite entire sentences. Existing profiles keep their chosen cleanup level.
+High additionally checks a small set of English present-tense agreement errors at the beginning of a sentence. “She have two meetings.” becomes “She has two meetings.” and “They is waiting.” becomes “They are waiting.” The agreement check skips questions, recognized quotations, code and terminals.
+
+High also capitalizes common lowercase English sentence starters after cleanup. For example, “Um, could you check the report?” becomes “Could you check the report?” The rule leaves unfamiliar words alone, so a missed proper name may still need a dictionary entry. Existing profiles keep their chosen level.
 
 ### Dictionary
 
