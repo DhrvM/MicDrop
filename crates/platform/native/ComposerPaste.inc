@@ -199,6 +199,7 @@ typedef NS_ENUM(NSInteger, MDComposerPasteSample) {
     MDComposerPasteSampleUnchanged,
     MDComposerPasteSampleChangedMismatch,
     MDComposerPasteSampleFocusChanged,
+    MDComposerPasteSampleClipboardChanged,
 };
 
 static MDComposerPasteSample mdComposerClassifyPasteSample(BOOL focused,
@@ -231,6 +232,8 @@ static NSString *mdComposerPasteDiagnostic(MDComposerPasteSample sample) {
             return @"Paste was requested. The draft changed unexpectedly. Check the field before using Copy.";
         case MDComposerPasteSampleFocusChanged:
             return @"The focused field changed while MicDrop was verifying the paste. Check it before using Copy.";
+        case MDComposerPasteSampleClipboardChanged:
+            return @"The clipboard changed before verification. Check the destination before using Copy.";
         case MDComposerPasteSampleVerified:
             return @"";
     }
@@ -324,6 +327,119 @@ static BOOL mdComposerUnchanged(MDTarget *target, char **error) {
     return validateTarget(target, error);
 }
 
+typedef BOOL (^MDComposerPreflightBlock)(void);
+typedef void (^MDComposerPostBlock)(void);
+typedef MDComposerPasteSample (^MDComposerSampleBlock)(void);
+typedef void (^MDComposerWaitBlock)(NSTimeInterval);
+
+static BOOL mdComposerBoardContainsTranscript(NSPasteboard *board, NSString *text) {
+    NSArray<NSPasteboardItem *> *items = board.pasteboardItems;
+    if (items.count != 1) return NO;
+    NSPasteboardItem *item = items.firstObject;
+    NSString *actual = [item stringForType:NSPasteboardTypeString];
+    return [actual isEqualToString:text] &&
+        [item.types containsObject:@"org.nspasteboard.TransientType"] &&
+        [item.types containsObject:@"org.nspasteboard.ConcealedType"];
+}
+
+// Shared transaction core. Tests inject a private pasteboard and a view-local
+// paste callback; production injects one targeted Cmd-V event pair.
+static int mdComposerPasteTransaction(NSPasteboard *board, NSString *text,
+                                      MDComposerPreflightBlock preflight,
+                                      MDComposerPostBlock postPaste,
+                                      MDComposerSampleBlock readSample,
+                                      MDComposerWaitBlock wait,
+                                      char **error) {
+    NSInteger initial = board.changeCount;
+    NSArray *saved = mdSaveClipboard(board);
+    if (!saved || initial != board.changeCount) {
+        fail(error, @"Could not preserve your clipboard. Use Copy to paste manually.");
+        return MD_DELIVERY_COPY_REQUIRED;
+    }
+    if (!preflight()) return MD_DELIVERY_NOT_ATTEMPTED;
+
+    NSInteger owner = -1;
+    int result = MD_DELIVERY_NOT_ATTEMPTED;
+    @try {
+        if (board.changeCount != initial) {
+            fail(error, @"The clipboard changed. Use Copy.");
+            return MD_DELIVERY_COPY_REQUIRED;
+        }
+        NSInteger prepared = [board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
+        if (board.changeCount != prepared) {
+            fail(error, @"The clipboard changed before insertion. Use Copy.");
+            return MD_DELIVERY_COPY_REQUIRED;
+        }
+        owner = prepared;
+        if (![board writeObjects:@[mdTranscriptItem(text)]]) {
+            fail(error, @"Could not prepare the clipboard. Use Copy.");
+            return MD_DELIVERY_COPY_REQUIRED;
+        }
+        NSInteger staged = board.changeCount;
+        BOOL containsTranscript = mdComposerBoardContainsTranscript(board, text);
+        if (staged < prepared || !containsTranscript || board.changeCount != staged) {
+            fail(error, @"The clipboard changed before insertion. Use Copy.");
+            return MD_DELIVERY_COPY_REQUIRED;
+        }
+        owner = staged;
+        if (!preflight()) return result;
+        if (board.changeCount != owner || !mdComposerBoardContainsTranscript(board, text)) {
+            fail(error, @"The clipboard changed before insertion. Use Copy.");
+            return MD_DELIVERY_COPY_REQUIRED;
+        }
+
+        // Exactly one targeted paste request. No Return and no fallback route.
+        postPaste();
+        result = MD_DELIVERY_UNVERIFIED_PASTE;
+        MDComposerPasteSample sample = MDComposerPasteSampleUnreadable;
+        NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
+        NSTimeInterval elapsed = 0;
+        NSTimeInterval interval = 0.025;
+        const NSTimeInterval initialWindow = 0.5;
+        const NSTimeInterval maximumWindow = 1.0;
+        for (;;) {
+            wait(interval);
+            sample = readSample();
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            NSTimeInterval wallElapsed = now >= started ? now - started : 0;
+            elapsed = MAX(elapsed + interval, wallElapsed);
+            if (sample == MDComposerPasteSampleVerified) {
+                result = MD_DELIVERY_VERIFIED_PASTE;
+                break;
+            }
+            if (board.changeCount != owner) {
+                sample = MDComposerPasteSampleClipboardChanged;
+                break;
+            }
+            if (sample == MDComposerPasteSampleFocusChanged) break;
+            if (elapsed >= maximumWindow) break;
+            if (elapsed >= initialWindow) interval = 0.05;
+            else if (elapsed >= 0.2) interval = 0.04;
+        }
+        if (result != MD_DELIVERY_VERIFIED_PASTE && (!error || !*error)) {
+            fail(error, mdComposerPasteDiagnostic(sample));
+        }
+    } @finally {
+        if (owner != -1) mdRestoreClipboard(board, owner, saved);
+    }
+    return result;
+}
+
+static BOOL mdComposerCreatePasteEvents(CGEventRef *down, CGEventRef *up) {
+    *down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, true);
+    *up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, false);
+    if (!*down || !*up) {
+        if (*down) CFRelease(*down);
+        if (*up) CFRelease(*up);
+        *down = NULL;
+        *up = NULL;
+        return NO;
+    }
+    CGEventSetFlags(*down, kCGEventFlagMaskCommand);
+    CGEventSetFlags(*up, kCGEventFlagMaskCommand);
+    return YES;
+}
+
 static int mdPasteComposer(MDTarget *target, NSString *text, char **error) {
     if (target.liveWriteAttempted || target.liveStarted) {
         fail(error, @"A live draft may already be present. Check it before pasting.");
@@ -343,84 +459,41 @@ static int mdPasteComposer(MDTarget *target, NSString *text, char **error) {
             return MD_DELIVERY_COPY_REQUIRED;
         }
     }
-    NSPasteboard *board = NSPasteboard.generalPasteboard;
-    NSInteger initial = board.changeCount;
-    NSArray *saved = mdSaveClipboard(board);
-    if (!saved || initial != board.changeCount) {
-        fail(error, @"Could not preserve your clipboard. Use Copy to paste manually.");
-        return MD_DELIVERY_COPY_REQUIRED;
-    }
-    CGEventRef down = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, true);
-    CGEventRef up = CGEventCreateKeyboardEvent(NULL, kVK_ANSI_V, false);
-    if (!down || !up) {
-        if (down) CFRelease(down);
-        if (up) CFRelease(up);
+    CGEventRef down = NULL;
+    CGEventRef up = NULL;
+    if (!mdComposerCreatePasteEvents(&down, &up)) {
         fail(error, @"Could not prepare Paste. Use Copy.");
         return MD_DELIVERY_COPY_REQUIRED;
     }
-    CGEventSetFlags(down, kCGEventFlagMaskCommand);
-    CGEventSetFlags(up, kCGEventFlagMaskCommand);
-    NSInteger owner = -1;
-    int result = MD_DELIVERY_NOT_ATTEMPTED;
-    @try {
-        if (!mdComposerUnchanged(target, error)) return result;
-        if (board.changeCount != initial) {
-            fail(error, @"The clipboard changed. Use Copy.");
-            return MD_DELIVERY_COPY_REQUIRED;
-        }
-        owner = [board prepareForNewContentsWithOptions:NSPasteboardContentsCurrentHostOnly];
-        if (![board writeObjects:@[mdTranscriptItem(text)]]) {
-            fail(error, @"Could not prepare the clipboard. Use Copy.");
-            return MD_DELIVERY_COPY_REQUIRED;
-        }
-        owner = board.changeCount;
-        if (!mdComposerUnchanged(target, error)) return result;
-        if (board.changeCount != owner) {
-            fail(error, @"The clipboard changed before insertion. Use Copy.");
-            return MD_DELIVERY_COPY_REQUIRED;
-        }
-        // One targeted Paste. Never synthesize Return or fall through to HID.
+    MDComposerPreflightBlock preflight = ^BOOL{
+        return mdComposerUnchanged(target, error);
+    };
+    MDComposerPostBlock postPaste = ^{
         CGEventPostToPid(target.pid, down);
         CGEventPostToPid(target.pid, up);
-        result = MD_DELIVERY_UNVERIFIED_PASTE;
-        NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.5;
-        MDComposerPasteSample sample = MDComposerPasteSampleUnreadable;
-        do {
-            [NSThread sleepForTimeInterval:0.025];
-            if (!validateTarget(target, error)) {
-                sample = MDComposerPasteSampleFocusChanged;
-                break;
-            }
-            NSString *value = nil;
-            BOOL hasRange = NO;
-            NSRange actual = NSMakeRange(0, 0);
-            if (canVerify) {
-                NSInteger valueMethod = target.composerValueMethod;
-                value = mdComposerReadWholeValue(target, &valueMethod);
-                NSInteger selectionMethod = target.composerSelectionMethod;
-                hasRange = mdComposerReadSelection(target.element, &selectionMethod, &actual);
-                if (!validateTarget(target, error)) {
-                    sample = MDComposerPasteSampleFocusChanged;
-                    break;
-                }
-                sample = mdComposerClassifyPasteSample(YES, target.originalValue, expected,
-                                                       value, hasRange, actual, caret);
-                if (sample == MDComposerPasteSampleVerified) {
-                    result = MD_DELIVERY_VERIFIED_PASTE;
-                    break;
-                }
-            } else {
-                sample = mdComposerClassifyPasteSample(YES, target.originalValue, nil,
-                                                       nil, NO, actual, caret);
-            }
-        } while (board.changeCount == owner && NSProcessInfo.processInfo.systemUptime < deadline);
-        if (result != MD_DELIVERY_VERIFIED_PASTE && (!error || !*error)) {
-            fail(error, mdComposerPasteDiagnostic(sample));
-        }
+    };
+    MDComposerSampleBlock readSample = ^MDComposerPasteSample{
+        if (!validateTarget(target, error)) return MDComposerPasteSampleFocusChanged;
+        if (!canVerify) return MDComposerPasteSampleUnreadable;
+        NSInteger valueMethod = target.composerValueMethod;
+        NSString *value = mdComposerReadWholeValue(target, &valueMethod);
+        NSInteger selectionMethod = target.composerSelectionMethod;
+        NSRange actual = NSMakeRange(0, 0);
+        BOOL hasRange = mdComposerReadSelection(target.element, &selectionMethod, &actual);
+        if (!validateTarget(target, error)) return MDComposerPasteSampleFocusChanged;
+        return mdComposerClassifyPasteSample(YES, target.originalValue, expected,
+                                             value, hasRange, actual, caret);
+    };
+    int result = MD_DELIVERY_NOT_ATTEMPTED;
+    @try {
+        result = mdComposerPasteTransaction(NSPasteboard.generalPasteboard, text,
+                                             preflight, postPaste, readSample,
+                                             ^(NSTimeInterval duration) {
+                                                 [NSThread sleepForTimeInterval:duration];
+                                             }, error);
     } @finally {
         CFRelease(down);
         CFRelease(up);
-        if (owner != -1) mdRestoreClipboard(board, owner, saved);
     }
     return result;
 }
