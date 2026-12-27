@@ -1,5 +1,6 @@
 #import <Carbon/Carbon.h>
 #import "NotchState.h"
+#import "NotchTheme.h"
 #import "WaveformView.h"
 
 static void fail(char **out, NSString *message) {
@@ -106,6 +107,10 @@ static NSColor *mdPureBlack(void) {
 @property (strong) NSTimer *cursorTimer;
 @property BOOL hovered;
 @property BOOL expanded;
+@property BOOL compact;
+@property CGFloat rms;
+- (BOOL)wantsDetails;
+- (BOOL)wantsPanel;
 @property BOOL busy;
 @property BOOL hasError;
 @property (copy) NSString *errorMessage;
@@ -164,7 +169,7 @@ static NSColor *mdPureBlack(void) {
 - (void)mouseExited:(NSEvent *)event { (void)event; [self.owner noteHover:NO]; }
 - (void)mouseDown:(NSEvent *)event {
     (void)event;
-    if (!self.owner.expanded) [self.owner toggle:nil];
+    [self.owner noteHover:YES];
 }
 @end
 
@@ -195,7 +200,7 @@ static NSColor *mdPureBlack(void) {
 - (void)mouseExited:(NSEvent *)event { (void)event; [self.owner noteHover:NO]; }
 - (void)mouseDown:(NSEvent *)event {
     (void)event;
-    if (!self.owner.expanded) [self.owner toggle:nil];
+    [self.owner noteHover:YES];
 }
 @end
 
@@ -302,6 +307,7 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     self.panel = [[MDPanel alloc] initWithContentRect:NSMakeRect(0, 0, 180, 32) styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel | NSWindowStyleMaskFullSizeContentView backing:NSBackingStoreBuffered defer:NO];
     self.panel.floatingPanel = YES;
     self.panel.level = NSFloatingWindowLevel;
+    self.panel.animationBehavior = NSWindowAnimationBehaviorNone;
     self.panel.hidesOnDeactivate = NO;
     self.panel.becomesKeyOnlyIfNeeded = YES;
     self.panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary | NSWindowCollectionBehaviorStationary | NSWindowCollectionBehaviorIgnoresCycle;
@@ -355,7 +361,7 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     self.logoView.reduceMotion = self.reduceMotion;
     self.cursorGlowView.reduceMotion = self.reduceMotion;
     self.statusLabel = label(@"Ready", NSZeroRect, 13);
-    self.statusLabel.font = [NSFont menuBarFontOfSize:0];
+    self.statusLabel.font = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
     self.statusLabel.textColor = NSColor.whiteColor;
     self.timerLabel = label(@"00:00", NSZeroRect, 13);
     self.timerLabel.alignment = NSTextAlignmentRight;
@@ -402,9 +408,17 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     self.hovered = inside;
     [self layoutNotchAnimated:YES];
 }
+- (BOOL)wantsDetails {
+    return self.manuallyShown || self.hovered || self.hasError;
+}
+- (BOOL)wantsPanel {
+    return !self.chromeHidden && (self.wantsDetails || self.recording || self.busy || self.phase == MDSuccess);
+}
 - (void)layoutNotchAnimated:(BOOL)animated {
     NSScreen *screen = [self notchScreen];
     if (!screen || !self.panel || !self.wingPanel) return;
+    self.expanded = self.wantsPanel;
+    self.compact = self.expanded && !self.wantsDetails;
     if (self.chromeHidden) {
         if (self.panel.visible) [self.panel orderOut:nil];
         if (self.wingPanel.visible) [self.wingPanel orderOut:nil];
@@ -426,19 +440,28 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
         }
     }
     if (self.display == 2) fused = YES;
-    BOOL open = self.phase == MDSuccess || self.manuallyShown || self.hovered || self.recording || self.busy || self.hasError;
-    self.expanded = open;
+    BOOL open = self.expanded;
     if (open && self.errorMessage.length && !self.hasError) {
         self.preview.stringValue = self.errorMessage;
         self.preview.textColor = [NSColor colorWithWhite:1 alpha:0.72];
     }
     CGFloat menuBottom = NSMaxY(screen.visibleFrame);
     CGFloat screenTop = NSMaxY(screen.frame);
-    CGFloat band = MAX(24, screenTop - menuBottom);
-    CGFloat ear = 96;
+    CGFloat band = MAX(screen.safeAreaInsets.top, screenTop - menuBottom);
+    if (fused) {
+        band = MAX(24, band);
+        menuBottom = screenTop - band;
+    } else {
+        menuBottom = MIN(menuBottom, screenTop - screen.safeAreaInsets.top) - 6;
+    }
+    CGFloat ear = MDWingWidth;
+    self.notchView.squareTop = fused;
+    self.wingView.cornerRadius = open ? 0 : MIN(12, band / 2.0);
+    NSView *logoHost = fused ? self.wingView : self.notchView;
+    if (self.logoView.superview != logoHost) [logoHost addSubview:self.logoView];
     if (fused) {
         NSRect wings = NSMakeRect(round(notchLeft - ear), round(screenTop - band), round(notchWidth + ear * 2), round(band));
-        self.wingView.cornerRadius = MIN(12, band / 2.0);
+        [self.wingView setNeedsDisplay:YES];
         NSFont *menuFont = [NSFont menuBarFontOfSize:0];
         CGFloat logoH = MAX(11, round(menuFont.ascender - menuFont.descender));
         logoH = MIN(logoH, band - 6);
@@ -452,34 +475,41 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     } else if (self.wingPanel.visible) {
         [self.wingPanel orderOut:nil];
     }
+    BOOL details = open && !self.compact;
     self.statusLabel.hidden = !open;
-    self.timerLabel.hidden = !open;
-    self.preview.hidden = !open;
-    self.toggleButton.hidden = !open;
-    self.clipboardButton.hidden = !open;
-    self.retryButton.hidden = !open;
-    self.cancelButton.hidden = !open;
-    CGFloat panelWidth = self.previewWidth ?: 340;
-    CGFloat panelHeight = 156;
-    self.statusLabel.frame = NSMakeRect(16, panelHeight - 34, panelWidth - 108, 20);
-    self.timerLabel.frame = NSMakeRect(panelWidth - 86, panelHeight - 34, 70, 20);
+    self.timerLabel.hidden = !self.recording;
+    self.preview.hidden = !details;
+    self.toggleButton.hidden = !details;
+    self.clipboardButton.hidden = !details;
+    self.retryButton.hidden = !details;
+    self.cancelButton.hidden = !details;
+    CGFloat panelWidth = self.compact ? (fused ? MAX(232, notchWidth + 2 * ear) : 254)
+                                      : (self.previewWidth ?: MDExpandedWidth);
+    CGFloat panelHeight = self.compact ? MDCompactHeight : MDExpandedHeight;
+    CGFloat headerY = self.compact ? 9 : panelHeight - 34;
+    CGFloat leading = fused ? 16 : 52;
+    if (!fused) self.logoView.frame = NSMakeRect(11, headerY - 3, 34, 26);
+    self.statusLabel.frame = NSMakeRect(leading, headerY, panelWidth - leading - 90, 20);
+    self.timerLabel.frame = NSMakeRect(panelWidth - 86, headerY, 70, 20);
     self.preview.frame = NSMakeRect(16, 48, panelWidth - 32, 58);
-    self.toggleButton.frame = NSMakeRect(12, 12, 74, 28);
-    self.clipboardButton.frame = NSMakeRect(92, 12, 74, 28);
-    self.retryButton.frame = NSMakeRect(172, 12, 74, 28);
-    self.cancelButton.frame = NSMakeRect(252, 12, 76, 28);
+    CGFloat width = (panelWidth - 42) / 4;
+    NSUInteger index = 0;
+    for (NSButton *button in @[self.toggleButton, self.clipboardButton, self.retryButton, self.cancelButton]) {
+        button.frame = NSMakeRect(12 + index++ * (width + 6), 12, width, 28);
+    }
     if (!open) {
         if (self.panel.visible) [self.panel orderOut:nil];
         return;
     }
     NSRect frame = NSMakeRect(round(centerX - panelWidth / 2.0), round(menuBottom - panelHeight), panelWidth, panelHeight);
     BOOL wasVisible = self.panel.visible;
-    if (!wasVisible) [self.panel orderFrontRegardless];
+
     if (self.reduceMotion || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion || !animated || !wasVisible || NSEqualRects(self.panel.frame, frame)) {
         [self.panel setFrame:frame display:YES];
+        if (!wasVisible) [self.panel orderFrontRegardless];
     } else {
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-            context.duration = 0.2;
+            context.duration = MDExpansionSeconds;
             [self.panel.animator setFrame:frame display:YES];
         } completionHandler:nil];
     }
@@ -493,13 +523,14 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
 - (void)advanceLogo:(NSTimeInterval)dt {
     MDLogoView *logo = self.logoView;
     if (!logo || dt <= 0) return;
-    CGFloat target = self.recording ? 1 : 0;
-    CGFloat next = logo.speech + (target - logo.speech) * MIN(1, dt * 3.2);
-    if (fabs(next - target) < 0.012) next = target;
-    BOOL moving = logo.speech > 0.001 || next > 0.001;
+    BOOL active = self.recording || self.phase == MDTranscribing || self.phase == MDCleaning;
+    BOOL still = self.reduceMotion || NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    CGFloat next = still ? 0 : mdEnvelope(logo.speech, self.recording ? self.rms : 0, dt);
+    BOOL changed = logo.active != active || next != logo.speech;
+    logo.active = active;
     logo.speech = next;
-    if (!moving) return;
-    logo.time += dt;
+    if (!changed && (still || !active)) return;
+    if (!still) logo.time += self.recording ? dt : dt * 0.5;
     [logo setNeedsDisplay:YES];
 }
 - (void)updateCursorIndicator:(NSTimer *)timer {
@@ -533,7 +564,7 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
 }
 - (void)showPanel:(id)sender {
     (void)sender;
-    BOOL currentlyShown = !self.chromeHidden && (self.manuallyShown || self.panel.visible);
+    BOOL currentlyShown = !self.chromeHidden && (self.manuallyShown || self.expanded);
     self.manuallyShown = !currentlyShown;
     self.chromeHidden = currentlyShown;
     [self layoutNotchAnimated:NO];
@@ -591,6 +622,7 @@ void md_update_ui(const MDUpdate *update) {
     MDDelegate *delegate = activeDelegate;
     if (!delegate || !update) return;
     BOOL wasRecording = delegate.recording;
+    delegate.rms = update->rms;
     BOOL wasOpen = delegate.expanded;
     delegate.recording = update->recording != 0;
     delegate.busy = update->busy != 0;
@@ -600,7 +632,8 @@ void md_update_ui(const MDUpdate *update) {
     NSString *status = mdPhaseTitle(delegate.phase);
     delegate.phaseLabel.stringValue = status;
     delegate.statusLabel.stringValue = status;
-    delegate.statusLabel.textColor = delegate.recording ? NSColor.systemRedColor : NSColor.whiteColor;
+    delegate.statusLabel.textColor = delegate.phase == MDError ? NSColor.systemOrangeColor :
+        delegate.phase == MDSuccess ? NSColor.systemGreenColor : NSColor.whiteColor;
     delegate.toggleButton.title = delegate.recording ? @"Stop" : @"Start";
     delegate.toggleButton.enabled = !delegate.busy || delegate.recording;
     delegate.retryButton.enabled = !delegate.busy && !delegate.recording;
@@ -627,12 +660,12 @@ void md_update_ui(const MDUpdate *update) {
                 delegate.preview.stringValue = error;
                 delegate.preview.textColor = delegate.hasError ? NSColor.systemOrangeColor : [NSColor colorWithWhite:1 alpha:0.72];
             }
-            if (delegate.hasError) {
-                if (!delegate.chromeHidden) [delegate.panel orderFrontRegardless];
-            }
+
         }
     }
-    BOOL open = delegate.phase == MDSuccess || delegate.manuallyShown || delegate.hovered || delegate.recording || delegate.busy || delegate.hasError;
-    if (open != wasOpen) [delegate layoutNotchAnimated:YES];
-    if (!delegate.chromeHidden && update->recording && !wasRecording) [delegate.panel orderFrontRegardless];
+    BOOL open = delegate.wantsPanel;
+    if (open != wasOpen || (open && (delegate.compact != !delegate.wantsDetails ||
+                                      wasRecording != delegate.recording))) {
+        [delegate layoutNotchAnimated:YES];
+    }
 }

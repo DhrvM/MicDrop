@@ -29,7 +29,7 @@ With Rust and Xcode Command Line Tools installed, run the native preview from th
 ./scripts/cargo.sh run -- preview --loop --display no-notch --reduce-motion
 ```
 
-Use the left and right arrows in the preview window to step through loading, idle, listening, speaking, transcribing, cleaning, success, and error. Drag the width slider to inspect the expanded panel. Omit `--display` for your actual screen geometry. The simulator uses synthetic levels, skips configuration and the global shortcut, and never writes into an editor. Use Quit in the preview window to exit.
+See the [design guide](design/README.md) for artwork, motion settings and native UI tests. Use the left and right arrows in the preview window to step through loading, idle, listening, speaking, transcribing, cleaning, success, and error. Drag the width slider to inspect the expanded panel. Omit `--display` for your actual screen geometry. The simulator uses synthetic levels, skips configuration and the global shortcut, and never writes into an editor. Use Quit in the preview window to exit.
 
 `setup.sh` downloads about 487 MB of Parakeet models, builds an ad-hoc signed app, and creates configuration pointing to this checkout's model directory. Existing configuration is preserved. Keep the model directory when moving the app. A Developer ID signature/notarization is needed for normal distribution to other Macs.
 

@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="#000000" role="img" aria-labelledby="micdrop-title micdrop-desc">
+  <title id="micdrop-title">MicDrop audio M</title>
+  <desc id="micdrop-desc">Seven rounded black audio bars forming a symmetric M. Bar widths reduced by 25 percent. Transparent background.</desc>
+    <rect x="20" y="34" width="24" height="188" rx="12"/>
+    <rect x="58" y="72" width="18" height="104" rx="9"/>
+    <rect x="88" y="106" width="18" height="90" rx="9"/>
+    <rect x="119" y="130" width="18" height="86" rx="9"/>
+    <rect x="150" y="106" width="18" height="90" rx="9"/>
+    <rect x="180" y="72" width="18" height="104" rx="9"/>
+    <rect x="212" y="34" width="24" height="188" rx="12"/>
+</svg>

@@ -1,4 +1,5 @@
 #import "WaveformView.h"
+#import "NotchTheme.h"
 
 static void mdIntelligenceColor(CGFloat turn, CGFloat speech, CGFloat *rgb) {
     static const CGFloat stops[4][3] = {
@@ -52,7 +53,7 @@ static CGFloat mdSpeakingSample(const CGFloat values[13], CGFloat time) {
 static const CGFloat kLogoMinX = 20;
 static const CGFloat kLogoSpan = 264;
 static const CGFloat kPulseGap = 16;
-static const CGFloat kGradientPeriod = 7;
+
 static const CGFloat kBarX[7] = {20, 66, 104, 143, 182, 220, 260};
 static const CGFloat kBarW[7] = {24, 18, 18, 18, 18, 18, 24};
 static const CGFloat kBarY[7][13] = {
@@ -105,13 +106,13 @@ static const CGFloat kBarH[7][13] = {
         [mark appendBezierPathWithRoundedRect:barRects[i] xRadius:radius yRadius:radius];
     }
     [NSGraphicsContext saveGraphicsState];
-    if (speech <= 0.001) {
+    if (!self.active && speech <= 0.001) {
         [[NSColor whiteColor] setFill];
         [mark fill];
         [NSGraphicsContext restoreGraphicsState];
         return;
     }
-    CGFloat phase = reduceMotion ? 0 : self.time / kGradientPeriod;
+    CGFloat phase = reduceMotion ? 0 : self.time / MDGradientPeriod;
     NSPoint center = NSMakePoint(NSMidX(bounds), NSMidY(bounds));
     CGContextRef ctx = NSGraphicsContext.currentContext.CGContext;
     if (!reduceMotion) {
@@ -137,7 +138,7 @@ static const CGFloat kBarH[7][13] = {
         CGFloat end = ((slice + 1) / (CGFloat)slices) * 2 * M_PI;
         CGFloat mid = (start + end) / 2;
         CGFloat rgb[3];
-        mdIntelligenceColor(mid / (2 * M_PI) + phase, speech, rgb);
+        mdIntelligenceColor(mid / (2 * M_PI) + phase, self.active ? 1 : speech, rgb);
         [[NSColor colorWithSRGBRed:rgb[0] green:rgb[1] blue:rgb[2] alpha:1] setFill];
         NSBezierPath *wedge = [NSBezierPath bezierPath];
         [wedge moveToPoint:center];

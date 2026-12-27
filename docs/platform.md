@@ -9,22 +9,18 @@ runtime. The supported deployment target is macOS 13.3 or newer.
 
 The menu bar app owns a nonactivating notch chrome. It does not become the key
 window, so starting or stopping dictation preserves the editor's input focus.
-While idle, pure black wings sit in the menu-bar band on either side of the
-camera housing, and nothing is drawn below the notch. The only idle mark is the
-white seven-bar audio M, sized and centered on the menu-bar text line, with a
-wider gap between the bars. While the user is speaking, those gaps stay at
-least that wide and the bars keep pulsing
-through the sound-wave poses and return to the M only after speech stops. Their
-fill is a conic sweep of blue, violet, coral, and amber, turning clockwise once
-every 7 seconds, with a faint glow around the bars. The menu bar item is that same still M and does not change
-while recording. Hover, click, recording,
-cleanup, or an error opens a pure black panel directly underneath, with the
-timer, a three-line preview, and Start/Stop, Copy, Retry, and Cancel. Displays
-without a notch keep that panel hidden until it is active. `micdrop preview`
-opens this chrome with sample states and does not load a speech model. The
-opacity slider is not part of this prototype. The menu can hide or show the
-chrome. App state and timer values arrive through Rust channels; controls emit
-`UserAction` events. The UI thread never runs STT or network cleanup.
+The white seven-bar M sits beside the camera. During recording the mark
+changes color and responds to smoothed microphone RMS. Transcription and cleanup
+let the bars settle while the gradient slows down. The compact panel shows the
+current phase and a timer while recording. Hover, manual expansion or a fresh
+error reveals the transcript and Start/Stop, Copy, Retry and Cancel controls.
+Displays without a notch host the M inside the active panel. The menu can hide
+or show the chrome. The Rust controller reports success briefly after verified
+delivery. AppKit never performs inference or network cleanup.
+
+See the [design guide](../design/README.md) for the native preview, phase
+reference and visual tests. Only the preview control window accepts keyboard
+focus. Preview skips global hotkey registration and uses simulated samples.
 
 A second nonactivating, click-through panel draws a small rotating rainbow halo
 around the normal mouse pointer. It follows global mouse coordinates at 30 Hz

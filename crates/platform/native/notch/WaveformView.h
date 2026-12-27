@@ -3,6 +3,7 @@
 /// heights follow resources/micdrop-audio-m-animated.svg and the fill is the conic sweep.
 @interface MDLogoView : NSView
 @property CGFloat speech;
+@property BOOL active;
 @property CGFloat time;
 @property BOOL reduceMotion;
 @end

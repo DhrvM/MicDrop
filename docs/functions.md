@@ -383,10 +383,10 @@ Panel and hotkey in `native/notch/NotchController.m` (drawing in `WaveformView.m
 | `tick:` | Poll Rust | Calls the poll function. |
 | `toggle:` `copy:` `retry:` `cancel:` `deleteWord:` | Panel and menu | Actions 0, 1, 2, 6, 3. |
 | `showPanel:` | Show / hide menu item | Local only. Does not notify Rust. |
-| `opacity:` | Slider | Sets panel alpha and sends action `5` with the value. |
+| `resizePreview:` | Preview width slider | Resizes the detailed panel for this preview session only. |
 | `quit:` | Quit menu | Action `4`, then stops NSApp. |
-| `md_run_ui` | Start the shell | Must be the main thread. Accessory activation policy. Registers the hotkey or returns a conflict error. Runs NSApp, then tears down the timer, panel, status item, and hotkey. |
-| `md_update_ui` | Apply `UiUpdate` | Status, timer, preview, and button enablement. Expands the notch panel while recording, cleaning up, or showing an error. An error string replaces the preview and brings the panel forward. |
+| `md_run_ui` | Start the shell | Must be the main thread. Accessory activation policy. Only production registers the hotkey. Preview uses a dedicated control window. Runs NSApp, then tears down the timer, panel, status item, and hotkey. |
+| `md_update_ui` | Apply `UiUpdate` | Status, timer, preview, and button enablement. Keeps activity compact until hover, manual expansion or a fresh error. Respects hidden chrome. |
 
 Focus and insertion. `MDTarget` retains the AX element, pid, bundle, selection range, and original field value.
 

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title desc">
+  <title id="title">MicDrop app icon</title>
+  <desc id="desc">Seven rounded audio bars form an M over a black macOS squircle, colored by a cool blue to violet gradient.</desc>
+  <defs>
+    <linearGradient id="micdrop-gradient" gradientUnits="userSpaceOnUse" x1="80" y1="136" x2="944" y2="888">
+      <stop offset="0" stop-color="#50D8FF"/>
+      <stop offset="0.48" stop-color="#7885FF"/>
+      <stop offset="1" stop-color="#C16BFF"/>
+    </linearGradient>
+    <clipPath id="squircle"><rect x="90" y="90" width="844" height="844" rx="196"/></clipPath>
+  </defs>
+  <g clip-path="url(#squircle)">
+    <rect width="1024" height="1024" fill="#05060A"/>
+    <g transform="translate(143.36 143.36) scale(0.72)" fill="url(#micdrop-gradient)">
+      <rect x="80" y="136" width="96" height="752" rx="48"/>
+      <rect x="232" y="288" width="72" height="416" rx="36"/>
+      <rect x="352" y="424" width="72" height="360" rx="36"/>
+      <rect x="476" y="520" width="72" height="344" rx="36"/>
+      <rect x="600" y="424" width="72" height="360" rx="36"/>
+      <rect x="720" y="288" width="72" height="416" rx="36"/>
+      <rect x="848" y="136" width="96" height="752" rx="48"/>
+    </g>
+  </g>
+</svg>

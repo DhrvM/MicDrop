@@ -1,0 +1,92 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="#000000" role="img" aria-labelledby="micdrop-motion-title micdrop-motion-desc">
+  <title id="micdrop-motion-title">MicDrop animated audio M</title>
+  <desc id="micdrop-motion-desc">Seven black bars pulse like a sound wave and return to the M in a 5.6-second loop. Transparent background. Decorative animation, not driven by live audio.</desc>
+  <style>
+    #micdrop-still { display: none; }
+    @media (prefers-reduced-motion: reduce) {
+      #micdrop-moving { display: none; }
+      #micdrop-still { display: inline; }
+    }
+  </style>
+  <g id="micdrop-moving">
+    <rect x="20" y="34" width="24" height="188" rx="12">
+      <animate attributeName="y" dur="5.6s" repeatCount="indefinite"
+        values="34;34;82;54;99;64;87;45;96;60;34;34;34"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+      <animate attributeName="height" dur="5.6s" repeatCount="indefinite"
+        values="188;188;92;148;58;128;82;166;64;136;188;188;188"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+    </rect>
+    <rect x="58" y="72" width="18" height="104" rx="9">
+      <animate attributeName="y" dur="5.6s" repeatCount="indefinite"
+        values="72;72;61;97;50;87;67;102;54;81;72;72;72"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+      <animate attributeName="height" dur="5.6s" repeatCount="indefinite"
+        values="104;104;134;62;156;82;122;52;148;94;104;104;104"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+    </rect>
+    <rect x="88" y="106" width="18" height="90" rx="9">
+      <animate attributeName="y" dur="5.6s" repeatCount="indefinite"
+        values="106;106;93;46;77;101;44;84;64;95;106;106;106"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+      <animate attributeName="height" dur="5.6s" repeatCount="indefinite"
+        values="90;90;70;164;102;54;168;88;128;66;90;90;90"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+    </rect>
+    <rect x="119" y="130" width="18" height="86" rx="9">
+      <animate attributeName="y" dur="5.6s" repeatCount="indefinite"
+        values="130;130;41;83;57;96;72;39;87;50;130;130;130"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+      <animate attributeName="height" dur="5.6s" repeatCount="indefinite"
+        values="86;86;174;90;142;64;112;178;82;156;86;86;86"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+    </rect>
+    <rect x="150" y="106" width="18" height="90" rx="9">
+      <animate attributeName="y" dur="5.6s" repeatCount="indefinite"
+        values="106;106;77;100;54;80;97;51;74;91;106;106;106"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+      <animate attributeName="height" dur="5.6s" repeatCount="indefinite"
+        values="90;90;102;56;148;96;62;154;108;74;90;90;90"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+    </rect>
+    <rect x="180" y="72" width="18" height="104" rx="9">
+      <animate attributeName="y" dur="5.6s" repeatCount="indefinite"
+        values="72;72;97;61;86;47;78;99;57;70;72;72;72"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+      <animate attributeName="height" dur="5.6s" repeatCount="indefinite"
+        values="104;104;62;134;84;162;100;58;142;116;104;104;104"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+    </rect>
+    <rect x="212" y="34" width="24" height="188" rx="12">
+      <animate attributeName="y" dur="5.6s" repeatCount="indefinite"
+        values="34;34;55;85;65;98;51;77;92;61;34;34;34"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+      <animate attributeName="height" dur="5.6s" repeatCount="indefinite"
+        values="188;188;146;86;126;60;154;102;72;134;188;188;188"
+        keyTimes="0;0.14;0.22;0.3;0.38;0.46;0.54;0.62;0.7;0.78;0.86;0.94;1"
+        calcMode="spline" keySplines="0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1;0.42 0 0.58 1"/>
+    </rect>
+  </g>
+  <g id="micdrop-still">
+    <rect x="20" y="34" width="24" height="188" rx="12"/>
+    <rect x="58" y="72" width="18" height="104" rx="9"/>
+    <rect x="88" y="106" width="18" height="90" rx="9"/>
+    <rect x="119" y="130" width="18" height="86" rx="9"/>
+    <rect x="150" y="106" width="18" height="90" rx="9"/>
+    <rect x="180" y="72" width="18" height="104" rx="9"/>
+    <rect x="212" y="34" width="24" height="188" rx="12"/>
+  </g>
+</svg>
