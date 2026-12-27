@@ -1,0 +1,88 @@
+[
+  {
+    "audio_group": "edits",
+    "cases": [
+      {
+        "id": "replace-date",
+        "index": 0,
+        "spoken": "Meet Tuesday. Replace Tuesday with Wednesday.",
+        "audio_expected": "Meet Wednesday.",
+        "hypotheses": [
+          {"transcript": "Meet Tuesday. Replace Tuesday with Wednesday.", "parse_expected": "Meet Wednesday."}
+        ]
+      },
+      {
+        "id": "replace-name-homophone",
+        "index": 1,
+        "spoken": "Call Sarah. Replace Sarah with Sara.",
+        "audio_expected": "Call Sara.",
+        "hypotheses": [
+          {"transcript": "Call Sarah. Replace Sarah with Sarah.", "parse_expected": "Call Sarah."}
+        ]
+      },
+      {
+        "id": "replace-draft-recipient",
+        "index": 2,
+        "spoken": "Send the draft to Jane. Replace Jane with June.",
+        "audio_expected": "Send the draft to June.",
+        "hypotheses": [
+          {"transcript": "Send the draft to Jane. Replace Jane with June.", "parse_expected": "Send the draft to June."}
+        ]
+      },
+      {
+        "id": "scratch-replacement",
+        "index": 3,
+        "spoken": "Book a room for Monday. Replace Monday with Friday. Scratch that.",
+        "audio_expected": "",
+        "hypotheses": [
+          {"transcript": "Book a room for Monday. Replace Monday with Friday. Scratch that.", "parse_expected": ""},
+          {"transcript": "Book a room for Monday, replace Monday with Friday, scratch that.", "parse_expected": ""}
+        ]
+      }
+    ]
+  },
+  {
+    "audio_group": "spelling",
+    "cases": [
+      {
+        "id": "spelled-letters",
+        "index": 0,
+        "spoken": "Call Sarah. Replace Sarah with spelled S A R A.",
+        "audio_expected": "Call Sara.",
+        "hypotheses": [
+          {"transcript": "Call Sarah. Replace Sarah with spelled S-A-R-A.", "parse_expected": "Call Sara."}
+        ]
+      },
+      {
+        "id": "phonetic-letters-sara",
+        "index": 1,
+        "spoken": "Call Sarah. Replace Sarah with letters Sierra Alpha Romeo Alpha.",
+        "audio_expected": "Call Sara.",
+        "hypotheses": [
+          {"transcript": "Call Sara, replace Sarah with letter Sierra Alpha Romeo Alpha.", "parse_expected": "Call Sara, replace Sarah with letter Sierra Alpha Romeo Alpha."},
+          {"transcript": "Call Sara. Replace Sera with letter Sierra Alpha Romeo Alpha.", "parse_expected": "Call Sara. Replace Sera with letter Sierra Alpha Romeo Alpha."},
+          {"transcript": "Call Sarah. Replace Sarah with letter C era Alpha Romeo Alpha.", "parse_expected": "Call Sarah. Replace Sarah with letter C era Alpha Romeo Alpha."}
+        ]
+      },
+      {
+        "id": "phonetic-letters-jon",
+        "index": 2,
+        "spoken": "Call John. Replace John with letters Juliet Oscar November.",
+        "audio_expected": "Call Jon.",
+        "hypotheses": [
+          {"transcript": "Call John. Replace John with letters Juliet Oscar November.", "parse_expected": "Call Jon."}
+        ]
+      },
+      {
+        "id": "phonetic-letters-stephen",
+        "index": 3,
+        "spoken": "Send this to Steven. Replace Steven with letters Sierra Tango Echo Papa Hotel Echo November.",
+        "audio_expected": "Send this to Stephen.",
+        "hypotheses": [
+          {"transcript": "Send this to Steven. Replace Steven with letter Sierra Tango Echo Papa Hotel Echo November.", "parse_expected": "Send this to Stephen."},
+          {"transcript": "Send this to Steven. Replace Steven with letters Zierra Tango Echo Papa Hotel Echo November.", "parse_expected": "Send this to Steven. Replace Steven with letters Zierra Tango Echo Papa Hotel Echo November."}
+        ]
+      }
+    ]
+  }
+]

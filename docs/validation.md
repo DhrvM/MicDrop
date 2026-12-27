@@ -2,6 +2,38 @@
 
 ## Local dictation and commands
 
+### Spelled names and dictionary review
+
+Run `scripts/tests/spoken-edits.sh --corrections` after building the release binary.
+It runs the original suite and adds [eight correction prompts](../tests/spoken-corrections.json)
+spoken by Samantha, Daniel and Karen at 160 words per minute. The parser is
+also checked against each distinct transcript observed in this development set.
+For a replay, supply `--audio-dir` with the original clips at the root and
+the additional voice clips in `edits/` and `spelling/`.
+
+On these 24 additional clips, the 0.1.7 editing path produced 8 exact matches.
+The updated path produced 17. All 12 distinct transcript checks passed.
+These clips informed the implementation. They do not establish accuracy on
+other speakers or microphones.
+
+| Prompt type | Exact speech outputs |
+| --- | --- |
+| Tuesday to Wednesday and Jane to June | 6/6 |
+| Sarah to Sara by pronunciation alone | 0/3 |
+| Sarah to Sara by spelling S A R A | 3/3 |
+| Phonetic spelling for Sara, Jon and Stephen | 5/9 |
+| Replace followed by scratch that | 3/3 |
+
+The recognizer wrote Sarah twice in all three pronunciation-only trials.
+Phonetic failures included a mismatched original name and misheard alphabet
+words. An unmatched command can remain visible in the draft. Strict speech
+evaluation still fails.
+
+The dictionary tests use temporary databases. They check approval, dismissal,
+stale suggestions, legacy entries, deduplication, and exclusion of unverified
+or retried dictations. The AppKit fixture uses synthetic entries and a mock
+library bridge. The Rust tests exercise the store and request handler separately.
+
 ### Spoken corrections
 
 Run `scripts/tests/spoken-edits.sh` for Medium and add `--cleanup high` for High. Use the same `--audio-dir` for paired runs. The optional High parser expectations cover sentence capitalization after a filler and a paragraph break. Both modes use identical end-to-end expectations. Add `--strict` to fail on any end-to-end mismatch.
