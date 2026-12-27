@@ -96,6 +96,8 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | `Meet Friday, no, I mean Saturday, no, I mean Sunday.` | `Meet Sunday.` |
 | `Call Alex, actually make that Jordan.` | `Call Jordan.` in Medium or High |
 | `Meet at 3:30 PM. Actually 4:15 PM.` | `Meet at 4:15 PM.` in High |
+| `Meet Monday at three PM, actually make that Wednesday at four PM.` | `Meet Wednesday at 4 PM.` in High |
+| `We leave Tuesday morning, make that Thursday afternoon.` | `We leave Thursday afternoon.` in High |
 | `Call me by two thirty PM, actually three fifteen PM.` | `Call me by 3:15 PM.` in High |
 | `Schedule a meeting for three thirty PM, actually four fifteen PM.` | `Schedule a meeting for 4:15 PM.` in High |
 | `It costs $20, make that $30.` | `It costs $30.` in Medium or High |

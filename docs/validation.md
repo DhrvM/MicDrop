@@ -2,6 +2,29 @@
 
 ## Local dictation and commands
 
+### Weekday and time corrections in 0.1.24
+
+With High cleanup, test a change of both weekday and time in one correction.
+For example, “Meet Monday at three PM. Actually make that Wednesday at
+four PM.” should keep just Wednesday at 4 PM. Check that a partial time
+doesn't replace the original and that “Monday at three PM and Wednesday
+at four PM” preserves both appointments.
+
+Three macOS voices (Samantha, Daniel and Karen) each read four compound
+corrections, three controls and one weekday-only correction. The new rule
+was developed against these synthetic examples, including decimal clock
+punctuation from local Parakeet. The set measures command handling on those
+examples. A live microphone and a paired Wispr Flow trial remain separate
+checks.
+
+The 0.1.24 release kept the intended schedule in 12/12 compound examples,
+up from 0/12 on 0.1.23. Eleven sentences matched exactly. In the remaining
+one, Parakeet heard “Scheduled a meeting” for “Schedule the meeting”.
+Both versions preserved all nine controls and handled the three weekday-only
+corrections. All 24 raw recognitions matched across builds. The 69 additional
+text checks, 215 Rust tests and nine native suites passed. Cleanup output
+was unchanged on 208 cached English recognitions.
+
 ### Inline snippets in 0.1.23
 
 On this Mac, Samantha, Daniel and Karen each read three intended commands

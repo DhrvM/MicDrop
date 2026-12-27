@@ -88,6 +88,11 @@ LOCAL EDITS
 • With Medium or High, say “Move it to March 12, no, I mean April 15.”
   Check that only April 15 remains. Then try “Meet at 3 PM, no, I mean
   4 PM.” Pause before the second “PM” and check the final time on release.
+• With High, say “Meet Monday at three PM.” Pause, then add “Actually,
+  make that Wednesday at four PM.” Check for “Meet Wednesday at 4 PM.”
+  Repeat without saying the last “PM”. Check that the original time
+  survives the incomplete correction. Try “Meet Monday at three PM and
+  Wednesday at four PM.” Both appointments should remain.
 • Try “Move it to February 12, no, I mean 31.” Check that MicDrop leaves
   both parts for review instead of silently changing the date to February 31.
 • Compare “Um. We should go.” with “The word um is a filler.”
