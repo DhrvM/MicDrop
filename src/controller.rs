@@ -388,11 +388,23 @@ fn stop_session(
     session.stop_requested.get_or_insert_with(Instant::now);
     jobs.drop_preview();
     let mut capture_error = None;
+    let mut queue_failed = false;
     if let Some(microphone) = session.microphone.take() {
-        for event in microphone.stop() {
+        let events = microphone.stop();
+        for event in &events {
+            if let CaptureEvent::Frame(frame) = event {
+                session
+                    .journal
+                    .append_audio(&frame.samples)
+                    .context("Audio recovery write failed while appending captured audio")?;
+            }
+        }
+        for event in events {
             match event {
                 CaptureEvent::Frame(frame) => {
-                    session.journal.append_audio(&frame.samples)?;
+                    if queue_failed {
+                        continue;
+                    }
                     for event in session.segmenter.push_events(&frame.samples) {
                         match event {
                             SegmentEvent::Utterance(utterance) => {
@@ -406,46 +418,82 @@ fn stop_session(
                                     utterance.samples,
                                     utterance.pause_ms as u64,
                                 ) {
-                                    anyhow::bail!(
+                                    queue_failed = true;
+                                    capture_error.get_or_insert_with(|| {
                                         "Speech work queue is full; recording saved for retry"
-                                    );
+                                            .into()
+                                    });
+                                    break;
                                 }
                             }
                             SegmentEvent::Silence {
                                 segment_id,
                                 duration_ms,
                             } => {
-                                update_segment_pause(session, segment_id, duration_ms)?;
+                                update_segment_pause(session, segment_id, duration_ms).context(
+                                    "Audio recovery write failed while updating recovery metadata",
+                                )?;
                             }
                         }
                     }
                 }
                 CaptureEvent::Error(error) => {
-                    capture_error = Some(error);
+                    capture_error.get_or_insert(error);
+                    queue_failed = true;
                 }
                 CaptureEvent::Overflow(count) => {
-                    capture_error = Some(format!(
-                        "Microphone lost {count} samples; recording saved for retry"
-                    ));
+                    capture_error.get_or_insert_with(|| {
+                        format!("Microphone lost {count} samples; recording saved for retry")
+                    });
+                    queue_failed = true;
                 }
             }
         }
     }
-    if let Some(tail) = session.segmenter.flush() {
-        if !queue_segment(
-            session,
-            jobs,
-            tail.segment_id,
-            tail.samples,
-            tail.pause_ms as u64,
-        ) {
-            anyhow::bail!("Speech work queue is full; recording saved for retry");
+    if !queue_failed {
+        if let Some(tail) = session.segmenter.flush() {
+            if !queue_segment(
+                session,
+                jobs,
+                tail.segment_id,
+                tail.samples,
+                tail.pause_ms as u64,
+            ) {
+                capture_error.get_or_insert_with(|| {
+                    "Speech work queue is full; recording saved for retry".into()
+                });
+            }
         }
     }
     session.stopped = true;
-    session.journal.stop()?;
+    session
+        .journal
+        .stop()
+        .context("Audio recovery write failed while closing the journal")?;
     if let Some(error) = capture_error {
         anyhow::bail!(error);
+    }
+    Ok(())
+}
+
+/// Stop capture after a fault and append every frame already buffered by the
+/// microphone. This path deliberately does not segment or enqueue speech work.
+fn drain_capture_to_recovery(session: &mut Session) -> Result<()> {
+    if let Some(microphone) = session.microphone.take() {
+        append_frames_to_recovery(&mut session.journal, microphone.stop())?;
+    }
+    session.stopped = true;
+    Ok(())
+}
+
+fn append_frames_to_recovery(
+    journal: &mut Journal,
+    events: impl IntoIterator<Item = CaptureEvent>,
+) -> Result<()> {
+    for event in events {
+        if let CaptureEvent::Frame(frame) = event {
+            journal.append_audio(&frame.samples)?;
+        }
     }
     Ok(())
 }
@@ -787,7 +835,8 @@ fn control(
                 .as_ref()
                 .map(|mic| mic.receiver().try_iter().take(64).collect())
                 .unwrap_or_default();
-            for event in events {
+            let mut events = events.into_iter();
+            while let Some(event) = events.next() {
                 match event {
                     CaptureEvent::Frame(frame) => {
                         state.rms = frame.rms;
@@ -827,7 +876,9 @@ fn control(
                                     if let Err(error) =
                                         update_segment_pause(active, segment_id, duration_ms)
                                     {
-                                        failure = Some(error.to_string());
+                                        failure = Some(format!(
+                                            "Audio recovery write failed while updating recovery metadata: {error:#}"
+                                        ));
                                         break;
                                     }
                                 }
@@ -839,9 +890,18 @@ fn control(
                     }
                     CaptureEvent::Overflow(count) => {
                         failure = Some(format!(
-                            "Microphone overflow ({count} frames); recording saved for retry"
+                            "Microphone lost {count} samples; recording saved for retry"
                         ));
                     }
+                }
+                if failure.is_some() {
+                    if let Err(error) = append_frames_to_recovery(&mut active.journal, events) {
+                        failure = Some(format!(
+                            "{}; Audio recovery write failed: {error:#}",
+                            failure.as_deref().unwrap_or("Capture failed")
+                        ));
+                    }
+                    break;
                 }
             }
             state.elapsed_seconds = if active.stopped {
@@ -849,7 +909,9 @@ fn control(
             } else {
                 active.started.elapsed().as_secs_f64()
             };
-            if !active.stopped && active.started.elapsed().as_secs() >= config.max_recording_seconds
+            if failure.is_none()
+                && !active.stopped
+                && active.started.elapsed().as_secs() >= config.max_recording_seconds
             {
                 if let Err(error) = stop_session(active, &work_queue) {
                     failure = Some(error.to_string());
@@ -857,7 +919,8 @@ fn control(
                 state.recording = false;
                 state.busy = true;
             }
-            if !active.stopped
+            if failure.is_none()
+                && !active.stopped
                 && active.pending == 0
                 && active.last_preview.elapsed() >= Duration::from_millis(700)
             {
@@ -879,7 +942,10 @@ fn control(
             }
         }
 
-        while let Ok(event) = stt_rx.try_recv() {
+        while failure.is_none() {
+            let Ok(event) = stt_rx.try_recv() else {
+                break;
+            };
             match event {
                 SttEvent::Ready => {
                     ready = true;
@@ -1090,34 +1156,69 @@ fn control(
                     }
                 }
             }
+            if failure.is_some() {
+                break;
+            }
         }
         if let Some(error) = failure {
             let mut reported_error = notice::describe(&error);
             if let Some(mut active) = session.take() {
-                let _ = stop_session(&mut active, &work_queue);
+                let drain_result = drain_capture_to_recovery(&mut active);
                 work_queue.stop(active.generation);
-                let error = match platform::cancel_live_text(&active.target) {
+                let mut recovery_errors = Vec::new();
+                if let Err(drain) = drain_result {
+                    recovery_errors.push(format!(
+                        "Audio recovery write failed while draining capture: {drain:#}"
+                    ));
+                }
+                let mut rollback_error = None;
+                match platform::cancel_live_text(&active.target) {
                     Ok(()) => {
                         if active.live == LiveState::Active {
-                            active.journal.enable_auto_retry()?;
+                            if let Err(persist) = active.journal.enable_auto_retry() {
+                                recovery_errors.push(format!(
+                                    "Audio recovery write failed while saving rollback status: {persist:#}"
+                                ));
+                            }
                         }
-                        error
                     }
                     Err(rollback) => {
-                        active.journal.disable_auto_retry()?;
-                        format!("{error}; live draft may remain because restoration was unsafe: {rollback}")
+                        if let Err(persist) = active.journal.disable_auto_retry() {
+                            recovery_errors.push(format!(
+                                "Audio recovery write failed while saving unsafe rollback status: {persist:#}"
+                            ));
+                        }
+                        rollback_error = Some(rollback.to_string());
                     }
-                };
-                active.journal.fail(&error)?;
-                reported_error = notice::describe(&error);
-                if active.journal.record.needs_retry() {
-                    reported_error.actions |= notice::RETRY;
-                } else {
-                    reported_error.actions &= !notice::RETRY;
                 }
-                if active.journal.record.final_text.is_empty() {
-                    reported_error.actions &= !notice::COPY;
+                let mut failure_message = error.clone();
+                if let Some(rollback) = rollback_error.as_deref() {
+                    failure_message.push_str(&format!(
+                        "; live draft may remain because restoration was unsafe: {rollback}"
+                    ));
+                } else if active.live == LiveState::Blocked {
+                    failure_message.push_str("; live draft may remain because the field changed");
                 }
+                if !recovery_errors.is_empty() {
+                    failure_message.push_str("; ");
+                    failure_message.push_str(&recovery_errors.join("; "));
+                }
+                if let Err(close_error) = active.journal.fail(&failure_message) {
+                    let close_error = format!(
+                        "Audio recovery write failed while closing the journal: {close_error:#}"
+                    );
+                    recovery_errors.push(close_error.clone());
+                    failure_message.push_str("; ");
+                    failure_message.push_str(&close_error);
+                }
+                let saved = recovery_errors.is_empty()
+                    && rollback_error.is_none()
+                    && !error.contains("Audio recovery write failed");
+                reported_error = notice::session_failure(
+                    &failure_message,
+                    saved && active.journal.record.needs_retry(),
+                    !active.journal.record.final_text.is_empty(),
+                );
             }
             work_queue.stop(generation);
             state.error = Some(reported_error);
@@ -1378,6 +1479,38 @@ fn should_auto_pause(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn capture_frame(samples: Vec<f32>) -> CaptureEvent {
+        CaptureEvent::Frame(micdrop_audio::AudioFrame {
+            rms: 0.0,
+            samples,
+            captured_at: Instant::now(),
+        })
+    }
+
+    #[test]
+    fn capture_fault_drain_keeps_frames_after_the_fault_once() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("micdrop-drain-{}", uuid::Uuid::new_v4()));
+        let mut journal = Journal::create(&root)?;
+        append_frames_to_recovery(
+            &mut journal,
+            vec![
+                capture_frame(vec![0.1; 160]),
+                CaptureEvent::Error("synthetic capture fault".into()),
+                capture_frame(vec![0.2; 320]),
+                CaptureEvent::Overflow(7),
+                capture_frame(vec![0.3; 80]),
+            ],
+        )?;
+        assert!((journal.record.audio_seconds - 560.0 / 16_000.0).abs() < f64::EPSILON);
+        let id = journal.record.id.clone();
+        journal.fail("synthetic capture fault")?;
+        let audio = micdrop_audio::read_wav(recovery::audio_path(&root, &id)?)?;
+        assert_eq!(audio.len(), 560);
+        drop(journal);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn cleanup_menu_saves_only_the_fresh_disk_setting() -> Result<()> {

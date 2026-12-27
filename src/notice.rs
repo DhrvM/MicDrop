@@ -34,6 +34,33 @@ pub fn is_unchanged_replacement_hint(notice: &Notice) -> bool {
 pub fn describe(error: &str) -> Notice {
     let e = error.to_lowercase();
 
+    if e.contains("multiple microphones") || e.contains("more than one microphone") {
+        return notice(
+            "Choose a microphone",
+            "Clear MicDrop’s microphone setting, then choose the default in System Settings › Sound › Input.",
+            0,
+        );
+    }
+    if e.contains("no microphone named")
+        || ((e.contains("configured microphone")
+            || e.contains("named microphone")
+            || e.contains("microphone '"))
+            && (e.contains("not found") || e.contains("missing") || e.contains("unavailable")))
+    {
+        return notice(
+            "Microphone not found",
+            "Reconnect it, choose another input in System Settings › Sound › Input, or clear MicDrop’s microphone setting.",
+            0,
+        );
+    }
+    if e.contains("no input") || e.contains("no microphone input") || e.contains("no audio input") {
+        return notice(
+            "No microphone input",
+            "Connect a microphone and choose it in System Settings › Sound › Input.",
+            0,
+        );
+    }
+
     if e.contains("clipboard") || e.contains("pasteboard") {
         return notice(
             "Couldn’t copy text",
@@ -139,10 +166,21 @@ pub fn describe(error: &str) -> Notice {
             0,
         );
     }
-    if e.contains("disconnected") || e.contains("stopped delivering audio") {
+    if e.contains("disconnected") {
         return notice(
-            "Microphone stopped",
+            "Microphone disconnected",
             "Reconnect the microphone or choose another input in Sound settings.",
+            0,
+        );
+    }
+    if e.contains("stalled")
+        || e.contains("microphone stall")
+        || e.contains("no audio received")
+        || e.contains("stopped delivering audio")
+    {
+        return notice(
+            "Microphone stalled",
+            "No audio arrived. Check the microphone, then start a new dictation.",
             0,
         );
     }
@@ -168,6 +206,68 @@ pub fn describe(error: &str) -> Notice {
         "Try again in a text field. If the problem continues, restart MicDrop.",
         0,
     )
+}
+
+/// Explain a session failure after capture or transcription. `retryable` means
+/// the saved recording can safely be retried; a partial live draft may also exist.
+pub fn session_failure(error: &str, retryable: bool, has_final_text: bool) -> Notice {
+    let e = error.to_lowercase();
+    if e.contains("live draft may remain")
+        || e.contains("restoration was unsafe")
+        || e.contains("unsafe live rollback")
+    {
+        return notice(
+            "Check your draft",
+            "A live draft may remain. Check it before dictating again. Open History if text is missing.",
+            HISTORY | if has_final_text { COPY } else { 0 },
+        );
+    }
+    if e.contains("audio recovery write failed") {
+        return notice(
+            "Could not save dictation",
+            "Check available disk space. Review History for any saved transcript.",
+            HISTORY,
+        );
+    }
+    if e.contains("overflow") || e.contains("lost ") {
+        let body = if retryable {
+            if has_final_text {
+                "Check the draft, then choose Retry to transcribe the saved portion if needed."
+            } else {
+                "Choose Retry to transcribe the saved portion."
+            }
+        } else {
+            "Check History for saved text, then start a new dictation."
+        };
+        return notice(
+            "Audio was dropped",
+            body,
+            HISTORY | if retryable { RETRY } else { 0 } | if has_final_text { COPY } else { 0 },
+        );
+    }
+    let fallback = describe(error);
+    let title = if e.contains("speech work queue") || e.contains("speech queue") {
+        "Speech queue full"
+    } else {
+        fallback.title.as_str()
+    };
+    let fallback_body = if e.contains("speech work queue") || e.contains("speech queue") {
+        "Check History for saved text, then start a new dictation."
+    } else {
+        fallback.body.as_str()
+    };
+    if retryable {
+        return notice(
+            title,
+            if has_final_text {
+                "Check the draft, then choose Retry to transcribe the saved portion if needed."
+            } else {
+                "Choose Retry to transcribe the saved portion."
+            },
+            RETRY | HISTORY | if has_final_text { COPY } else { 0 },
+        );
+    }
+    notice(title, fallback_body, HISTORY)
 }
 
 fn paste_notice() -> Notice {
@@ -504,5 +604,103 @@ mod tests {
     fn method_delivery_uses_retry_only_when_safe() {
         assert_ne!(delivery("unicode_events", true, "").actions & RETRY, 0);
         assert_eq!(delivery("accessibility", false, "").actions & RETRY, 0);
+    }
+
+    #[test]
+    fn microphone_setup_and_capture_errors_give_specific_guidance() {
+        let cases = [
+            (
+                "Multiple microphones named 'USB'",
+                "Choose a microphone",
+                "System Settings › Sound › Input",
+                "Clear MicDrop’s microphone setting",
+            ),
+            (
+                "No microphone named \"USB\"; list input devices first",
+                "Microphone not found",
+                "Reconnect it",
+                "clear MicDrop’s microphone setting",
+            ),
+            (
+                "No audio input device",
+                "No microphone input",
+                "Connect a microphone",
+                "System Settings › Sound › Input",
+            ),
+            (
+                "Default microphone changed",
+                "Microphone changed",
+                "Start a new dictation",
+                "new input",
+            ),
+            (
+                "Microphone disconnected",
+                "Microphone disconnected",
+                "Reconnect the microphone",
+                "Sound settings",
+            ),
+            (
+                "Microphone \"Built-in Microphone\" stopped delivering audio for 3 seconds; reconnect it or select another input",
+                "Microphone stalled",
+                "No audio arrived",
+                "new dictation",
+            ),
+        ];
+        for (error, title, first, second) in cases {
+            let n = describe(error);
+            assert_eq!(n.title, title, "{error}");
+            assert!(n.body.contains(first), "{error}: {}", n.body);
+            assert!(n.body.contains(second), "{error}: {}", n.body);
+            assert_eq!(n.actions & RETRY, 0, "{error}");
+        }
+    }
+
+    #[test]
+    fn session_failure_retries_only_saved_safe_audio_and_respects_existing_text() {
+        let overflow = session_failure(
+            "Microphone overflow; recording saved for retry",
+            true,
+            false,
+        );
+        assert_eq!(overflow.title, "Audio was dropped");
+        assert!(overflow
+            .body
+            .contains("Retry to transcribe the saved portion"));
+        assert_ne!(overflow.actions & RETRY, 0);
+
+        let unavailable = session_failure("Microphone overflow", false, false);
+        assert_eq!(unavailable.title, "Audio was dropped");
+        assert!(unavailable.body.contains("start a new dictation"));
+        assert_eq!(unavailable.actions & RETRY, 0);
+
+        let text_exists = session_failure("transcription failed", true, true);
+        assert_eq!(text_exists.title, "Speech model unavailable");
+        assert!(text_exists.body.contains("Check the draft"));
+        assert!(text_exists.body.contains("Retry"));
+        assert_ne!(text_exists.actions & RETRY, 0);
+    }
+
+    #[test]
+    fn unsafe_live_rollback_never_offers_retry() {
+        let n = session_failure(
+            "live draft may remain because restoration was unsafe",
+            true,
+            false,
+        );
+        assert_eq!(n.title, "Check your draft");
+        assert!(n.body.contains("Check it before dictating again"));
+        assert_eq!(n.actions & RETRY, 0);
+        assert_eq!(n.actions & HISTORY, HISTORY);
+        assert_eq!(n.actions & COPY, 0);
+    }
+
+    #[test]
+    fn recovery_write_failure_has_no_retry_or_copy_action() {
+        let n = session_failure("Audio recovery write failed: disk full", true, false);
+        assert_eq!(n.title, "Could not save dictation");
+        assert!(n.body.contains("available disk space"));
+        assert_eq!(n.actions & RETRY, 0);
+        assert_eq!(n.actions & COPY, 0);
+        assert_ne!(n.actions & HISTORY, 0);
     }
 }
