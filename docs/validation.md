@@ -2,6 +2,26 @@
 
 ## Local dictation and commands
 
+### Shortcut discovery in 0.1.22
+
+MicDrop asks macOS to register the preferred shortcut even if another
+MicDrop build is running. An implicit default can fall back to
+Control–Option–Shift–Space at launch. A shortcut explicitly chosen in
+setup stays preferred. If it's unavailable, **Find Shortcut** searches
+the four presets for this session. Select a shortcut yourself to save it.
+
+Run `scripts/tests/permissions.sh` with MicDrop Stress closed. The test
+uses a separate preferences suite, real shortcut registrations and
+app-local press and release events. Check that an occupied shortcut
+stays with its owner, a temporary choice leaves the preference intact
+and a relaunch recovers the original choice once it becomes available.
+An armed test must consume both events even if setup loses focus. Closing
+setup before pressing the keys cancels the test.
+
+The test simulates permission status. It cannot establish physical key
+delivery, microphone access or dictation into a separate app. Use the
+[stress checklist](stress-test.txt) for those steps.
+
 ### Local audio review in 0.1.20
 
 We replayed the same WAV files through the 0.1.19 and 0.1.20 release

@@ -360,6 +360,8 @@ Panel and hotkey in `native/notch/NotchController.m` (drawing in `WaveformView.m
 | `md_free` | Release strings and pointers returned to Rust | `free`. |
 | `MDPanel canBecomeKeyWindow` / `canBecomeMainWindow` | Keep the HUD from stealing focus | Both return `NO`. |
 | `hotkeyHandler` | Registered dictation shortcut | In hold mode, press sends `7` and release sends `8`. In hands-free mode, each distinct press sends `0`. Ignores unrelated registrations. |
+| `registerShortcut:` | Launch and shortcut setup | Tests the active binding or searches available presets on request. A temporary binding leaves the saved preference intact. |
+| `setupWindowWillClose:` | Closing Permissions & Shortcut | Cancels a pending test and consumes the release of a test key already held down. |
 | `label` / `button` | Panel construction | Non-editable text field, or a rounded button. |
 | `applicationDidFinishLaunching:` | Menu bar and notch chrome | Status item, dictation menu, pure black side wings, white audio mark on the menu-bar text line, dropdown only while active, 50 ms poll timer. |
 | `tick:` | Poll Rust | Calls the poll function. |

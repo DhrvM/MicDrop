@@ -21,7 +21,9 @@ Once setup has installed the model, dictation works offline. No API key is requi
 
 Open **Permissions & Shortcut** from the menu bar. Allow **Microphone** and **Accessibility**, then click **Test Shortcut**. Keep setup in front and press and release the displayed keys. This test leaves the microphone off. Close setup and click in an editable field. By default, **hold Control–Option–Space while speaking and release to finish**.
 
-If regular MicDrop is open, MicDrop Stress tries **Control–Option–Shift–Space** on first use. Check the menu bar for the active shortcut. You can also choose **Control–Option–D** or **Control–Option–Shift–D**. To dictate hands-free, choose **Press to start and stop** and press the shortcut once to start and again to finish. The panel’s Start/Stop button also works in either mode.
+If the default shortcut is taken, MicDrop tries **Control–Option–Shift–Space** unless you explicitly chose a shortcut. Check **Permissions & Shortcut** in the menu bar for the active keys. If no shortcut is active, click **Find Shortcut**. MicDrop tries your preferred keys first, then checks the remaining presets, including **Control–Option–D** and **Control–Option–Shift–D**. Press and release the displayed keys to test them. A temporary shortcut leaves your saved choice intact. To switch back, free your preferred shortcut and select it in setup.
+
+To dictate hands-free, choose **Press to start and stop** and press the shortcut once to start and again to finish. The panel’s Start/Stop button also works in either mode.
 
 A rainbow halo follows the pointer during dictation and processing. It leaves clicks and the system cursor alone.
 

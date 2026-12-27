@@ -1,7 +1,8 @@
 MicDrop Stress   /   Apple silicon   /   macOS 13.3 or later
 
 INSTALL
-1. Quit regular MicDrop first to use Control–Option–Space.
+1. If regular MicDrop uses Control–Option–Space, choose a different
+   shortcut for Stress or quit regular MicDrop to free those keys.
 2. Drag MicDrop Stress to Applications. Eject the disk image and open the
    installed copy. It runs in the menu bar. This is a local test build.
 3. In Permissions & Shortcut, click Allow Microphone and Allow Accessibility.
@@ -9,7 +10,8 @@ INSTALL
 4. Click Test Shortcut. Keep setup in front and press and release the keys.
    Check for confirmation. Click Done and focus a disposable TextEdit document.
    If regular MicDrop is open, check the active shortcut in the menu.
-   Try Control–Option–D or Control–Option–Shift–D if Space is unavailable.
+   If no shortcut is active, click Find Shortcut. Press and release the
+   keys shown in setup. This temporary choice keeps your saved preference.
    Reopen Permissions & Shortcut from the menu bar at any time.
 
 DICTATE
@@ -20,6 +22,12 @@ Parakeet v3 and runs dictation and cleanup entirely on your Mac.
 Use synthetic sentences. Keep sensitive information out of test recordings.
 
 STRESS CHECKS
+• Click Test Shortcut, switch to TextEdit without closing setup and press
+  the shortcut. Setup should confirm the press and release. No recording
+  should start. Click Done, focus TextEdit and try a normal dictation.
+• Click Test Shortcut and close setup before pressing any keys. The next
+  press in TextEdit should start dictation. If you close setup while
+  holding the test keys, releasing them should have no effect.
 • Select another shortcut. Test it in setup, then close setup and dictate.
   Reopen MicDrop Stress and check that the shortcut and mode are remembered.
 • In hands-free mode, hold the first press through several key repeats.
