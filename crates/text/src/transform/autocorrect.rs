@@ -11,6 +11,7 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
 
     let mut result = text.to_owned();
     if level == CleanupLevel::High {
+        result = correct_weekday_time_backtrack(&result);
         result = correct_final_time_backtrack(&result);
     }
     for _ in 0..8 {
@@ -108,6 +109,92 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
         result = remove_false_starts(&result);
     }
     result
+}
+
+fn correct_weekday_time_backtrack(text: &str) -> String {
+    static REGEX: OnceLock<Regex> = OnceLock::new();
+    let regex = REGEX.get_or_init(|| {
+        let day = r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)";
+        let modifier = r"(?:(?:next|this|coming)[ \t]+)?";
+        let clock = r"(?:\d{1,2}(?:(?::|\.)\d{2})?[ \t]*(?:a\.?m\.?|p\.?m\.?)|[a-z]+(?:[ \t-]+[a-z]+){0,2}[ \t]*[ap]\.?[ \t]*m\.?)";
+        let phrase = |name: &str| format!(r"{modifier}{day}(?:(?:[ \t]+(?:morning|afternoon|evening))|[ \t]+at[ \t]+(?P<{name}>{clock}))");
+        let old = phrase("old_clock");
+        let new = phrase("new_clock");
+        Regex::new(&format!(r"(?i)(?P<old>\b{old})(?P<sep>(?:[.!?]+[ \t]+|[.!?]*,[ \t]*|[ \t]+))(?P<cue>actually[,;:]?[ \t]+(?:make[ \t]+that|I[ \t]+mean)|make[ \t]+that|no[,;:]?[ \t]+I[ \t]+mean|sorry[,;:]?[ \t]+I[ \t]+mean|I[ \t]+mean)(?:[,;:]?[ \t]+)(?P<new>{new})\b")).unwrap()
+    });
+    let mut result = text.to_owned();
+    for _ in 0..8 {
+        let candidate = regex.captures_iter(&result).find_map(|captures| {
+            let whole = captures.get(0)?;
+            let new = captures.name("new")?.as_str();
+            let prefix = &result[..whole.start()];
+            let sep = captures.name("sep")?.as_str();
+            let old_clock = captures
+                .name("old_clock")
+                .map(|m| parse_explicit_clock(m.as_str()));
+            let new_clock = captures
+                .name("new_clock")
+                .map(|m| parse_explicit_clock(m.as_str()));
+            let invalid = sep.contains('?')
+                || result[whole.end()..].trim_start().starts_with('?')
+                || is_protected_literal_or_comment(&result, whole.start())
+                || is_mentioned_correction(prefix)
+                || is_reported_weekday_phrase(prefix)
+                || is_negated_weekday_command(prefix)
+                || is_embedded_token_prefix(prefix)
+                || has_replacement_continuation(&result, whole.end(), new)
+                || old_clock.as_ref().is_some_and(Option::is_none)
+                || new_clock.as_ref().is_some_and(Option::is_none);
+            if invalid {
+                return None;
+            }
+            Some((captures, old_clock, new_clock))
+        });
+        let Some((captures, _old_clock, new_clock)) = candidate else {
+            break;
+        };
+        let whole = captures.get(0).unwrap();
+        let old = captures.name("old").unwrap().as_str();
+        let new = captures.name("new").unwrap().as_str();
+        let mut normalized_new = new.to_owned();
+        if let (Some(clock_capture), Some(Some(clock))) = (captures.name("new_clock"), new_clock) {
+            normalized_new.replace_range(
+                clock_capture.start() - captures.name("new").unwrap().start()
+                    ..clock_capture.end() - captures.name("new").unwrap().start(),
+                &clock,
+            );
+        }
+        let replacement = if weekday_modifier(old).is_some() && weekday_modifier(new).is_none() {
+            format!("{} {}", weekday_modifier(old).unwrap(), normalized_new)
+        } else {
+            normalized_new
+        };
+        result.replace_range(whole.start()..whole.end(), &replacement);
+    }
+    result
+}
+
+fn is_reported_weekday_phrase(prefix: &str) -> bool {
+    let tail = prefix.rsplit(['.', '!', '?']).next().unwrap_or(prefix);
+    static REPORTED: OnceLock<Regex> = OnceLock::new();
+    let regex = REPORTED.get_or_init(|| {
+        Regex::new(r"(?i)\b(?:the\s+(?:phrase|sentence|text|transcript|quote|example)|phrase|sentence|transcript|quote|example)\b[^.!?]*$")
+            .unwrap()
+    });
+    regex.is_match(tail)
+}
+
+fn weekday_modifier(phrase: &str) -> Option<&str> {
+    let first = phrase.split_whitespace().next()?.to_ascii_lowercase();
+    matches!(first.as_str(), "next" | "this" | "coming")
+        .then(|| phrase.split_whitespace().next().unwrap())
+}
+
+fn is_negated_weekday_command(prefix: &str) -> bool {
+    let tail = prefix.rsplit(['.', '!', '?']).next().unwrap_or(prefix);
+    static NEGATED: OnceLock<Regex> = OnceLock::new();
+    let regex = NEGATED.get_or_init(|| Regex::new(r"(?i)^\s*(?:(?:please\s+)?do not|don['’]t|never)\b.*\b(?:book|schedule|replace|change|move|set)\b.*(?:\bwith\s*)?$").unwrap());
+    regex.is_match(tail)
 }
 
 fn correct_final_time_backtrack(text: &str) -> String {
@@ -982,6 +1069,18 @@ fn is_likely_false_start(phrase: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weekday_time_backtracks_replace_complete_schedule() {
+        for (input, expected) in [
+            ("Let's meet on Monday at 3 PM. Actually, make that Wednesday at 4 PM.", "Let's meet on Wednesday at 4 PM."),
+            ("Schedule the meeting for Friday at eleven AM. Sorry, I mean Tuesday at nine AM.", "Schedule the meeting for Tuesday at 9 AM."),
+            ("Book it for Saturday at two thirty PM, make that Sunday at five fifteen PM tomorrow.", "Book it for Sunday at 5:15 PM tomorrow."),
+            ("Meet next Monday morning, actually make that next Monday afternoon.", "Meet next Monday afternoon."),
+        ] {
+            assert_eq!(autocorrect(input, CleanupLevel::High), expected, "{input:?}");
+        }
+    }
 
     #[test]
     fn clock_review_gate_requires_anchored_guarded_scheduling_correction() {
