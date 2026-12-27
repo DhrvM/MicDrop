@@ -2,6 +2,20 @@
 
 ## Local dictation and commands
 
+### Spoken corrections
+
+The [spoken edit suite](../tests/spoken-edits.json) contains 24 short English prompts. Twelve use Samantha, Daniel and Karen at 160 words per minute. The other twelve use Moira, Rishi and Tessa at 165. Each case records the synthetic prompt, an observed Parakeet transcript, the expected edit for that transcript and the intended end-to-end text. The two expectations differ when speech recognition already lost information.
+
+Using the same clips, the 0.1.4 build matched 9/24 intended outputs. The updated medium cleanup matched 16/24. All nine earlier matches survived. The seven gains came from correcting two dates, one name, two amounts and a time, and retaining a literal “um”. Remaining misses included misheard words, missing words, case and punctuation. Synthetic speech does not establish live microphone accuracy or a comparison with Wispr Flow.
+
+### Identifier and filler follow-up
+
+On the same saved English hypotheses, the standalone identifier ending “and name” improved Whisper from 12/22 to 13/22 exact commands on clean speech and from 8/22 to 9/22 at 15 dB SNR. The newly correct result was `requestUserId`. Whisper still decoded “ms” as “miss” in a different identifier, producing `retry_delay_miss`. Parakeet remained at 10/22 clean and 9/22 with noise. Both engines passed all 26 direct text and 28 safety cases in both conditions. The editor left all 30 reader transcripts unchanged in each run.
+
+A separate local Parakeet experiment compared the standard decoder with the same decoder biased toward 11 fixed English command phrases. On the same 22 clean command clips, exact matches fell from 10 to 6. Across the 30 reader recordings, word error rate increased from 2.30% to 3.15%. The two full passes took 21.8 and 23.1 seconds respectively, excluding model loading. We kept the standard decoder and left personal dictionary bias available.
+
+### Initial local-only build
+
 Three consecutive parallel workspace runs passed all 106 tests. An earlier run during integration failed the single-instance lock test once. It passed in isolation with serial execution and did not recur in those three runs.
 
 The English suite replayed saved hypotheses for both backends. No models were retrained or remeasured. All four runs passed 26/26 exact text commands and 28/28 safety checks, with no edits to the 30 ordinary reader transcripts per run.

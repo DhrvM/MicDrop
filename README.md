@@ -79,6 +79,8 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | `insert snippet signature` | Verbatim saved snippet |
 | `camel case request user end name` | `requestUser` in code/terminal apps |
 | `snake case request user end name` | `request_user` in code/terminal apps |
+| `pascal case request user end name` | `RequestUser` in code/terminal apps |
+| `kebab case request user end name` | `request-user` in code/terminal apps |
 | `mention file src/main.rs end file` | `@src/main.rs` in Cursor/Windsurf |
 
 Parakeet applies canonical vocabulary as decoder hotwords where supported (up to 512 valid phrases); every dictionary entry also participates in whole-word text replacement. Three matching **explicit** corrections promote a learned mapping. Applied spoken replacement commands count once per original successfully inserted dictation; retries and automatic edits do not. `dictionary learn` records a manual observation. Ordinary typing elsewhere is not monitored.
@@ -135,6 +137,15 @@ python3 -B evals/english/run.py --backend both
 ```
 
 See the [evaluation README](evals/english/README.md) and [command reliability plan](evals/english/command-reliability.md). Additional human command recordings must be opt-in and follow the [recording guide](evals/english/recording-guide.md).
+
+To test local autocorrect on macOS, install the Parakeet model and run the following commands. The script uses installed macOS voices and a temporary profile. It compares fixed recognizer outputs with their expected edits, then measures exact results from audio separately.
+
+```sh
+scripts/cargo.sh build --locked --offline --release --bin micdrop
+scripts/tests/spoken-edits.sh
+```
+
+Use `--strict` to fail on any end-to-end mismatch. Parser failures, missing clips, and processing errors always fail the run. Use `--audio-dir DIR` to supply previously generated clips named as in [the fixture file](tests/spoken-edits.json).
 
 ## Contributing
 
