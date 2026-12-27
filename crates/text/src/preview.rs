@@ -1,5 +1,6 @@
 //! A partial hypothesis can end halfway through "scratch that itch". Keep the
 //! displayed draft until the recognizer has finalized the relevant words.
+use crate::transform::is_explicit_clock_context;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -118,17 +119,19 @@ fn standalone_clock_correction_is_incomplete(suffix: &str) -> bool {
     (clock.is_match(target) || partial_minute.is_match(target)) && !meridiem.is_match(target)
 }
 
-fn has_clock_correction_context(prefix: &str) -> bool {
-    static CONTEXT: OnceLock<Regex> = OnceLock::new();
-    let context = CONTEXT.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:at|by|around|until|before|after)[ \t]+(?:\d{1,2}(?::\d{2}|\.\d{2})?|\d{3,4}|\d{1,2}[ \t]+\d{1,2}|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:[ \t]+(?:oh[ \t]+)?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))?)?)[ \t]*[ap]\.?m\.?$").unwrap()
-    });
-    let prefix = prefix.trim_end_matches(|c: char| c.is_whitespace() || ",;:.!?".contains(c));
-    context.is_match(prefix)
-}
-
 const MONTH_NAMES: &str =
     r"(?:january|february|march|april|may|june|july|august|september|october|november|december)";
+
+fn has_clock_correction_context(prefix: &str) -> bool {
+    static OLD_CLOCK: OnceLock<Regex> = OnceLock::new();
+    let old_clock = OLD_CLOCK.get_or_init(|| {
+        Regex::new(r"(?i)(?:\b\d{1,2}(?::\d{2}|\.\d{2})?|\b\d{3,4}|\b\d{1,2}[ \t]+\d{1,2}|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)(?:[ \t]+(?:oh[ \t]+)?(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)(?:[- ](?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve))?)?)[ \t]*[ap]\.?m\.?$").unwrap()
+    });
+    let prefix = prefix.trim_end_matches(|c: char| c.is_whitespace() || ",;:.!?".contains(c));
+    old_clock
+        .find(prefix)
+        .is_some_and(|clock| is_explicit_clock_context(&prefix[..clock.start()]))
+}
 
 /// `stable_bytes` is the length of the last finalized draft. A provisional
 /// command must not mutate another app. Also wait on a trailing scratch at a
@@ -341,6 +344,36 @@ mod tests {
         let unicode = "Été, call me by two PM actually three";
         assert!(hold_edit_preview(unicode, unicode.len()));
         assert!(hold_edit_preview(unicode, 1));
+    }
+
+    #[test]
+    fn schedule_time_corrections_hold_partial_clocks_and_release_completed_text() {
+        for provisional in [
+            "Schedule a meeting for 3:30 PM actually 4:15 PM",
+            "Book a call for 8 AM actually 9:30 AM",
+            "Schedule a meeting with Alex Chen for 10 AM actually 11 AM",
+            "Move our meeting to 2 PM actually 3 PM",
+            "Set my alarm for 6 AM actually 7 AM",
+        ] {
+            let partial = provisional
+                .rfind(" PM")
+                .or_else(|| provisional.rfind(" AM"))
+                .unwrap();
+            assert!(hold_edit_preview(provisional, partial), "{provisional:?}");
+            assert!(
+                !hold_edit_preview(provisional, provisional.len()),
+                "{provisional:?}"
+            );
+        }
+
+        let trailing_prose = "Schedule a meeting for 3 PM actually 4 PM tomorrow.";
+        assert!(!hold_edit_preview(trailing_prose, trailing_prose.len()));
+        let trailing_clause = "Schedule a meeting for 3 PM actually 4 PM, and send the invite.";
+        assert!(!hold_edit_preview(trailing_clause, trailing_clause.len()));
+
+        // A matching word after a sentence boundary is not a scheduling cue.
+        let boundary = "I waited for 3 PM. Actually 4";
+        assert!(!hold_edit_preview(boundary, boundary.len()));
     }
 
     #[test]

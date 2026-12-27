@@ -136,7 +136,7 @@ fn correct_final_time_backtrack(text: &str) -> String {
     if !prefix.ends_with(char::is_whitespace)
         || trailing_punctuation == "?"
         || separator.contains('?')
-        || !is_time_context(prefix)
+        || !is_explicit_clock_context(prefix)
         || has_mentioned_clock_context(sentence_prefix)
         || parse_explicit_clock(old).is_none()
         || is_protected_literal_or_comment(text, prefix.len())
@@ -726,6 +726,23 @@ fn is_time_context(prefix: &str) -> bool {
     )
 }
 
+/// Scheduling verbs make `for` and `to` clear clock introductions. Keep these
+/// phrases narrowly scoped so ordinary prose ending in either preposition is
+/// not enough to reinterpret a spoken number as a time.
+pub(crate) fn is_explicit_clock_context(prefix: &str) -> bool {
+    if is_time_context(prefix) {
+        return true;
+    }
+    static REGEX: OnceLock<Regex> = OnceLock::new();
+    let regex = REGEX.get_or_init(|| {
+        Regex::new(
+            r"(?i)(?:^|[.!?][ \t]*)(?:(?:please|can you|could you)[ \t]+|let['’]s[ \t]+)?(?:schedule|reschedule|book|set|move)[ \t]+(?:it|(?:(?:a|an|the|my|our|your|this|that)[ \t]+)?(?:meeting|call|appointment|alarm|reminder|event)(?:[ \t]+with[ \t]+[\p{L}’'-]+(?:[ \t]+[\p{L}’'-]+){0,2})?)[ \t]+(?:for|to)[ \t]*$",
+        )
+        .unwrap()
+    });
+    regex.is_match(prefix)
+}
+
 fn is_small_number_word(word: &str) -> bool {
     matches!(
         word.to_ascii_lowercase().as_str(),
@@ -1062,6 +1079,34 @@ mod tests {
 
     #[test]
     fn high_corrects_only_final_actually_time_backtracks() {
+        for (raw, expected) in [
+            (
+                "Schedule a meeting for three thirty PM, actually four fifteen PM.",
+                "Schedule a meeting for 4:15 PM.",
+            ),
+            (
+                "Schedule a call with Sam for three thirty PM, actually four fifteen PM.",
+                "Schedule a call with Sam for 4:15 PM.",
+            ),
+            (
+                "Move our meeting to three thirty PM, actually four fifteen PM.",
+                "Move our meeting to 4:15 PM.",
+            ),
+            (
+                "Book a call for three thirty PM, actually four fifteen PM.",
+                "Book a call for 4:15 PM.",
+            ),
+            (
+                "Please schedule the meeting for three thirty PM, actually four fifteen PM.",
+                "Please schedule the meeting for 4:15 PM.",
+            ),
+            (
+                "Could you set my alarm for three thirty PM, actually four fifteen PM.",
+                "Could you set my alarm for 4:15 PM.",
+            ),
+        ] {
+            assert_eq!(autocorrect(raw, CleanupLevel::High), expected, "{raw:?}");
+        }
         assert_eq!(
             autocorrect("Meet at 3 30 p.m. Actually 415 pm.", CleanupLevel::High),
             "Meet at 4:15 PM."

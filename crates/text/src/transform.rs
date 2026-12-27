@@ -9,6 +9,8 @@ mod formatting;
 mod grammar;
 mod spelling;
 
+pub(crate) use autocorrect::is_explicit_clock_context;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum CleanupLevel {
