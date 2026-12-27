@@ -8,11 +8,13 @@ audio_dir="${SPOKEN_EDIT_AUDIO_DIR:-}"
 strict=0
 cleanup_level=medium
 corrections=0
+positional=0
 
 while (($#)); do
     case "$1" in
         --strict) strict=1 ;;
         --corrections) corrections=1 ;;
+        --positional) positional=1 ;;
         --cleanup)
             shift
             cleanup_level="${1:?--cleanup needs medium or high}"
@@ -26,7 +28,7 @@ while (($#)); do
         --audio-dir) shift; audio_dir="${1:?--audio-dir needs a path}" ;;
         -h|--help)
             cat <<'EOF'
-Usage: scripts/tests/spoken-edits.sh [--strict] [--corrections] [--cleanup medium|high] [--binary PATH] [--model-dir PATH] [--audio-dir DIR]
+Usage: scripts/tests/spoken-edits.sh [--strict] [--corrections] [--positional] [--cleanup medium|high] [--binary PATH] [--model-dir PATH] [--audio-dir DIR]
 
 Synthesizes clips with macOS say by default, then transcribes each with local
 Parakeet. Cases 0–11 use Samantha/Daniel/Karen at rate 160; cases 12–23 use
@@ -36,6 +38,9 @@ existing WAV clips by fixture filename.
 --audio-dir, it reads clips from edits/ and spelling/ beneath that directory.
 Without --audio-dir, it synthesizes those clips with Samantha/Daniel/Karen at
 rate 160. This group is opt-in and does not change the default 24 cases.
+--positional enables an independent positional correction group under
+positional/ beneath --audio-dir. Without --audio-dir, it synthesizes the group
+with Samantha/Daniel/Karen at rate 160. It can be combined with --corrections.
 Medium is the default. High applies to both parser and audio second-stage text
 cleanup; only the parser expectation may have a separate High fixture value.
 Parser and literal-preservation failures always fail. Audio mismatches are
@@ -55,16 +60,21 @@ done
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/micdrop-spoken-edits.XXXXXX")"
 trap 'rm -rf -- "$tmp_dir"' EXIT
 
-python3 - "$repo_root/tests/spoken-edits.json" "$repo_root/tests/spoken-corrections.json" "$audio_dir" "$binary" "$model_dir" "$tmp_dir" "$strict" "$cleanup_level" "$corrections" <<'PY'
+python3 - "$repo_root/tests/spoken-edits.json" "$repo_root/tests/spoken-corrections.json" "$repo_root/tests/spoken-positional.json" "$audio_dir" "$binary" "$model_dir" "$tmp_dir" "$strict" "$cleanup_level" "$corrections" "$positional" <<'PY'
 import json
 import os
 import pathlib
 import subprocess
 import sys
 
-fixture_path, corrections_fixture_path, audio_dir, binary, model_dir, temp_root, strict, cleanup_level, corrections = sys.argv[1:]
+fixture_path, corrections_fixture_path, positional_fixture_path, audio_dir, binary, model_dir, temp_root, strict, cleanup_level, corrections, positional = sys.argv[1:]
 temp_root = pathlib.Path(temp_root)
 cases = json.loads(pathlib.Path(fixture_path).read_text())
+enabled_groups = []
+if corrections == "1":
+    enabled_groups.extend(json.loads(pathlib.Path(corrections_fixture_path).read_text()))
+if positional == "1":
+    enabled_groups.extend(json.loads(pathlib.Path(positional_fixture_path).read_text()))
 if not audio_dir:
     say = pathlib.Path("/usr/bin/say")
     if not say.is_file():
@@ -89,31 +99,28 @@ if not audio_dir:
         except subprocess.TimeoutExpired:
             print(f"synthesis error: {case['id']} timed out", file=sys.stderr)
             sys.exit(2)
-        if generated.returncode or not wav_path.is_file():
+        if generated.returncode or not wav_path.is_file() or wav_path.stat().st_size <= 4096:
             detail = generated.stderr.strip() or f"exit {generated.returncode}"
             print(f"synthesis error: {case['id']}: {detail}", file=sys.stderr)
             sys.exit(2)
-    if corrections == "1":
-        correction_cases = json.loads(pathlib.Path(corrections_fixture_path).read_text())
-        voices = ["Samantha", "Daniel", "Karen"]
-        for group in correction_cases:
-            group_dir = audio_root / group["audio_group"]
-            group_dir.mkdir(parents=True, exist_ok=True)
-            for case in group["cases"]:
-                for voice_index, voice in enumerate(voices):
-                    wav_path = group_dir / f"{voice}-{case['index']}.wav"
-                    try:
-                        generated = subprocess.run(
-                            [str(say), "-v", voice, "-r", "160", "--data-format=LEI16@16000", "-o", str(wav_path), case["spoken"]],
-                            text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
-                        )
-                    except subprocess.TimeoutExpired:
-                        print(f"synthesis error: {group['audio_group']}/{voice}-{case['index']}.wav timed out", file=sys.stderr)
-                        sys.exit(2)
-                    if generated.returncode or not wav_path.is_file():
-                        detail = generated.stderr.strip() or f"exit {generated.returncode}"
-                        print(f"synthesis error: {group['audio_group']}/{voice}-{case['index']}.wav: {detail}", file=sys.stderr)
-                        sys.exit(2)
+    for group in enabled_groups:
+        group_dir = audio_root / group["audio_group"]
+        group_dir.mkdir(parents=True, exist_ok=True)
+        for case in group["cases"]:
+            for voice in ("Samantha", "Daniel", "Karen"):
+                wav_path = group_dir / f"{voice}-{case['index']}.wav"
+                try:
+                    generated = subprocess.run(
+                        [str(say), "-v", voice, "-r", "160", "--data-format=LEI16@16000", "-o", str(wav_path), case["spoken"]],
+                        text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60,
+                    )
+                except subprocess.TimeoutExpired:
+                    print(f"synthesis error: {group['audio_group']}/{voice}-{case['index']}.wav timed out", file=sys.stderr)
+                    sys.exit(2)
+                if generated.returncode or not wav_path.is_file() or wav_path.stat().st_size <= 4096:
+                    detail = generated.stderr.strip() or f"exit {generated.returncode}; output was missing or empty"
+                    print(f"synthesis error: {group['audio_group']}/{voice}-{case['index']}.wav: {detail}", file=sys.stderr)
+                    sys.exit(2)
     audio_dir = str(audio_root)
 audio_dir = pathlib.Path(audio_dir)
 
@@ -180,6 +187,11 @@ for case in cases:
         audio_status = "MISSING"
         audio_out = ""
         audio_errors += 1
+    elif wav.stat().st_size <= 4096:
+        audio_status = "ERROR"
+        audio_out = ""
+        audio_errors += 1
+        error = f"empty WAV ({wav.stat().st_size} bytes)"
     else:
         transcribed, error = run(["transcribe", "--json", str(wav)], case_id, "audio", 300)
         if error:
@@ -224,66 +236,72 @@ print(
     f"error={parser_errors}; literal pass={literal_passes}, fail={literal_failures}; "
     f"audio pass={audio_passes}, mismatch={audio_failures}, error/missing={audio_errors}"
 )
-if corrections == "1":
-    correction_groups = json.loads(pathlib.Path(corrections_fixture_path).read_text())
-    correction_parser_passes = correction_parser_failures = 0
-    correction_audio_passes = correction_audio_failures = correction_audio_errors = 0
-    print("corrections: group\tid\tparser\taudio\tsupplied_transcript\tparsed\trecognized\taudio_output")
-    for group in correction_groups:
-        for case in group["cases"]:
-            for hypothesis_index, hypothesis in enumerate(case["hypotheses"]):
-                parsed, error = run(["text", hypothesis["transcript"]], f"correction-{group['audio_group']}-{case['id']}-{hypothesis_index}", "parser", 30, cleanup_level)
+base_failed = bool(parser_failures or literal_failures or audio_errors or (strict == "1" and audio_failures))
+suite_failed = False
+for group in enabled_groups:
+    suite_name = group["audio_group"]
+    parser_passes = parser_failures = audio_passes = audio_failures = audio_errors = 0
+    print(f"{suite_name}: id\tparser\taudio\tsupplied_transcript\tparsed\trecognized\taudio_output")
+    for case in group["cases"]:
+        for hypothesis_index, hypothesis in enumerate(case["hypotheses"]):
+            name = f"{suite_name}-{case['id']}-{hypothesis_index}"
+            parsed, error = run(["text", hypothesis["transcript"]], name, "parser", 30, cleanup_level)
+            if error:
+                parser_status = "ERROR"
+                parser_failures += 1
+                parsed = ""
+            elif parsed == hypothesis["parse_expected"]:
+                parser_status = "PASS"
+                parser_passes += 1
+            else:
+                parser_status = "FAIL"
+                parser_failures += 1
+            print(f"{case['id']}#{hypothesis_index}\t{parser_status}\t-\t{json.dumps(hypothesis['transcript'], ensure_ascii=False)}\t{json.dumps(parsed, ensure_ascii=False)}\t-\t-")
+            if parser_status != "PASS":
+                print(f"  parser expected: {json.dumps(hypothesis['parse_expected'], ensure_ascii=False)}; actual: {json.dumps(parsed, ensure_ascii=False)}")
+        for voice in ("Samantha", "Daniel", "Karen"):
+            wav = audio_dir / suite_name / f"{voice}-{case['index']}.wav"
+            name = f"{suite_name}-{voice}-{case['index']}"
+            recognized = ""
+            if not wav.is_file():
+                status, audio_out, error = "MISSING", "", f"missing {wav}"
+                audio_errors += 1
+            elif wav.stat().st_size <= 4096:
+                status, audio_out, error = "ERROR", "", f"empty WAV ({wav.stat().st_size} bytes)"
+                audio_errors += 1
+            else:
+                recognized_json, error = run(["transcribe", "--json", str(wav)], name, "audio", 300)
                 if error:
-                    parser_status = "ERROR"
-                    correction_parser_failures += 1
-                    parsed = ""
-                elif parsed == hypothesis["parse_expected"]:
-                    parser_status = "PASS"
-                    correction_parser_passes += 1
+                    status, audio_out = "ERROR", ""
+                    audio_errors += 1
                 else:
-                    parser_status = "FAIL"
-                    correction_parser_failures += 1
-                print(f"{group['audio_group']}\t{case['id']}#{hypothesis_index}\t{parser_status}\t-\t{json.dumps(hypothesis['transcript'], ensure_ascii=False)}\t{json.dumps(parsed, ensure_ascii=False)}\t-\t-")
-                if parser_status != "PASS":
-                    print(f"  parser expected: {json.dumps(hypothesis['parse_expected'], ensure_ascii=False)}; actual: {json.dumps(parsed, ensure_ascii=False)}")
-            for voice in ("Samantha", "Daniel", "Karen"):
-                wav = audio_dir / group["audio_group"] / f"{voice}-{case['index']}.wav"
-                if not wav.is_file():
-                    status, recognized, audio_out, error = "MISSING", "", "", f"missing {wav}"
-                    correction_audio_errors += 1
-                else:
-                    name = f"correction-{group['audio_group']}-{voice}-{case['index']}"
-                    recognized_json, error = run(["transcribe", "--json", str(wav)], name, "audio", 300)
-                    if error:
-                        status, recognized, audio_out = "ERROR", "", ""
-                        correction_audio_errors += 1
+                    try:
+                        recognized = json.loads(recognized_json)["text"]
+                    except (json.JSONDecodeError, KeyError, TypeError) as exc:
+                        status, audio_out = "ERROR", ""
+                        error = f"invalid transcribe JSON: {exc}"
+                        audio_errors += 1
                     else:
-                        try:
-                            recognized = json.loads(recognized_json)["text"]
-                        except (json.JSONDecodeError, KeyError, TypeError) as exc:
-                            status, recognized, audio_out = "ERROR", "", ""
-                            error = f"invalid transcribe JSON: {exc}"
-                            correction_audio_errors += 1
+                        audio_out, error = run(["text", recognized], name, "audio-text", 30, cleanup_level)
+                        if error:
+                            status = "ERROR"
+                            audio_errors += 1
+                            audio_out = ""
+                        elif audio_out == case["audio_expected"]:
+                            status = "PASS"
+                            audio_passes += 1
                         else:
-                            audio_out, error = run(["text", recognized], name, "audio-text", 30, cleanup_level)
-                            if error:
-                                status = "ERROR"
-                                correction_audio_errors += 1
-                                audio_out = ""
-                            elif audio_out == case["audio_expected"]:
-                                status = "PASS"
-                                correction_audio_passes += 1
-                            else:
-                                status = "FAIL"
-                                correction_audio_failures += 1
-                print(f"{group['audio_group']}\t{case['id']}:{voice}\t-\t{status}\t-\t-\t{json.dumps(recognized, ensure_ascii=False)}\t{json.dumps(audio_out, ensure_ascii=False)}")
-                if status in ("FAIL", "ERROR", "MISSING"):
-                    print(f"  audio expected: {json.dumps(case['audio_expected'], ensure_ascii=False)}; actual: {json.dumps(audio_out, ensure_ascii=False)}")
-                    if error:
-                        print(f"  audio detail: {error}")
-    print(f"corrections summary: parser pass={correction_parser_passes}, fail={correction_parser_failures}; audio pass={correction_audio_passes}, mismatch={correction_audio_failures}, error/missing={correction_audio_errors}")
-    if correction_parser_failures or correction_audio_errors or (strict == "1" and correction_audio_failures):
-        sys.exit(1)
-if parser_failures or literal_failures or audio_errors or (strict == "1" and audio_failures):
+                            status = "FAIL"
+                            audio_failures += 1
+            print(f"{case['id']}:{voice}\t-\t{status}\t-\t-\t{json.dumps(recognized, ensure_ascii=False)}\t{json.dumps(audio_out, ensure_ascii=False)}")
+            if status in ("FAIL", "ERROR", "MISSING"):
+                print(f"  audio expected: {json.dumps(case['audio_expected'], ensure_ascii=False)}; actual: {json.dumps(audio_out, ensure_ascii=False)}")
+                if error:
+                    print(f"  audio detail: {error}")
+    print(f"{suite_name} summary: parser pass={parser_passes}, fail={parser_failures}; audio pass={audio_passes}, mismatch={audio_failures}, error/missing={audio_errors}")
+    suite_failed |= bool(parser_failures or audio_errors or (strict == "1" and audio_failures))
+if suite_failed:
+    sys.exit(1)
+if base_failed:
     sys.exit(1)
 PY

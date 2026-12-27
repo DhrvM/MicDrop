@@ -1,0 +1,83 @@
+[
+  {
+    "audio_group": "positional",
+    "cases": [
+      {
+        "id": "last-word-sara-spelled",
+        "index": 0,
+        "spoken": "Call Sarah. Replace last word with spelled S A R A.",
+        "audio_expected": "Call Sara.",
+        "hypotheses": [
+          {
+            "transcript": "Call Sarah, replace last word with spelled S-A-R-A.",
+            "parse_expected": "Call Sara."
+          }
+        ]
+      },
+      {
+        "id": "last-word-sara-phonetic",
+        "index": 1,
+        "spoken": "Email Sarah. Replace the last word with letters Sierra Alpha Romeo Alpha.",
+        "audio_expected": "Email Sara.",
+        "hypotheses": [
+          {
+            "transcript": "Email Sierra. Replace the last word with letter Sierra Alpha Romeo Alpha.",
+            "parse_expected": "Email Sara."
+          },
+          {
+            "transcript": "Email Sara, replace the last word with letter Sierra Alpha Romeo Alpha.",
+            "parse_expected": "Email Sara."
+          }
+        ]
+      },
+      {
+        "id": "last-word-jon-phonetic",
+        "index": 2,
+        "spoken": "Call John. Replace last word with letters Juliet Oscar November.",
+        "audio_expected": "Call Jon.",
+        "hypotheses": [
+          {
+            "transcript": "Call John. Replace last word with letters Juliet Oscar November.",
+            "parse_expected": "Call Jon."
+          }
+        ]
+      },
+      {
+        "id": "last-word-sara-misheard-name",
+        "index": 3,
+        "spoken": "Contact Sara. Replace the last word with spelled S A R A.",
+        "audio_expected": "Contact Sara.",
+        "hypotheses": [
+          {
+            "transcript": "Contacts error. Replace the last word with spelled S-A-R-A.",
+            "parse_expected": "Contacts Sara."
+          },
+          {
+            "transcript": "Contact Sarah. Replace the last word with spelled S-A-R-A.",
+            "parse_expected": "Contact Sara."
+          }
+        ]
+      },
+      {
+        "id": "literal-discussion-negative-control",
+        "index": 4,
+        "spoken": "The guide says replace the last word with spelled S A R A.",
+        "audio_expected": "The guide says replace the last word with spelled S A R A.",
+        "hypotheses": [
+          {
+            "transcript": "The guide says replace the last word with spelled SARA.",
+            "parse_expected": "The guide says replace the last word with spelled SARA."
+          },
+          {
+            "transcript": "The guide says replace the last word with spelled Sar A.",
+            "parse_expected": "The guide says replace the last word with spelled Sar A."
+          },
+          {
+            "transcript": "The guide says replace the last word with spelled S-ARA.",
+            "parse_expected": "The guide says replace the last word with spelled S-ARA."
+          }
+        ]
+      }
+    ]
+  }
+]

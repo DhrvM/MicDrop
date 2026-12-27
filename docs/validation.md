@@ -2,6 +2,35 @@
 
 ## Local dictation and commands
 
+### Correcting the last word
+
+Run `scripts/tests/spoken-edits.sh --positional --cleanup high` with the
+release binary. The [last-word fixtures](../tests/spoken-positional.json)
+include four correction prompts and a discussion of the command. Each was
+spoken by Samantha, Daniel and Karen at 160 words per minute.
+
+On the same 12 correction transcripts, 0.1.8 left every command in the
+draft. The new parser produced 10 exact drafts. In two clips the recognizer
+heard “Contact Sara” as “Contacts error”. Correcting the last word yielded
+“Contacts Sara”, leaving the first error intact. The three discussion clips
+preserved the recognized words without executing the command. All three
+differed from the original prompt in how they represented the letters.
+That leaves 10 of 15 exact audio matches under strict scoring.
+
+In a separate check, Moira, Rishi and Tessa at 165 words per minute each
+spoke the following prompts. High cleanup matched the nine intended edits
+and left all three discussion transcripts unchanged.
+
+| Prompt | Expected draft |
+| --- | --- |
+| Please call Sarah. Replace the last word with spelled S A R A. | Please call Sara. |
+| Email John, replace last word with letters Juliet Oscar November. | Email Jon. |
+| Meet Brian. Replace the last word with spelled B R Y A N. | Meet Bryan. |
+| I said replace the last word with spelled S A R A. | Keep the recognized text verbatim. |
+
+These synthetic voices test a specific command. Live microphone performance
+and natural speech accuracy remain unmeasured by this exercise.
+
 ### Spelled names and dictionary review
 
 Run `scripts/tests/spoken-edits.sh --corrections` after building the release binary.
@@ -170,6 +199,14 @@ preview suppression, selected-text replacement, emoji, tabs and multiline
 text, multiple clipboard representations and concurrent copies on a private
 pasteboard. The fixture uses NSTextView. It cannot establish that a live
 ChatGPT composer accepted a real keyboard event.
+
+Run `scripts/tests/native-self-insertion.sh` to test the delivery logic
+with an in-process NSTextView. The fixture replaces selected text with
+“café 🌱”, verifies the caret and undoes the edit. A simulated focus change
+after the write must stop verification before MicDrop reads the field.
+The test uses AppKit's insertText and a private undo manager. Cross-process
+Accessibility delivery and the receiving app's undo support still need
+live checks.
 
 Run `sh scripts/tests/web-composer.sh` for an inline WebKit contenteditable
 fixture. It checks selected text, Unicode, line breaks, caret placement,
