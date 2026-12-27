@@ -6,6 +6,153 @@ static BOOL mdComposerHost(NSString *bundle) {
            [bundle isEqualToString:@"com.openai.chatgpt"];
 }
 
+enum {
+    MD_COMPOSER_VALUE_UNSET = 0,
+    MD_COMPOSER_VALUE_STRING = 1,
+    MD_COMPOSER_VALUE_ATTRIBUTED = 2,
+    MD_COMPOSER_VALUE_RANGED = 3,
+    MD_COMPOSER_SELECTION_UNSET = 0,
+    MD_COMPOSER_SELECTION_SINGLE = 1,
+    MD_COMPOSER_SELECTION_RANGES = 2,
+    MD_COMPOSER_SELECTION_INVALID = -1,
+};
+
+static const NSUInteger kMDComposerMaximumUTF16Length = 1024 * 1024;
+
+static BOOL mdComposerRangeIsValid(NSRange range, NSUInteger length) {
+    return range.location <= length && range.length <= length - range.location;
+}
+
+static BOOL mdComposerDecodeAXRange(id value, NSRange *range) {
+    if (!value || CFGetTypeID((__bridge CFTypeRef)value) != AXValueGetTypeID()) return NO;
+    AXValueRef wrapped = (__bridge AXValueRef)value;
+    CFRange raw;
+    if (AXValueGetType(wrapped) != kAXValueCFRangeType ||
+        !AXValueGetValue(wrapped, kAXValueCFRangeType, &raw) ||
+        raw.location < 0 || raw.length < 0) return NO;
+    *range = NSMakeRange((NSUInteger)raw.location, (NSUInteger)raw.length);
+    return YES;
+}
+
+static BOOL mdComposerDecodeSelectedRanges(id value, NSRange *range) {
+    if (![value isKindOfClass:NSArray.class] || [value count] != 1) return NO;
+    return mdComposerDecodeAXRange([value firstObject], range);
+}
+
+static BOOL mdComposerReadSelection(AXUIElementRef element, NSInteger *method, NSRange *range) {
+    if (*method == MD_COMPOSER_SELECTION_INVALID) return NO;
+    if (*method == MD_COMPOSER_SELECTION_SINGLE) {
+        return mdComposerDecodeAXRange(attribute(element, kAXSelectedTextRangeAttribute), range);
+    }
+    if (*method == MD_COMPOSER_SELECTION_RANGES) {
+        return mdComposerDecodeSelectedRanges(attribute(element, kAXSelectedTextRangesAttribute), range);
+    }
+    id single = attribute(element, kAXSelectedTextRangeAttribute);
+    if (single) {
+        if (!mdComposerDecodeAXRange(single, range)) {
+            *method = MD_COMPOSER_SELECTION_INVALID;
+            return NO;
+        }
+        *method = MD_COMPOSER_SELECTION_SINGLE;
+        return YES;
+    }
+    id ranges = attribute(element, kAXSelectedTextRangesAttribute);
+    if (ranges) {
+        if (!mdComposerDecodeSelectedRanges(ranges, range)) {
+            *method = MD_COMPOSER_SELECTION_INVALID;
+            return NO;
+        }
+        *method = MD_COMPOSER_SELECTION_RANGES;
+        return YES;
+    }
+    return NO;
+}
+
+static NSString *mdComposerStringFromAttribute(id value, NSInteger *method) {
+    if (*method == MD_COMPOSER_VALUE_STRING) {
+        return [value isKindOfClass:NSString.class] ? value : nil;
+    }
+    if (*method == MD_COMPOSER_VALUE_ATTRIBUTED) {
+        return [value isKindOfClass:NSAttributedString.class] ? [value string] : nil;
+    }
+    if (*method != MD_COMPOSER_VALUE_UNSET) return nil;
+    if ([value isKindOfClass:NSString.class]) {
+        *method = MD_COMPOSER_VALUE_STRING;
+        return value;
+    }
+    if ([value isKindOfClass:NSAttributedString.class]) {
+        *method = MD_COMPOSER_VALUE_ATTRIBUTED;
+        return [value string];
+    }
+    return nil;
+}
+
+static NSUInteger mdComposerCharacterCount(id value, BOOL *valid) {
+    if (![value isKindOfClass:NSNumber.class]) {
+        *valid = NO;
+        return 0;
+    }
+    long long count = [value longLongValue];
+    if (count < 0 || (unsigned long long)count > kMDComposerMaximumUTF16Length) {
+        *valid = NO;
+        return 0;
+    }
+    *valid = YES;
+    return (NSUInteger)count;
+}
+
+// Pure validator used by the range-query path and tests. A response is accepted
+// only when both bounded character counts agree with its exact UTF-16 length.
+static NSString *mdComposerVerifiedRangeResponse(id countBefore, id response, id countAfter) {
+    BOOL beforeValid = NO, afterValid = NO;
+    NSUInteger before = mdComposerCharacterCount(countBefore, &beforeValid);
+    NSUInteger after = mdComposerCharacterCount(countAfter, &afterValid);
+    NSString *text = [response isKindOfClass:NSString.class] ? response :
+        ([response isKindOfClass:NSAttributedString.class] ? [response string] : nil);
+    if (!beforeValid || !afterValid || before != after || !text || text.length != before) return nil;
+    return text;
+}
+
+static NSString *mdComposerReadRangedValue(AXUIElementRef element) {
+    id countBefore = attribute(element, kAXNumberOfCharactersAttribute);
+    BOOL valid = NO;
+    NSUInteger count = mdComposerCharacterCount(countBefore, &valid);
+    if (!valid) return nil;
+    CFRange range = CFRangeMake(0, (CFIndex)count);
+    AXValueRef wrapped = AXValueCreate(kAXValueCFRangeType, &range);
+    if (!wrapped) return nil;
+    CFTypeRef result = NULL;
+    AXError error = AXUIElementCopyParameterizedAttributeValue(
+        element, kAXStringForRangeParameterizedAttribute, wrapped, &result);
+    CFRelease(wrapped);
+    if (error != kAXErrorSuccess || !result) return nil;
+    id response = CFBridgingRelease(result);
+    id countAfter = attribute(element, kAXNumberOfCharactersAttribute);
+    return mdComposerVerifiedRangeResponse(countBefore, response, countAfter);
+}
+
+static NSString *mdComposerReadWholeValue(MDTarget *target, NSInteger *method) {
+    id value = attribute(target.element, kAXValueAttribute);
+    NSString *text = mdComposerStringFromAttribute(value, method);
+    if (text) return text;
+    if (*method == MD_COMPOSER_VALUE_UNSET) {
+        text = mdComposerReadRangedValue(target.element);
+        if (text) *method = MD_COMPOSER_VALUE_RANGED;
+        return text;
+    }
+    if (*method == MD_COMPOSER_VALUE_RANGED) return mdComposerReadRangedValue(target.element);
+    return nil;
+}
+
+static BOOL mdComposerExpectedValue(NSString *original, NSRange range, NSString *replacement,
+                                    NSString **expectedValue, NSRange *caret) {
+    if (!original || !replacement || !mdComposerRangeIsValid(range, original.length) ||
+        replacement.length > NSUIntegerMax - range.location) return NO;
+    *expectedValue = [original stringByReplacingCharactersInRange:range withString:replacement];
+    *caret = NSMakeRange(range.location + replacement.length, 0);
+    return YES;
+}
+
 // Materialize every representation before touching the clipboard. Decline
 // if a provider cannot supply its data, or another process changed ownership.
 static NSArray<NSPasteboardItem *> *mdSaveClipboard(NSPasteboard *board) {
@@ -42,11 +189,53 @@ static NSPasteboardItem *mdTranscriptItem(NSString *text) {
 
 static BOOL mdComposerUnchanged(MDTarget *target, char **error) {
     if (!validateTarget(target, error)) return NO;
-    NSRange range = NSMakeRange(0, 0);
-    if ((target.hasSelection && (!selectedRange(target.element, &range) || !NSEqualRanges(range, target.selection))) ||
-        (target.originalValue && ![target.originalValue isEqual:attribute(target.element, kAXValueAttribute)])) {
-        fail(error, @"The draft or selection changed. Check the field and use Copy.");
+    if (target.composerSelectionMethod == MD_COMPOSER_SELECTION_INVALID) {
+        fail(error, @"The selection is invalid or ambiguous. Use Copy.");
         return NO;
+    }
+    if (target.originalValue) {
+        NSInteger valueMethod = target.composerValueMethod;
+        NSString *current = mdComposerReadWholeValue(target, &valueMethod);
+        if (!current) {
+            fail(error, @"The original text became unreadable. Use Copy.");
+            return NO;
+        }
+        if (![target.originalValue isEqual:current]) {
+            fail(error, @"The draft changed. Check the field and use Copy.");
+            return NO;
+        }
+    }
+    NSInteger selectionMethod = target.composerSelectionMethod;
+    NSRange range = NSMakeRange(0, 0);
+    BOOL hasRange = mdComposerReadSelection(target.element, &selectionMethod, &range);
+    if (selectionMethod == MD_COMPOSER_SELECTION_INVALID) {
+        fail(error, @"The selection is invalid or ambiguous. Use Copy.");
+        return NO;
+    }
+    if (target.hasSelection) {
+        if (!hasRange) {
+            fail(error, @"The original selection became unreadable. Use Copy.");
+            return NO;
+        }
+        if (!NSEqualRanges(range, target.selection)) {
+            fail(error, @"The selection changed. Check the field and use Copy.");
+            return NO;
+        }
+    }
+    if (hasRange && target.originalValue && !mdComposerRangeIsValid(range, target.originalValue.length)) {
+        fail(error, @"The selected text range is invalid. Use Copy.");
+        return NO;
+    }
+    if (hasRange && !target.originalValue) {
+        id countValue = attribute(target.element, kAXNumberOfCharactersAttribute);
+        if (countValue) {
+            BOOL valid = NO;
+            NSUInteger count = mdComposerCharacterCount(countValue, &valid);
+            if (!valid || !mdComposerRangeIsValid(range, count)) {
+                fail(error, @"The selected text range is invalid. Use Copy.");
+                return NO;
+            }
+        }
     }
     return validateTarget(target, error);
 }
@@ -55,6 +244,20 @@ static int mdPasteComposer(MDTarget *target, NSString *text, char **error) {
     if (target.liveWriteAttempted || target.liveStarted) {
         fail(error, @"A live draft may already be present. Check it before pasting.");
         return MD_DELIVERY_AMBIGUOUS_AX;
+    }
+    if (!mdComposerUnchanged(target, error)) return MD_DELIVERY_NOT_ATTEMPTED;
+    NSString *expected = nil;
+    NSRange caret = NSMakeRange(0, 0);
+    BOOL canVerify = target.originalValue && target.hasSelection;
+    if (canVerify) {
+        if (!mdComposerExpectedValue(target.originalValue, target.selection, text, &expected, &caret)) {
+            fail(error, @"The selected text range is invalid. Use Copy.");
+            return MD_DELIVERY_NOT_ATTEMPTED;
+        }
+        if (md_replacementIsNoop(target.originalValue, target.selection, text)) {
+            fail(error, @"The selected text already matches the transcript. Use Copy if needed.");
+            return MD_DELIVERY_COPY_REQUIRED;
+        }
     }
     NSPasteboard *board = NSPasteboard.generalPasteboard;
     NSInteger initial = board.changeCount;
@@ -96,27 +299,31 @@ static int mdPasteComposer(MDTarget *target, NSString *text, char **error) {
         CGEventPostToPid(target.pid, down);
         CGEventPostToPid(target.pid, up);
         result = MD_DELIVERY_UNVERIFIED_PASTE;
-        NSString *expected = nil;
-        if (target.originalValue && target.hasSelection && NSMaxRange(target.selection) <= target.originalValue.length) {
-            expected = [target.originalValue stringByReplacingCharactersInRange:target.selection withString:text];
-        }
-        NSRange caret = NSMakeRange(target.selection.location + text.length, 0);
         NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 0.5;
+        BOOL sawUnreadable = NO;
         do {
             [NSThread sleepForTimeInterval:0.025];
             if (!validateTarget(target, error)) break;
-            if (expected) {
-                id value = attribute(target.element, kAXValueAttribute);
+            if (canVerify) {
+                NSInteger valueMethod = target.composerValueMethod;
+                NSString *value = mdComposerReadWholeValue(target, &valueMethod);
                 NSRange actual = NSMakeRange(0, 0);
-                BOOL readable = selectedRange(target.element, &actual);
-                if (md_textAndSelectionMatch(value, expected, readable, actual, YES, caret)) {
+                NSInteger selectionMethod = target.composerSelectionMethod;
+                BOOL hasRange = mdComposerReadSelection(target.element, &selectionMethod, &actual);
+                if (!value || !hasRange) {
+                    sawUnreadable = YES;
+                } else if (md_textAndSelectionMatch(value, expected, YES, actual, YES, caret)) {
                     result = MD_DELIVERY_VERIFIED_PASTE;
                     break;
                 }
             }
         } while (board.changeCount == owner && NSProcessInfo.processInfo.systemUptime < deadline);
         if (result != MD_DELIVERY_VERIFIED_PASTE && (!error || !*error)) {
-            fail(error, @"Paste was requested. Check the draft before using Copy.");
+            if (!canVerify || sawUnreadable) {
+                fail(error, @"Paste was requested. The original text or selection was unreadable for verification.");
+            } else {
+                fail(error, @"Paste was requested. The resulting draft or caret did not match; check it before using Copy.");
+            }
         }
     } @finally {
         CFRelease(down);

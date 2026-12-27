@@ -46,6 +46,8 @@ void md_free(void *value) { free(value); }
 @property NSRange liveCaret;
 @property BOOL liveStarted;
 @property BOOL liveWriteAttempted;
+@property NSInteger composerValueMethod;
+@property NSInteger composerSelectionMethod;
 @end
 @implementation MDTarget
 - (void)dealloc { if (_element) CFRelease(_element); }
@@ -107,6 +109,9 @@ static BOOL validateTarget(MDTarget *target, char **error) {
     if (!same || secure) { fail(error, secure ? @"Text insertion into a protected field is disabled" : @"The focused field changed. Copy the transcript into the intended field."); return NO; }
     return YES;
 }
+
+#import "ComposerPaste.inc"
+
 void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) { fail(error, @"Accessibility is denied for this build. If already enabled, remove and re-add MicDrop.app in Accessibility, then relaunch."); return NULL; }
@@ -131,14 +136,23 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
         target.element = focused;
         AXUIElementSetMessagingTimeout(target.element, kMDAXTimeout);
         NSRange selection;
-        target.hasSelection = selectedRange(focused,&selection);
-        if (target.hasSelection) target.selection = selection;
-        id originalValue = attribute(focused, kAXValueAttribute);
-        if ([originalValue isKindOfClass:NSString.class]) {
-            target.originalValue = originalValue;
-            if (target.hasSelection && NSMaxRange(selection) <= target.originalValue.length) {
-                target.originalSelectedText = [target.originalValue substringWithRange:selection];
-            }
+        if (mdComposerHost(target.bundle)) {
+            NSInteger selectionMethod = target.composerSelectionMethod;
+            target.hasSelection = mdComposerReadSelection(focused, &selectionMethod, &selection);
+            target.composerSelectionMethod = selectionMethod;
+            if (target.hasSelection) target.selection = selection;
+            NSInteger valueMethod = target.composerValueMethod;
+            target.originalValue = mdComposerReadWholeValue(target, &valueMethod);
+            target.composerValueMethod = valueMethod;
+        } else {
+            target.hasSelection = selectedRange(focused,&selection);
+            if (target.hasSelection) target.selection = selection;
+            id originalValue = attribute(focused, kAXValueAttribute);
+            if ([originalValue isKindOfClass:NSString.class]) target.originalValue = originalValue;
+        }
+        if (target.originalValue && target.hasSelection
+            && mdComposerRangeIsValid(target.selection, target.originalValue.length)) {
+            target.originalSelectedText = [target.originalValue substringWithRange:target.selection];
         }
         AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
         if (app) AXUIElementSetMessagingTimeout(app, kMDAXTimeout);
@@ -156,8 +170,6 @@ static BOOL terminalTarget(NSString *bundle) {
     NSString *lower = bundle.lowercaseString;
     return [lower containsString:@"terminal"] || [lower containsString:@"iterm"] || [lower containsString:@"warp"] || [lower containsString:@"alacritty"] || [lower containsString:@"kitty"] || [lower containsString:@"ghostty"] || [lower containsString:@"wezterm"];
 }
-
-#import "ComposerPaste.inc"
 
 static BOOL liveAttributesSettable(MDTarget *target) {
     if (mdComposerHost(target.bundle)) return NO;
@@ -361,6 +373,14 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
         NSString *string = text ? [NSString stringWithUTF8String:text] : nil;
         if (!string) { fail(error, @"Transcript is not valid UTF-8"); return 0; }
         if (!validateTarget(target, error)) return MD_DELIVERY_NOT_ATTEMPTED;
+        BOOL multiline = [string rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound;
+        if (multiline && terminalTarget(target.bundle)) { fail(error, @"Multiline terminal text was held for copy to avoid running a command"); return MD_DELIVERY_COPY_REQUIRED; }
+        // Control characters are never turned into keyboard shortcuts or shell
+        // control sequences. Newlines may be inserted only through AX below.
+        NSMutableCharacterSet *controls = [NSCharacterSet.controlCharacterSet mutableCopy];
+        [controls removeCharactersInString:@"\n\r\t"];
+        if ([string rangeOfCharacterFromSet:controls].location != NSNotFound) { fail(error, @"Transcript contains unsupported control characters"); return MD_DELIVERY_COPY_REQUIRED; }
+        if (mdComposerHost(target.bundle)) return mdPasteComposer(target, string, error);
         // A slow cleanup must not insert at a caret the user moved, or overwrite
         // manual edits made while the microphone was active. Compare only here,
         // before our own events begin to change the field.
@@ -371,14 +391,6 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
             (target.originalValue && ![target.originalValue isEqual:currentValue])) {
             fail(error, @"The text or cursor changed during dictation. Use Copy to insert the saved transcript."); return MD_DELIVERY_NOT_ATTEMPTED;
         }
-        BOOL multiline = [string rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound;
-        if (multiline && terminalTarget(target.bundle)) { fail(error, @"Multiline terminal text was held for copy to avoid running a command"); return MD_DELIVERY_COPY_REQUIRED; }
-        // Control characters are never turned into keyboard shortcuts or shell
-        // control sequences. Newlines may be inserted only through AX below.
-        NSMutableCharacterSet *controls = [NSCharacterSet.controlCharacterSet mutableCopy];
-        [controls removeCharactersInString:@"\n\r\t"];
-        if ([string rangeOfCharacterFromSet:controls].location != NSNotFound) { fail(error, @"Transcript contains unsupported control characters"); return MD_DELIVERY_COPY_REQUIRED; }
-        if (mdComposerHost(target.bundle)) return mdPasteComposer(target, string, error);
         Boolean settable = false;
         if (AXUIElementIsAttributeSettable(target.element, kAXSelectedTextAttribute, &settable) == kAXErrorSuccess && settable) {
             if ([currentValue isKindOfClass:NSString.class] && hasSelection

@@ -4,6 +4,52 @@
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        NSString *axText = @"Before draft after";
+        assert([mdComposerStringFromAttribute(axText, &(NSInteger){MD_COMPOSER_VALUE_UNSET}) isEqual:axText]);
+        NSAttributedString *richText = [[NSAttributedString alloc] initWithString:@"Styled text 🎙️"];
+        NSInteger attributedMethod = MD_COMPOSER_VALUE_UNSET;
+        assert([mdComposerStringFromAttribute(richText, &attributedMethod) isEqual:richText.string]);
+        assert(attributedMethod == MD_COMPOSER_VALUE_ATTRIBUTED);
+
+        NSString *rangedText = @"Before 🎙️\nline after";
+        NSNumber *rangedCount = @(rangedText.length);
+        assert([mdComposerVerifiedRangeResponse(rangedCount, rangedText, rangedCount) isEqual:rangedText]);
+        NSNumber *richCount = @(richText.length);
+        assert([mdComposerVerifiedRangeResponse(richCount, richText, richCount) isEqual:richText.string]);
+        assert(mdComposerVerifiedRangeResponse(rangedCount, @"short", rangedCount) == nil);
+        assert(mdComposerVerifiedRangeResponse(rangedCount, rangedText, @(rangedText.length + 1)) == nil);
+        assert(mdComposerVerifiedRangeResponse(@(-1), rangedText, @(-1)) == nil);
+        assert(mdComposerVerifiedRangeResponse(@(NSUIntegerMax), rangedText, @(NSUIntegerMax)) == nil);
+
+        CFRange rawRange = CFRangeMake(7, 5);
+        AXValueRef selected = AXValueCreate(kAXValueCFRangeType, &rawRange);
+        assert(selected);
+        id selectedObject = CFBridgingRelease(selected);
+        NSRange decoded = NSMakeRange(0, 0);
+        assert(mdComposerDecodeAXRange(selectedObject, &decoded));
+        assert(NSEqualRanges(decoded, NSMakeRange(7, 5)));
+        assert(mdComposerDecodeSelectedRanges(@[selectedObject], &decoded));
+        assert(NSEqualRanges(decoded, NSMakeRange(7, 5)));
+        assert(!mdComposerDecodeSelectedRanges(@[selectedObject, selectedObject], &decoded));
+        assert(!mdComposerRangeIsValid(NSMakeRange(NSUIntegerMax - 2, 5), axText.length));
+        assert(!mdComposerRangeIsValid(NSMakeRange(17, 2), axText.length));
+
+        NSString *multilineEmoji = @"Hello 🎙️\nline two\t--test";
+        NSString *expectedValue = nil;
+        NSRange expectedCaret = NSMakeRange(0, 0);
+        assert(mdComposerExpectedValue(axText, NSMakeRange(7, 5), multilineEmoji,
+                                       &expectedValue, &expectedCaret));
+        assert([expectedValue isEqual:@"Before Hello 🎙️\nline two\t--test after"]);
+        assert(NSEqualRanges(expectedCaret, NSMakeRange(7 + multilineEmoji.length, 0)));
+        assert(md_textAndSelectionMatch(expectedValue, expectedValue, YES, expectedCaret, YES, expectedCaret));
+        assert(!md_textAndSelectionMatch(@"wrong draft", expectedValue, YES, expectedCaret, YES, expectedCaret));
+        assert(!md_textAndSelectionMatch(expectedValue, expectedValue, YES, NSMakeRange(1, 0), YES, expectedCaret));
+        assert(!mdComposerExpectedValue(axText, NSMakeRange(NSUIntegerMax - 1, 5), @"x",
+                                        &expectedValue, &expectedCaret));
+        assert(!mdComposerExpectedValue(axText, NSMakeRange(17, 2), @"x",
+                                        &expectedValue, &expectedCaret));
+        assert(md_replacementIsNoop(axText, NSMakeRange(7, 5), @"draft"));
+
         for (NSString *host in @[@"com.openai.codex", @"com.openai.chat", @"com.openai.chatgpt"]) {
             MDTarget *target = [MDTarget new];
             target.bundle = host;

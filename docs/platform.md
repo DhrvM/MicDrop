@@ -46,13 +46,34 @@ at the start of dictation, before processing. `inject_text` checks that the same
 app and same AX element still have focus at completion. When exposed by the app,
 the selected range and field value must also match the capture-start snapshot.
 
-Insertion first attempts the element's `AXSelectedText` setter. If the app does not
+For ChatGPT and Codex desktop composers, MicDrop keeps the draft in its panel
+until release. Some editors advertise a writable Accessibility selection even
+when a write leaves their internal document unchanged. MicDrop sends a single
+targeted Command–V after checking focus and the available draft and selection
+again. It never sends Return. A changed destination stops insertion.
+
+MicDrop can read plain or attributed text. If the editor only exposes a
+character count and a range query, MicDrop checks the count before and after
+reading and requires an exact UTF-16 length match. It can also read a single
+selection from the editor’s list of ranges. Confirmation requires the expected
+full draft and caret position. Missing information leaves the paste unconfirmed.
+
+The temporary clipboard item is marked transient, concealed and local to this
+Mac. MicDrop saves the existing representations before it writes, then attempts
+to restore them only if the clipboard is still under its control. A newer copy
+wins. If the prior contents cannot be saved safely, MicDrop leaves them alone
+and offers manual recovery.
+
+An unconfirmed paste may already have landed. Inspect the original field before
+using Copy or History. MicDrop keeps the transcript and disables automatic retry
+for that attempt. It does not try another insertion method after sending Paste.
+
+In other applications, insertion first attempts the element's `AXSelectedText` setter. If the app does not
 support that setter, single-line text is sent as Unicode CoreGraphics keyboard
 events. Every chunk rechecks the target. Events have no modifier flags and do not
 emit the Return key. The fallback refuses newlines, tabs, and control characters.
 Recognized terminal apps also reject multiline AX insertion. The transcript stays
-available for explicit Copy when safe insertion is unsupported. No clipboard
-replacement is used as an automatic insertion fallback.
+available for explicit Copy when safe insertion is unsupported.
 
 This cannot guarantee compatibility with every application. Password fields,
 inaccessible editors, read-only/custom controls, and multiline controls without a
