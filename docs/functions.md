@@ -33,7 +33,7 @@ Crates:
 | Spoken commands, fillers, lists, casing, file tags, tone | `crates/text/src/transform.rs` |
 | SQLite vocabulary, snippets, learned corrections | `crates/text/src/store.rs` |
 | OpenAI Responses request, deadline, fallback | `crates/text/src/editor.rs` |
-| Notch panel, menu, Carbon hotkey | `crates/platform/native/platform.m` (`md_run_ui`, `md_update_ui`). `micdrop preview` opens it without a model. |
+| Notch panel, menu, Carbon hotkey | `crates/platform/native/notch/NotchController.m` (`md_run_ui`, `md_update_ui`). `micdrop preview` opens it without a model. |
 | Focus snapshot, AX insert, Unicode fallback, Option–Delete | `crates/platform/native/platform.m` (`md_snapshot_focus`, `md_inject_text`, `md_delete_word`) |
 | Keychain item `com.bombaylabs.micdrop.openai` | `crates/platform/native/platform.m` (`md_keychain_*`) |
 | ScreenCaptureKit system audio | `crates/platform/native/platform.m` (`md_system_audio_start`) |
@@ -364,13 +364,13 @@ Rust side of the bridge. `TargetSnapshot` is pid, bundle id, window title, and a
 
 Tests: `audio_callback_owns_samples_after_native_buffer_is_reused`, `audio_queue_overflow_is_reported_without_blocking_callback`, `foreign_callbacks_ignore_empty_or_invalid_buffers`.
 
-`crates/platform/build.rs` `main` compiles `native/platform.m` with ARC, blocks, and macOS 13.3, then links AppKit, Foundation, ApplicationServices, AVFoundation, Security, Carbon, ScreenCaptureKit, CoreMedia, and AudioToolbox.
+`crates/platform/build.rs` `main` compiles `native/platform.m` and the controller and waveform in `native/notch/` with ARC, blocks, and macOS 13.3, then links AppKit, Foundation, ApplicationServices, AVFoundation, Security, Carbon, ScreenCaptureKit, CoreMedia, and AudioToolbox.
 
 ### `crates/platform/native/platform.m`
 
 Objective-C bridge. Rust should call the `md_*` entry points rather than duplicate AppKit code.
 
-Panel and hotkey:
+Panel and hotkey in `native/notch/NotchController.m` (drawing in `WaveformView.m`)
 
 | Function | Use | Summary |
 | --- | --- | --- |
@@ -379,7 +379,7 @@ Panel and hotkey:
 | `MDPanel canBecomeKeyWindow` / `canBecomeMainWindow` | Keep the HUD from stealing focus | Both return `NO`. |
 | `hotkeyHandler` | Control–Option–Space | Key code 49 with control and option. Pressed calls action `7`, released calls action `8`. Ignores other hotkey ids. |
 | `label` / `button` | Panel construction | Non-editable text field, or a rounded button. |
-| `applicationDidFinishLaunching:` | Menu bar and panel | Status item, dictation menu, nonactivating notch panel, 50 ms poll timer. |
+| `applicationDidFinishLaunching:` | Menu bar and notch chrome | Status item, dictation menu, pure black side wings, white audio mark on the menu-bar text line, dropdown only while active, 50 ms poll timer. |
 | `tick:` | Poll Rust | Calls the poll function. |
 | `toggle:` `copy:` `retry:` `cancel:` `deleteWord:` | Panel and menu | Actions 0, 1, 2, 6, 3. |
 | `showPanel:` | Show / hide menu item | Local only. Does not notify Rust. |

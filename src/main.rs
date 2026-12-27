@@ -122,7 +122,20 @@ enum Command {
         output: Option<PathBuf>,
     },
     /// Open the notch panel with sample states. Does not load speech models.
-    Preview,
+    Preview {
+        /// Start at a named UI phase.
+        #[arg(long, value_parser = ["loading", "idle", "listening", "speaking", "transcribing", "cleaning", "success", "error"])]
+        state: Option<String>,
+        /// Cycle through all phases continuously.
+        #[arg(long)]
+        r#loop: bool,
+        /// Choose the preview display target.
+        #[arg(long, default_value = "auto", value_parser = ["auto", "no-notch", "notch"])]
+        display: String,
+        /// Disable motion in the native preview.
+        #[arg(long)]
+        reduce_motion: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -171,7 +184,6 @@ enum RecoveryAction {
 }
 
 fn main() {
-    config::load_project_env();
     if let Err(error) = run(Cli::parse()) {
         eprintln!("MicDrop: {error:#}");
         std::process::exit(1);
@@ -185,6 +197,23 @@ fn runtime() -> Result<tokio::runtime::Runtime> {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    if let Some(Command::Preview {
+        state,
+        r#loop,
+        display,
+        reduce_motion,
+    }) = cli.command.as_ref()
+    {
+        let state = state.as_deref().unwrap_or("idle");
+        let display = match display.as_str() {
+            "auto" => 0,
+            "no-notch" => 1,
+            "notch" => 2,
+            _ => unreachable!("validated by clap"),
+        };
+        return preview::run(state, *r#loop, display, *reduce_motion);
+    }
+    config::load_project_env();
     let config_path = cli.config.unwrap_or_else(config::default_path);
     let mut config = Config::load(&config_path)?;
     if let Some(path) = cli.model_dir {
@@ -432,7 +461,7 @@ fn run(cli: Cli) -> Result<()> {
             summarize,
             output.as_deref(),
         ),
-        Command::Preview => preview::run(),
+        Command::Preview { .. } => unreachable!("preview is dispatched before config loading"),
         Command::Summarize { input, output } => {
             let result = runtime()?.block_on(summary::summarize(
                 &config,

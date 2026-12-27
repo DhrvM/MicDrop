@@ -5,6 +5,8 @@ use std::sync::mpsc::{Receiver, Sender};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum UserAction {
+    NextState,
+    PreviousState,
     Toggle,
     Start,
     Stop,
@@ -16,10 +18,25 @@ pub enum UserAction {
     SetOpacity(f64),
 }
 
+/// Stable values shared with native/notch/NotchState.h.
+#[repr(i32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UiPhase {
+    Idle = 0,
+    Loading,
+    Listening,
+    Speaking,
+    Transcribing,
+    Cleaning,
+    Success,
+    Error,
+}
+
 /// Optional values leave the corresponding native control unchanged. All other
 /// fields represent the complete current state, so callers should retain a state.
 #[derive(Debug, Clone)]
 pub struct UiUpdate {
+    pub phase: UiPhase,
     pub recording: bool,
     pub busy: bool,
     pub elapsed_seconds: f64,
@@ -31,6 +48,7 @@ pub struct UiUpdate {
 impl Default for UiUpdate {
     fn default() -> Self {
         Self {
+            phase: UiPhase::Idle,
             recording: false,
             busy: false,
             elapsed_seconds: 0.0,
@@ -123,6 +141,14 @@ mod unsupported {
         anyhow::bail!("MicDrop's native shell requires macOS 13.3 or later")
     }
     pub fn run_ui(_: Sender<UserAction>, _: Receiver<UiUpdate>) -> Result<()> {
+        unsupported()
+    }
+    pub fn run_preview(
+        _: Sender<UserAction>,
+        _: Receiver<UiUpdate>,
+        _: i32,
+        _: bool,
+    ) -> Result<()> {
         unsupported()
     }
     pub fn snapshot_focus() -> Result<TargetSnapshot> {

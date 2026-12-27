@@ -253,3 +253,50 @@ fn transcribe_with_missing_models_fails_gracefully_without_partial_json() {
     );
     assert!(error.contains("download-models.sh"));
 }
+
+#[test]
+fn preview_exposes_state_display_and_motion_controls() {
+    let sandbox = Sandbox::new();
+    let output = sandbox.run(&["preview", "--help"]);
+    assert!(output.status.success());
+    let help = String::from_utf8(output.stdout).unwrap();
+    for option in ["--state", "--loop", "--display", "--reduce-motion"] {
+        assert!(
+            help.contains(option),
+            "missing {option} in preview help: {help}"
+        );
+    }
+    for state in [
+        "loading",
+        "idle",
+        "listening",
+        "speaking",
+        "transcribing",
+        "cleaning",
+        "success",
+        "error",
+    ] {
+        assert!(
+            help.contains(state),
+            "missing state {state} in preview help"
+        );
+    }
+    for display in ["auto", "no-notch", "notch"] {
+        assert!(
+            help.contains(display),
+            "missing display {display} in preview help"
+        );
+    }
+}
+
+#[test]
+fn preview_rejects_unknown_state_and_display_values() {
+    let sandbox = Sandbox::new();
+    for args in [
+        vec!["preview", "--state", "unknown"],
+        vec!["preview", "--display", "external"],
+    ] {
+        let output = sandbox.run(&args);
+        assert_eq!(output.status.code(), Some(2));
+    }
+}

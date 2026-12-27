@@ -20,7 +20,16 @@ Focus an editable field, then **hold Control–Option–Space while speaking and
 
 In fields exposing a readable value and editable Accessibility text/selection, local speech previews appear directly in the field. Final cleanup revises that same dictation range on release. Moving the caret, typing, or changing focus stops automatic updates. Unsupported fields, including terminals, retain the final-insertion workflow and panel preview. The notch panel retains Start/Stop, Copy, Retry, and Cancel; the current UI has no opacity slider. This is a barebones live-text prototype: app compatibility, undo behavior, and rich-text formatting still need device testing.
 
-For a microphone-free visual preview, run `./dist/MicDrop.app/Contents/MacOS/micdrop preview`. Its sample transcript and recording states are simulated; it does not type into other apps.
+### Design preview
+
+With Rust and Xcode Command Line Tools installed, run the native preview from the checkout. The first build fetches the normal Rust and native dependencies. You can skip model setup, permission grants, and API keys.
+
+```sh
+./scripts/cargo.sh run -- preview --state speaking --display notch
+./scripts/cargo.sh run -- preview --loop --display no-notch --reduce-motion
+```
+
+Use the left and right arrows in the preview window to step through loading, idle, listening, speaking, transcribing, cleaning, success, and error. Drag the width slider to inspect the expanded panel. Omit `--display` for your actual screen geometry. The simulator uses synthetic levels, skips configuration and the global shortcut, and never writes into an editor. Use Quit in the preview window to exit.
 
 `setup.sh` downloads about 487 MB of Parakeet models, builds an ad-hoc signed app, and creates configuration pointing to this checkout's model directory. Existing configuration is preserved. Keep the model directory when moving the app. A Developer ID signature/notarization is needed for normal distribution to other Macs.
 

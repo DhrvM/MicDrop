@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 
 #[repr(C)]
 struct NativeUpdate {
+    phase: i32,
     recording: i32,
     busy: i32,
     elapsed_seconds: f64,
@@ -19,6 +20,8 @@ extern "C" {
         context: *mut c_void,
         action: extern "C" fn(*mut c_void, i32, f64),
         poll: extern "C" fn(*mut c_void),
+        display: i32,
+        reduce_motion: i32,
         error: *mut *mut c_char,
     ) -> i32;
     fn md_update_ui(update: *const NativeUpdate);
@@ -115,6 +118,8 @@ extern "C" fn action_callback(context: *mut c_void, action: i32, value: f64) {
         6 => UserAction::Cancel,
         7 => UserAction::Start,
         8 => UserAction::Stop,
+        9 => UserAction::NextState,
+        10 => UserAction::PreviousState,
         _ => return,
     };
     let _ = context.actions.send(action);
@@ -129,6 +134,7 @@ extern "C" fn poll_callback(context: *mut c_void) {
             .and_then(|s| CString::new(s).ok());
         let error = update.error.as_deref().and_then(|s| CString::new(s).ok());
         let native = NativeUpdate {
+            phase: update.phase as i32,
             recording: i32::from(update.recording),
             busy: i32::from(update.busy),
             elapsed_seconds: update.elapsed_seconds.max(0.0),
@@ -144,6 +150,26 @@ extern "C" fn poll_callback(context: *mut c_void) {
 /// Run the AppKit event loop. Must be called exactly once, from the main thread.
 /// The nonactivating HUD preserves the target app's keyboard focus.
 pub fn run_ui(actions: Sender<UserAction>, updates: Receiver<UiUpdate>) -> Result<()> {
+    run_shell(actions, updates, -1, false)
+}
+
+/// Preview uses local controls only and never registers the dictation shortcut.
+pub fn run_preview(
+    actions: Sender<UserAction>,
+    updates: Receiver<UiUpdate>,
+    display: i32,
+    reduce_motion: bool,
+) -> Result<()> {
+    anyhow::ensure!((0..=2).contains(&display), "Invalid display simulation");
+    run_shell(actions, updates, display, reduce_motion)
+}
+
+fn run_shell(
+    actions: Sender<UserAction>,
+    updates: Receiver<UiUpdate>,
+    display: i32,
+    reduce_motion: bool,
+) -> Result<()> {
     let mut context = Box::new(UiContext { actions, updates });
     let mut error = std::ptr::null_mut();
     let result = unsafe {
@@ -151,6 +177,8 @@ pub fn run_ui(actions: Sender<UserAction>, updates: Receiver<UiUpdate>) -> Resul
             (&mut *context as *mut UiContext).cast(),
             action_callback,
             poll_callback,
+            display,
+            i32::from(reduce_motion),
             &mut error,
         )
     };

@@ -1,5 +1,5 @@
 // Runs production update/actions with no windows, permissions, audio or injection.
-#import "../native/platform.m"
+#import "../native/notch/NotchController.m"
 #include <assert.h>
 
 @interface MDHeadlessDelegate : MDDelegate
@@ -17,6 +17,9 @@
 int main(void) {
     @autoreleasepool {
         MDHeadlessDelegate *delegate = [MDHeadlessDelegate new];
+        delegate.display = -1;
+        assert([mdPhaseTitle(MDLoading) isEqualToString:@"Loading model…"]);
+        assert(![mdPhaseTitle(MDTranscribing) isEqualToString:mdPhaseTitle(MDCleaning)]);
         activeDelegate = delegate;
         MDUpdate update = {0};
         update.error = "Accessibility denied";

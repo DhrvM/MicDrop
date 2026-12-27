@@ -7,7 +7,7 @@ use micdrop_audio::{
     Backend, CaptureEvent, CaptureOptions, Microphone, Recognizer, RecognizerOptions, SegmentEvent,
     Segmenter, VadConfig,
 };
-use micdrop_platform::{self as platform, TargetSnapshot, UiUpdate, UserAction};
+use micdrop_platform::{self as platform, TargetSnapshot, UiPhase, UiUpdate, UserAction};
 use micdrop_text::{
     AppContext, CleanupLevel, EditOutcome, OpenAiConfig, OpenAiEditor, Store, TextEngine,
 };
@@ -166,6 +166,33 @@ fn final_write(live: LiveState, text: &str) -> FinalWrite {
 
 fn live_status() -> String {
     "Dictating in the focused field…".into()
+}
+
+const SPEAKING_RMS_THRESHOLD: f32 = 0.012;
+const SUCCESS_PHASE_DURATION: Duration = Duration::from_millis(750);
+
+fn ui_phase(state: &UiUpdate, ready: bool, cleaning: bool, success: bool) -> UiPhase {
+    if state.error.is_some() {
+        UiPhase::Error
+    } else if state.recording {
+        if state.rms >= SPEAKING_RMS_THRESHOLD {
+            UiPhase::Speaking
+        } else {
+            UiPhase::Listening
+        }
+    } else if !ready {
+        UiPhase::Loading
+    } else if state.busy {
+        if cleaning {
+            UiPhase::Cleaning
+        } else {
+            UiPhase::Transcribing
+        }
+    } else if success {
+        UiPhase::Success
+    } else {
+        UiPhase::Idle
+    }
 }
 
 pub fn launch(config: Config, config_path: PathBuf) -> Result<()> {
@@ -429,6 +456,7 @@ fn control(
     let (work_queue, stt_rx) = start_stt(&config, hotwords(&store, &config)?);
     let (edit_tx, edit_rx) = start_editor(&config);
     let mut state = UiUpdate {
+        phase: UiPhase::Loading,
         busy: true,
         opacity: Some(config.overlay_opacity),
         transcript: Some("Loading local speech model…".into()),
@@ -444,6 +472,7 @@ fn control(
         .map(|r| r.final_text)
         .unwrap_or_default();
     let mut last_ui = Instant::now();
+    let mut success_until = None;
     let mut prompted_for_accessibility = false;
     let mut last_permission_check = Instant::now();
     loop {
@@ -675,6 +704,7 @@ fn control(
                                 transcript: Some(String::new()),
                                 ..Default::default()
                             };
+                            success_until = None;
                             session = Some(active);
                         }
                         Err(error) => {
@@ -1136,6 +1166,14 @@ fn control(
             state.recording = false;
             state.busy = false;
             state.rms = 0.0;
+            let verified = delivered
+                && !text.is_empty()
+                && state.error.is_none()
+                && matches!(
+                    final_write,
+                    FinalWrite::ReplaceLive | FinalWrite::InjectFinal
+                );
+            success_until = verified.then(|| Instant::now() + SUCCESS_PHASE_DURATION);
             state.transcript = Some(if text.is_empty() {
                 "No speech detected".into()
             } else if delivered && final_write == FinalWrite::ReplaceLive {
@@ -1145,6 +1183,12 @@ fn control(
             });
         }
         if last_ui.elapsed() >= Duration::from_millis(50) {
+            state.phase = ui_phase(
+                &state,
+                ready,
+                session.as_ref().is_some_and(|s| s.cleanup_queued),
+                success_until.is_some_and(|until| Instant::now() < until),
+            );
             if ui.send(state.clone()).is_err() {
                 break;
             }
@@ -1188,6 +1232,26 @@ fn should_auto_pause(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn phase_reflects_work_and_never_masks_an_error_with_success() {
+        let mut state = UiUpdate {
+            busy: true,
+            ..Default::default()
+        };
+        assert_eq!(ui_phase(&state, false, false, false), UiPhase::Loading);
+        assert_eq!(ui_phase(&state, true, false, false), UiPhase::Transcribing);
+        assert_eq!(ui_phase(&state, true, true, false), UiPhase::Cleaning);
+        state.busy = false;
+        state.recording = true;
+        assert_eq!(ui_phase(&state, true, false, false), UiPhase::Listening);
+        state.rms = SPEAKING_RMS_THRESHOLD;
+        assert_eq!(ui_phase(&state, true, false, false), UiPhase::Speaking);
+        state.recording = false;
+        assert_eq!(ui_phase(&state, true, false, true), UiPhase::Success);
+        state.error = Some("Unverified".into());
+        assert_eq!(ui_phase(&state, true, false, true), UiPhase::Error);
+    }
+
     #[test]
     fn pauses_only_fill_missing_punctuation() {
         let mut text = String::new();
