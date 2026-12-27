@@ -513,7 +513,7 @@ fn control(
                 if state.error.as_ref() == Some(&notice::describe(ACCESSIBILITY_GUIDANCE)) {
                     state.error = None;
                     state.transcript =
-                        Some("Accessibility ready. Focus a text field and hold ⌃⌥Space.".into());
+                        Some("Accessibility ready. Focus a text field to dictate.".into());
                 }
             }
         }
@@ -572,7 +572,7 @@ fn control(
                     } else {
                         platform::Notice {
                             title: "Dictation cancelled".into(),
-                            body: "Hold the shortcut to start a new dictation.".into(),
+                            body: "Use the selected shortcut to start another dictation.".into(),
                             actions: 0,
                         }
                     });
@@ -884,7 +884,7 @@ fn control(
                 SttEvent::Ready => {
                     ready = true;
                     state.busy = false;
-                    state.transcript = Some("Hold ⌃⌥Space to dictate; release to finish".into());
+                    state.transcript = Some("Ready to dictate".into());
                     let saved = recovery::list(&recovery_dir)?;
                     // An old failed paste in History is not a new incident.
                     // Only announce the latest interrupted session at startup.

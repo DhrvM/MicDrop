@@ -121,7 +121,7 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
         if (!front || front.processIdentifier == NSProcessInfo.processInfo.processIdentifier) { fail(error, @"Focus an editable field in another app before dictating"); return NULL; }
         AXUIElementRef focused = focusedElement(front.processIdentifier);
-        if (!focused) { fail(error, [NSString stringWithFormat:@"No focused text field in %@. Click inside a document, then press Control–Option–Space.", front.localizedName ?: @"the active app"]); return NULL; }
+        if (!focused) { fail(error, [NSString stringWithFormat:@"No focused text field in %@. Click inside a document before dictating.", front.localizedName ?: @"the active app"]); return NULL; }
         if (secureElement(focused)) { CFRelease(focused); fail(error, @"Dictation into protected fields is disabled"); return NULL; }
         NSString *role = attribute(focused, kAXRoleAttribute);
         Boolean selectedTextSettable = false;

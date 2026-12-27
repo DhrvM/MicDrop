@@ -3,8 +3,9 @@
 #import <ApplicationServices/ApplicationServices.h>
 
 @interface MDPermissions : NSWindowController
-@property (strong) NSTextField *micStatus, *axStatus, *keyStatus, *hint;
+@property (strong) NSTextField *micStatus, *axStatus, *keyStatus, *hint, *shortcutHint;
 @property (strong) NSButton *micButton, *axButton, *retryButton, *doneButton;
+@property (strong) NSPopUpButton *shortcutPicker, *modePicker;
 @property BOOL requesting, askedAX, ready;
 @property (copy) NSString *appName;
 @property NSTimeInterval nextCheck;
@@ -19,39 +20,78 @@
     [self.window.contentView addSubview:field];
     return field;
 }
-- (NSButton *)control:(NSString *)title y:(CGFloat)y action:(SEL)action {
+- (NSButton *)button:(NSString *)title frame:(NSRect)rect action:(SEL)action {
     NSButton *button = [NSButton buttonWithTitle:title target:self action:action];
-    button.frame = NSMakeRect(340, y, 190, 34);
+    button.frame = rect;
     [self.window.contentView addSubview:button];
     return button;
 }
+- (void)separatorAtY:(CGFloat)y {
+    NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(25, y, 550, 1)];
+    rule.boxType = NSBoxSeparator;
+    [self.window.contentView addSubview:rule];
+}
 - (instancetype)init {
-    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 552, 425)
+    NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 600, 620)
         styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     if ((self = [super initWithWindow:window])) {
         self.appName = [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleDisplayName"] ?: @"MicDrop";
         window.title = [self.appName stringByAppendingString:@" · Setup"];
         window.releasedWhenClosed = NO;
-        [self text:@"Permissions and shortcut" frame:NSMakeRect(24, 367, 510, 34) size:24 bold:YES];
-        [self text:@"Allow both permissions, then test the shortcut here without recording."
-            frame:NSMakeRect(25, 330, 505, 32) size:14 bold:NO];
-        NSArray *labels = @[@"Microphone", @"Accessibility", @"Hold to dictate"];
-        for (NSInteger i = 0; i < 3; i++) {
-            CGFloat y = 289 - i * 82;
-            NSBox *rule = [[NSBox alloc] initWithFrame:NSMakeRect(25, y + 33, 502, 1)];
-            rule.boxType = NSBoxSeparator;
-            [window.contentView addSubview:rule];
-            [self text:labels[i] frame:NSMakeRect(25, y, 300, 22) size:15 bold:YES];
-        }
-        self.micStatus = [self text:@"" frame:NSMakeRect(25, 246, 312, 42) size:13 bold:NO];
-        self.axStatus = [self text:@"" frame:NSMakeRect(25, 164, 312, 42) size:13 bold:NO];
-        self.keyStatus = [self text:@"" frame:NSMakeRect(25, 82, 312, 42) size:13 bold:NO];
-        self.micButton = [self control:@"Allow Microphone" y:264 action:@selector(microphone:)];
-        self.axButton = [self control:@"Allow Accessibility" y:182 action:@selector(accessibility:)];
-        self.retryButton = [self control:@"Retry Shortcut" y:100 action:nil];
-        self.hint = [self text:@"" frame:NSMakeRect(25, 11, 316, 65) size:12 bold:NO];
+
+        [self text:@"Permissions and dictation shortcut" frame:NSMakeRect(24, 570, 552, 34) size:24 bold:YES];
+        [self text:@"Allow the permissions MicDrop needs, then choose how you want to dictate."
+             frame:NSMakeRect(25, 540, 550, 22) size:13 bold:NO];
+        [self separatorAtY:521];
+
+        [self text:@"Microphone" frame:NSMakeRect(25, 487, 330, 22) size:15 bold:YES];
+        self.micStatus = [self text:@"" frame:NSMakeRect(25, 453, 350, 32) size:13 bold:NO];
+        self.micButton = [self button:@"Allow Microphone"
+            frame:NSMakeRect(401, 452, 174, 34) action:@selector(microphone:)];
+        self.micButton.accessibilityLabel = @"Microphone permission";
+        [self separatorAtY:437];
+
+        [self text:@"Accessibility" frame:NSMakeRect(25, 403, 330, 22) size:15 bold:YES];
+        self.axStatus = [self text:@"" frame:NSMakeRect(25, 369, 350, 32) size:13 bold:NO];
+        self.axButton = [self button:@"Allow Accessibility"
+            frame:NSMakeRect(401, 368, 174, 34) action:@selector(accessibility:)];
+        self.axButton.accessibilityLabel = @"Accessibility permission";
+        [self separatorAtY:353];
+
+        [self text:@"Dictation shortcut" frame:NSMakeRect(25, 319, 220, 22) size:15 bold:YES];
+        self.shortcutPicker = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(248, 313, 327, 32) pullsDown:NO];
+        [self.shortcutPicker addItemsWithTitles:@[
+            @"Control + Option + Space",
+            @"Control + Option + Shift + Space",
+            @"Control + Option + D",
+            @"Control + Option + Shift + D"
+        ]];
+        self.shortcutPicker.accessibilityLabel = @"Dictation shortcut";
+        self.shortcutPicker.toolTip = @"Choose the keys that start dictation";
+        [window.contentView addSubview:self.shortcutPicker];
+
+        [self text:@"Start and stop" frame:NSMakeRect(25, 273, 220, 22) size:15 bold:YES];
+        self.modePicker = [[NSPopUpButton alloc] initWithFrame:NSMakeRect(248, 267, 327, 32) pullsDown:NO];
+        [self.modePicker addItemsWithTitles:@[@"Hold to dictate", @"Press to start and stop"]];
+        self.modePicker.accessibilityLabel = @"Dictation start and stop mode";
+        self.modePicker.toolTip = @"Choose whether to hold the shortcut or press it to toggle dictation";
+        [window.contentView addSubview:self.modePicker];
+
+        self.keyStatus = [self text:@"Use Test Shortcut to check the selected keys."
+            frame:NSMakeRect(25, 218, 350, 39) size:13 bold:NO];
+        self.retryButton = [self button:@"Test Shortcut"
+            frame:NSMakeRect(401, 220, 174, 34) action:nil];
+        self.retryButton.accessibilityLabel = @"Test selected dictation shortcut";
+        self.shortcutHint = [self text:
+            @"Keep this setup window open, click Test Shortcut, then press and release the selected keys. No recording starts."
+            frame:NSMakeRect(25, 163, 550, 46) size:12 bold:NO];
+        self.shortcutHint.textColor = NSColor.secondaryLabelColor;
+        [self separatorAtY:151];
+
+        self.hint = [self text:@"" frame:NSMakeRect(25, 68, 355, 64) size:12 bold:NO];
         self.hint.textColor = NSColor.secondaryLabelColor;
-        self.doneButton = [self control:@"Later" y:26 action:@selector(close)];
+        self.doneButton = [self button:@"Set Up Later"
+            frame:NSMakeRect(409, 28, 166, 34) action:@selector(close)];
         [window center];
     }
     return self;
@@ -90,6 +130,7 @@
     }
 }
 - (void)microphone:(id)sender {
+    (void)sender;
     if (self.requesting) return;
     if ([AVCaptureDevice authorizationStatusForMediaType:AVMediaTypeAudio] != AVAuthorizationStatusNotDetermined ||
         ![NSBundle.mainBundle objectForInfoDictionaryKey:@"NSMicrophoneUsageDescription"]) {
@@ -104,6 +145,7 @@
     }];
 }
 - (void)accessibility:(id)sender {
+    (void)sender;
     if (!self.askedAX) {
         self.askedAX = YES;
         NSDictionary *options = @{(__bridge NSString *)kAXTrustedCheckOptionPrompt: @YES};

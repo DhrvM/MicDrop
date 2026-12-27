@@ -52,7 +52,7 @@ pub fn describe(error: &str) -> Notice {
     {
         return notice(
             "Choose a text field",
-            "Click where you want to type, then hold the dictation shortcut and speak.",
+            "Click where you want text to appear, then use the dictation shortcut to speak.",
             0,
         );
     }

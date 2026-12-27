@@ -130,7 +130,20 @@ static NSColor *mdPureBlack(void) {
 @property EventHotKeyRef hotkey;
 @property EventHandlerRef hotkeyHandler;
 @property BOOL hotkeyDown;
+@property BOOL hotkeyPressMode;
+@property BOOL toggleActionPending;
+@property BOOL toggleActionTargetRecording;
+@property NSTimeInterval toggleActionAt;
+@property BOOL resetCancelIssued;
+@property uint32_t hotkeyEventID;
+@property uint32_t nextHotkeyEventID;
 @property BOOL testingKey;
+@property BOOL awaitingShortcutTest;
+@property (nonatomic, strong) NSUserDefaults *shortcutDefaults;
+@property NSInteger shortcutPreset;
+@property NSInteger activeShortcutPreset;
+@property NSInteger shortcutMode;
+@property BOOL shortcutPresetExplicit;
 @property (strong) MDPermissions *setup;
 @property (strong) NSMenuItem *setupItem;
 @property (strong) NSMenuItem *cleanupMenuItem;
@@ -139,6 +152,11 @@ static NSColor *mdPureBlack(void) {
 @property (copy) NSString *shortcut;
 - (void)showSetup:(id)sender;
 - (void)registerShortcut:(id)sender;
+- (void)chooseShortcut:(id)sender;
+- (void)chooseShortcutMode:(id)sender;
+- (BOOL)applyShortcutPreset:(NSInteger)preset explicit:(BOOL)explicitChoice;
+- (void)updateShortcutPresentation:(NSString *)reason;
+- (BOOL)setupWindowIsKey;
 - (void)chooseCleanup:(id)sender;
 - (void)updateCleanupMenu;
 @property BOOL recording;
@@ -232,27 +250,79 @@ static void md_noteAction(id delegate, int action) {
     [delegate noteAction:action];
 }
 
+static BOOL mdShortcutPresetIsValid(NSInteger preset) {
+    return preset >= 0 && preset <= 3;
+}
+
+static BOOL mdShortcutModeIsValid(NSInteger mode) {
+    return mode == 0 || mode == 1;
+}
+
+static UInt32 mdShortcutKeyCode(NSInteger preset) {
+    return preset >= 2 ? kVK_ANSI_D : kVK_Space;
+}
+
+static UInt32 mdShortcutModifiers(NSInteger preset) {
+    return controlKey | optionKey | ((preset == 1 || preset == 3) ? shiftKey : 0);
+}
+
+static NSString *mdShortcutDisplay(NSInteger preset) {
+    switch (preset) {
+        case 0: return @"⌃⌥Space";
+        case 1: return @"⌃⌥⇧Space";
+        case 2: return @"⌃⌥D";
+        case 3: return @"⌃⌥⇧D";
+        default: return @"Unavailable";
+    }
+}
+
+static NSString *mdShortcutLongDisplay(NSInteger preset) {
+    switch (preset) {
+        case 0: return @"Control + Option + Space";
+        case 1: return @"Control + Option + Shift + Space";
+        case 2: return @"Control + Option + D";
+        case 3: return @"Control + Option + Shift + D";
+        default: return @"No shortcut is active";
+    }
+}
+
 static int md_hotkeyTransition(MDDelegate *delegate, BOOL pressed) {
     if (!delegate) return 0;
     if (pressed) {
         if (delegate.hotkeyDown) return 0;
         delegate.hotkeyDown = YES;
+        delegate.hotkeyPressMode = delegate.shortcutMode == 1;
     } else {
         if (!delegate.hotkeyDown) return 0;
         delegate.hotkeyDown = NO;
     }
+    delegate.setup.shortcutPicker.enabled = !delegate.hotkeyDown && !delegate.recording && !delegate.busy;
+    delegate.setup.modePicker.enabled = !delegate.hotkeyDown && !delegate.recording && !delegate.busy;
+    delegate.setup.retryButton.enabled = !delegate.hotkeyDown && !delegate.recording && !delegate.busy;
     if (pressed && delegate.setup && !delegate.recording) {
         [delegate.setup refresh];
-        delegate.testingKey = delegate.setup.window.isKeyWindow || !delegate.setup.ready;
+        delegate.testingKey = [delegate setupWindowIsKey] || !delegate.setup.ready;
         if (!delegate.setup.ready) [delegate showSetup:nil];
     }
     if (delegate.testingKey) {
         delegate.setup.keyStatus.stringValue = [delegate.shortcut stringByAppendingString:
             pressed ? @" · Press detected" : @" · Press and release detected"];
-        if (!pressed) delegate.testingKey = NO;
+        if (!pressed) {
+            delegate.testingKey = NO;
+            delegate.awaitingShortcutTest = NO;
+            delegate.setup.shortcutHint.stringValue = @"Press and release detected. No recording started.";
+        }
         return 0;
     }
-    int action = pressed ? 7 : 8;
+    int action = pressed ? (delegate.hotkeyPressMode ? 0 : 7) :
+        (delegate.hotkeyPressMode ? -1 : 8);
+    if (action < 0) return 0;
+    if (action == 0) {
+        delegate.toggleActionPending = YES;
+        delegate.toggleActionTargetRecording = !delegate.recording;
+        delegate.toggleActionAt = mdMonotonicNow();
+    }
+    if (action == 0 || action == 7) delegate.resetCancelIssued = NO;
     md_noteAction(delegate, action);
     if (delegate.action) delegate.action(delegate.context, action, 0);
     return action;
@@ -262,8 +332,8 @@ static OSStatus hotkeyHandler(EventHandlerCallRef next, EventRef event, void *co
     (void)next;
     EventHotKeyID identifier;
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(identifier), NULL, &identifier) != noErr) return eventNotHandledErr;
-    if (identifier.signature != 'MDrp' || identifier.id != 1) return eventNotHandledErr;
     MDDelegate *delegate = (__bridge MDDelegate *)context;
+    if (identifier.signature != 'MDrp' || identifier.id == 0 || identifier.id != delegate.hotkeyEventID) return eventNotHandledErr;
     md_hotkeyTransition(delegate, GetEventKind(event) != kEventHotKeyReleased);
     return noErr;
 }
@@ -286,10 +356,15 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     (void)notification;
     // A key-up can disappear during sleep. Cancel once to release capture
     // without posting a transcript into whichever app receives focus on wake.
-    if (self.hotkeyDown) {
-        self.hotkeyDown = NO;
-        if (!self.testingKey && self.action) self.action(self.context, 6, 0);
-        self.testingKey = NO;
+    BOOL cancelSession = (self.hotkeyDown && !self.testingKey) || self.recording || self.toggleActionPending;
+    self.hotkeyDown = NO;
+    self.testingKey = NO;
+    self.awaitingShortcutTest = NO;
+    self.toggleActionPending = NO;
+    if (cancelSession && !self.resetCancelIssued && self.action) {
+        self.resetCancelIssued = YES;
+        [self noteAction:6];
+        self.action(self.context, 6, 0);
     }
 }
 // This window alone accepts keys. Neither the HUD nor production app monitors typing.
@@ -331,47 +406,165 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     [self layoutNotchAnimated:NO];
 }
 - (void)showSetup:(id)sender {
+    (void)sender;
     [self.setup refresh];
+    self.setup.shortcutPicker.enabled = !self.recording && !self.busy && !self.hotkeyDown;
+    self.setup.modePicker.enabled = !self.recording && !self.busy && !self.hotkeyDown;
+    [self updateShortcutPresentation:nil];
     [NSApp activateIgnoringOtherApps:YES];
     [self.setup.window makeKeyAndOrderFront:nil];
+}
+- (BOOL)setupWindowIsKey {
+    return self.setup.window.isKeyWindow;
 }
 - (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
     if (self.setup) [self showSetup:nil];
     return YES;
 }
-- (void)registerShortcut:(id)sender {
-    if (self.hotkeyDown) return;
-    if (self.hotkey) { UnregisterEventHotKey(self.hotkey); self.hotkey = NULL; }
-    OSStatus status = noErr;
-    if (!self.hotkeyHandler) {
-        EventTypeSpec types[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
-        EventHandlerRef handler = NULL;
-        status = InstallApplicationEventHandler(hotkeyHandler, 2, types, (__bridge void *)self, &handler);
-        if (status == noErr) self.hotkeyHandler = handler;
+- (NSUserDefaults *)shortcutDefaults {
+    if (!_shortcutDefaults) _shortcutDefaults = NSUserDefaults.standardUserDefaults;
+    return _shortcutDefaults;
+}
+- (void)updateShortcutPresentation:(NSString *)reason {
+    if (!self.setup) return;
+    NSString *active = self.hotkey ? mdShortcutDisplay(self.activeShortcutPreset) : @"Unavailable";
+    NSString *activeLong = self.hotkey ? mdShortcutLongDisplay(self.activeShortcutPreset) : @"No shortcut is active";
+    NSString *mode = self.shortcutMode == 1 ? @"Press mode" : @"Hold mode";
+    self.shortcut = self.hotkey ? mdShortcutDisplay(self.activeShortcutPreset) : nil;
+    if (reason.length) {
+        self.setup.keyStatus.stringValue = [NSString stringWithFormat:@"%@\nStill active: %@", reason, active];
+        if ([reason hasPrefix:@"Wait for"]) {
+            self.setup.shortcutHint.stringValue = @"Your current shortcut stays active. Try again after dictation ends.";
+        } else {
+            self.setup.shortcutHint.stringValue = self.hotkey
+                ? @"Choose another shortcut, or close the app using the unavailable shortcut and select it again."
+                : @"Choose another shortcut, then click Test Shortcut.";
+        }
+    } else if (!self.awaitingShortcutTest && self.hotkey && self.shortcutPreset == 0 &&
+               !self.shortcutPresetExplicit && self.activeShortcutPreset == 1) {
+        self.setup.keyStatus.stringValue = [NSString stringWithFormat:@"Default unavailable.\nActive: %@", active];
+        self.setup.shortcutHint.stringValue = @"Select Control + Option + Space again after closing the app using it.";
+    } else if (self.hotkey) {
+        self.setup.keyStatus.stringValue = [NSString stringWithFormat:@"Active: %@\n%@", activeLong, mode];
+        self.setup.shortcutHint.stringValue = self.awaitingShortcutTest
+            ? [NSString stringWithFormat:@"Press and release %@ now. No recording starts.", active]
+            : @"Keep this setup window open, click Test Shortcut, then press and release the selected keys. No recording starts.";
+    } else {
+        self.setup.keyStatus.stringValue = @"No shortcut is active.";
+        self.setup.shortcutHint.stringValue = @"Choose a shortcut and click Test Shortcut.";
+    }
+    NSInteger pickerPreset = self.shortcutPreset == 0 && !self.shortcutPresetExplicit &&
+        self.activeShortcutPreset == 1 ? self.activeShortcutPreset : self.shortcutPreset;
+    [self.setup.shortcutPicker selectItemAtIndex:pickerPreset];
+    [self.setup.modePicker selectItemAtIndex:self.shortcutMode];
+    self.setup.retryButton.title = @"Test Shortcut";
+    self.setupItem.title = [NSString stringWithFormat:@"Permissions & Shortcut…   %@", self.shortcut ?: @"Unavailable"];
+    self.statusItem.button.toolTip = [NSString stringWithFormat:@"%@ · %@", self.setup.appName, self.shortcut ? [NSString stringWithFormat:@"%@ · %@", active, mode] : @"Shortcut unavailable"];
+}
+- (BOOL)applyShortcutPreset:(NSInteger)preset explicit:(BOOL)explicitChoice {
+    if (!mdShortcutPresetIsValid(preset)) return NO;
+    if (self.hotkeyDown || self.recording || self.busy) {
+        [self updateShortcutPresentation:@"Wait for dictation to finish before changing the shortcut."];
+        return NO;
     }
     BOOL stress = [NSBundle.mainBundle.bundleIdentifier isEqual:@"com.bombaylabs.micdrop.stress"];
     BOOL otherRunning = stress && [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.bombaylabs.micdrop"].count > 0;
-    self.shortcut = nil;
-    if (self.hotkeyHandler) {
-        for (int alt = otherRunning ? 1 : 0; alt <= 1; alt++) {
-            EventHotKeyRef key = NULL;
-            status = RegisterEventHotKey(kVK_Space, controlKey | optionKey | (alt ? shiftKey : 0),
-                (EventHotKeyID){'MDrp', 1}, GetApplicationEventTarget(), kEventHotKeyExclusive, &key);
-            if (status == noErr) {
-                self.hotkey = key;
-                self.shortcut = alt ? @"⌃⌥⇧Space" : @"⌃⌥Space";
-                break;
-            }
+    if (self.hotkey && self.activeShortcutPreset == preset) {
+        self.shortcutPreset = preset;
+        self.shortcutPresetExplicit = explicitChoice;
+        [self.shortcutDefaults setInteger:preset forKey:@"MicDropShortcutPreset"];
+        [self.shortcutDefaults setBool:explicitChoice forKey:@"MicDropShortcutPresetExplicit"];
+        [self updateShortcutPresentation:nil];
+        return YES;
+    }
+    if (!self.hotkeyHandler) {
+        EventTypeSpec types[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
+        EventHandlerRef handler = NULL;
+        OSStatus status = InstallApplicationEventHandler(hotkeyHandler, 2, types, (__bridge void *)self, &handler);
+        if (status == noErr) self.hotkeyHandler = handler;
+        else {
+            [self updateShortcutPresentation:@"macOS could not install the shortcut handler."];
+            return NO;
         }
     }
-    BOOL alternate = [self.shortcut isEqual:@"⌃⌥⇧Space"];
-    NSString *message = self.hotkey ? (alternate ? @"Control + Option + Shift + Space" : @"Control + Option + Space") :
-        [NSString stringWithFormat:@"Unavailable (macOS %d). Use Start / stop dictation in the menu.", (int)status];
-    self.setup.keyStatus.stringValue = alternate ? [message stringByAppendingString:
-        otherRunning ? @"\nRegular MicDrop is open." : @"\nThe usual shortcut is in use."] : message;
-    self.setupItem.title = [NSString stringWithFormat:@"Permissions & Shortcut…   %@", self.shortcut ?: @"Unavailable"];
-    self.statusItem.button.toolTip = [NSString stringWithFormat:@"%@ · %@", self.setup.appName, message];
-    self.setup.retryButton.title = alternate ? @"Retry Primary Shortcut" : @"Retry Shortcut";
+    NSInteger candidates[2] = {preset, -1};
+    if (preset == 0 && !explicitChoice) {
+        if (otherRunning) candidates[0] = 1;
+        else candidates[1] = 1;
+    }
+    OSStatus status = noErr;
+    EventHotKeyRef replacement = NULL;
+    NSInteger activePreset = -1;
+    UInt32 eventID = 0;
+    for (NSUInteger index = 0; index < 2 && candidates[index] >= 0; index++) {
+        NSInteger candidate = candidates[index];
+        if (self.hotkey && candidate == self.activeShortcutPreset) {
+            replacement = self.hotkey;
+            activePreset = candidate;
+            eventID = self.hotkeyEventID;
+            break;
+        }
+        UInt32 nextID = ++self.nextHotkeyEventID;
+        if (nextID == 0) nextID = ++self.nextHotkeyEventID;
+        EventHotKeyRef key = NULL;
+        status = RegisterEventHotKey(mdShortcutKeyCode(candidate), mdShortcutModifiers(candidate),
+            (EventHotKeyID){'MDrp', nextID}, GetApplicationEventTarget(), kEventHotKeyExclusive, &key);
+        if (status == noErr && key) {
+            replacement = key;
+            activePreset = candidate;
+            eventID = nextID;
+            break;
+        }
+    }
+    if (!replacement) {
+        (void)status;
+        NSString *reason = [NSString stringWithFormat:@"%@ is unavailable.", mdShortcutLongDisplay(preset)];
+        [self updateShortcutPresentation:reason];
+        return NO;
+    }
+    EventHotKeyRef old = self.hotkey;
+    self.hotkey = replacement;
+    self.hotkeyEventID = eventID;
+    self.activeShortcutPreset = activePreset;
+    self.shortcutPreset = preset;
+    self.shortcutPresetExplicit = explicitChoice;
+    if (old && old != replacement) UnregisterEventHotKey(old);
+    [self.shortcutDefaults setInteger:preset forKey:@"MicDropShortcutPreset"];
+    [self.shortcutDefaults setBool:explicitChoice forKey:@"MicDropShortcutPresetExplicit"];
+    [self updateShortcutPresentation:nil];
+    return YES;
+}
+- (void)registerShortcut:(id)sender {
+    if (self.hotkeyDown || self.recording || self.busy) {
+        [self updateShortcutPresentation:@"Wait for dictation to finish before testing the shortcut."];
+        return;
+    }
+    if (self.hotkey) {
+        self.awaitingShortcutTest = sender != nil;
+        [self updateShortcutPresentation:nil];
+        return;
+    }
+    if ([self applyShortcutPreset:self.shortcutPreset explicit:self.shortcutPresetExplicit]) {
+        self.awaitingShortcutTest = sender != nil;
+        [self updateShortcutPresentation:nil];
+    }
+}
+- (void)chooseShortcut:(id)sender {
+    (void)sender;
+    NSInteger selected = self.setup.shortcutPicker.indexOfSelectedItem;
+    [self applyShortcutPreset:selected explicit:YES];
+}
+- (void)chooseShortcutMode:(id)sender {
+    (void)sender;
+    NSInteger selected = self.setup.modePicker.indexOfSelectedItem;
+    if (!mdShortcutModeIsValid(selected) || self.hotkeyDown || self.recording || self.busy) {
+        [self updateShortcutPresentation:@"Wait for dictation to finish before changing the shortcut mode."];
+        [self.setup.modePicker selectItemAtIndex:self.shortcutMode];
+        return;
+    }
+    self.shortcutMode = selected;
+    [self.shortcutDefaults setInteger:selected forKey:@"MicDropShortcutMode"];
+    [self updateShortcutPresentation:nil];
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
@@ -384,9 +577,21 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
         self.setup = [MDPermissions new];
         self.setup.retryButton.target = self;
         self.setup.retryButton.action = @selector(registerShortcut:);
+        self.setup.shortcutPicker.target = self;
+        self.setup.shortcutPicker.action = @selector(chooseShortcut:);
+        self.setup.modePicker.target = self;
+        self.setup.modePicker.action = @selector(chooseShortcutMode:);
         self.setupItem = [menu addItemWithTitle:@"Permissions & Shortcut…" action:@selector(showSetup:) keyEquivalent:@""];
         self.setupItem.target = self;
         [menu addItem:[NSMenuItem separatorItem]];
+        self.shortcutDefaults = NSUserDefaults.standardUserDefaults;
+        NSInteger storedPreset = [self.shortcutDefaults objectForKey:@"MicDropShortcutPreset"]
+            ? [self.shortcutDefaults integerForKey:@"MicDropShortcutPreset"] : 0;
+        NSInteger storedMode = [self.shortcutDefaults objectForKey:@"MicDropShortcutMode"]
+            ? [self.shortcutDefaults integerForKey:@"MicDropShortcutMode"] : 0;
+        self.shortcutPreset = mdShortcutPresetIsValid(storedPreset) ? storedPreset : 0;
+        self.shortcutMode = mdShortcutModeIsValid(storedMode) ? storedMode : 0;
+        self.shortcutPresetExplicit = [self.shortcutDefaults boolForKey:@"MicDropShortcutPresetExplicit"];
         [self registerShortcut:nil];
     }
     NSMenuItem *toggle = [[NSMenuItem alloc] initWithTitle:@"Start / stop dictation" action:@selector(toggle:) keyEquivalent:@""];
@@ -541,7 +746,10 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     else {
         [self.setup refresh];
         NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-        if (![defaults boolForKey:@"ShownPermissionsSetupV1"] || !self.setup.ready || ![self.shortcut isEqual:@"⌃⌥Space"]) {
+        BOOL automaticFallback = self.hotkey && !self.shortcutPresetExplicit &&
+            self.activeShortcutPreset != self.shortcutPreset;
+        if (![defaults boolForKey:@"ShownPermissionsSetupV1"] || !self.setup.ready ||
+            !self.hotkey || automaticFallback) {
             [self showSetup:nil];
             [defaults setBool:YES forKey:@"ShownPermissionsSetupV1"];
         }
@@ -865,6 +1073,7 @@ int md_run_ui(void *context, MDAction action, MDPoll poll, int display, int redu
         NSNotificationCenter *workspaceNotifications = NSWorkspace.sharedWorkspace.notificationCenter;
         [workspaceNotifications addObserver:delegate selector:@selector(resetHotkeyState:) name:NSWorkspaceWillSleepNotification object:nil];
         [workspaceNotifications addObserver:delegate selector:@selector(resetHotkeyState:) name:NSWorkspaceDidWakeNotification object:nil];
+        [workspaceNotifications addObserver:delegate selector:@selector(resetHotkeyState:) name:NSWorkspaceSessionDidResignActiveNotification object:nil];
         activeDelegate = delegate;
         NSApp.delegate = delegate;
         [NSApp run];
@@ -894,6 +1103,20 @@ void md_update_ui(const MDUpdate *update) {
     BOOL wasOpen = delegate.expanded;
     delegate.recording = update->recording != 0;
     delegate.busy = update->busy != 0;
+    if (update->phase == MDError && delegate.toggleActionPending && !delegate.recording) {
+        delegate.toggleActionPending = NO;
+    }
+    if (delegate.recording) delegate.resetCancelIssued = NO;
+    if (delegate.toggleActionPending && delegate.recording == delegate.toggleActionTargetRecording) {
+        delegate.toggleActionPending = NO;
+    } else if (delegate.toggleActionPending && !delegate.busy &&
+               mdMonotonicNow() - delegate.toggleActionAt >= 1.0) {
+        delegate.toggleActionPending = NO;
+    }
+    if (!delegate.recording && !delegate.busy) delegate.resetCancelIssued = NO;
+    delegate.setup.shortcutPicker.enabled = !delegate.recording && !delegate.busy && !delegate.hotkeyDown;
+    delegate.setup.modePicker.enabled = !delegate.recording && !delegate.busy && !delegate.hotkeyDown;
+    delegate.setup.retryButton.enabled = !delegate.recording && !delegate.busy && !delegate.hotkeyDown;
     delegate.cleanupLevel = (update->cleanup_level >= 0 && update->cleanup_level <= 4) ? update->cleanup_level : 0;
     [delegate updateCleanupMenu];
     if (delegate.recording) delegate.cursorSessionActive = YES;
@@ -910,10 +1133,14 @@ void md_update_ui(const MDUpdate *update) {
     unsigned long seconds = (unsigned long)fmax(0, isfinite(update->elapsed_seconds) ? update->elapsed_seconds : 0);
     delegate.timerLabel.stringValue = [NSString stringWithFormat:@"%02lu:%02lu", seconds / 60, seconds % 60];
     if (update->transcript) delegate.preview.stringValue = [NSString stringWithUTF8String:update->transcript] ?: @"";
-    if (delegate.setup && [delegate.preview.stringValue hasPrefix:@"Hold ⌃⌥Space"]) {
-        delegate.preview.stringValue = delegate.shortcut ?
-            [NSString stringWithFormat:@"Hold %@ to dictate and release to finish", delegate.shortcut] :
-            @"Shortcut unavailable. Use Start or open Permissions & Shortcut.";
+    if ([delegate.preview.stringValue isEqualToString:@"Ready to dictate"]) {
+        if (!delegate.shortcut) {
+            delegate.preview.stringValue = @"Shortcut unavailable. Use Start or open Permissions & Shortcut.";
+        } else if (delegate.shortcutMode == 1) {
+            delegate.preview.stringValue = [NSString stringWithFormat:@"Press %@ to start and stop dictation.", delegate.shortcut];
+        } else {
+            delegate.preview.stringValue = [NSString stringWithFormat:@"Hold %@ to dictate and release to finish.", delegate.shortcut];
+        }
     }
     NSString *body = update->error ? [NSString stringWithUTF8String:update->error] : nil;
     NSString *title = update->error_title ? [NSString stringWithUTF8String:update->error_title] : nil;
