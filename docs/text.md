@@ -23,6 +23,14 @@ already present in another application.
 
 All cleanup is local. None retains fillers. Light, Medium and High remove common English fillers such as `um`, `uh` and `erm` in prose. The engine keeps `like` because it can carry meaning. Code and terminal contexts skip filler removal.
 
+### Spoken corrections
+
+Light, Medium and High recognize short English corrections with “no, I mean” when the words on either side look like dates, times, numbers or capitalized names. For example, “Meet on Tuesday, no, I mean Wednesday.” becomes “Meet on Wednesday.” The command revises the previous word only. To change a longer phrase, use `replace X with Y`.
+
+Medium and High also remove short repeated starts such as “We should we should go.” They preserve common emphasis such as “very very” and grammatical repetition such as “had had”. The recognition rules are conservative heuristics. Use None for verbatim repetitions and review names and numbers before sending.
+
+### Dictionary
+
 The SQLite `Store` persists manual vocabulary, snippets, and explicit correction
 observations locally. Whole-word mappings respect Unicode boundaries and apply in
 one pass (a replacement never cascades into another mapping). Three consecutive

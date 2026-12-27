@@ -3,6 +3,7 @@ use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
+mod autocorrect;
 mod formatting;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -197,6 +198,7 @@ impl TextEngine {
             }
         } else if level != CleanupLevel::None {
             text = remove_fillers(&text);
+            text = autocorrect::autocorrect(&text, level);
         }
         ProcessedText {
             text,

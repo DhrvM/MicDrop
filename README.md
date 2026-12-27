@@ -66,13 +66,14 @@ BIN=./dist/MicDrop.app/Contents/MacOS/micdrop
 "$BIN" recover purge <uuid>
 ```
 
-Choose `cleanup = "none"`, `"light"`, `"medium"`, or `"high"`. New profiles use medium. Older profiles keep their existing level. The legacy `--remote` flag has no effect. Use `micdrop key clear` to remove a credential from an earlier build. `whisper_mode = true` enables bounded automatic gain control. Restart to apply settings; dictionary/snippet changes are picked up on the next dictation. Hotword changes reload the speech model once.
+Choose `cleanup = "none"`, `"light"`, `"medium"`, or `"high"`. New profiles use medium. [Local autocorrect](docs/text.md) handles short “no, I mean” corrections and repeated starts in prose. Older profiles keep their existing level. The legacy `--remote` flag has no effect. Use `micdrop key clear` to remove a credential from an earlier build. `whisper_mode = true` enables bounded automatic gain control. Restart to apply settings; dictionary/snippet changes are picked up on the next dictation. Hotword changes reload the speech model once.
 
 See [spoken formatting](docs/spoken-formatting.md) for punctuation and line breaks. The following commands also work locally.
 
 | Say | Result |
 | --- | --- |
 | `Meet Tuesday. scratch that Meet Wednesday.` | `Meet Wednesday.` |
+| `Meet on Tuesday, no, I mean Wednesday.` | `Meet on Wednesday.` |
 | `Meet Tuesday. replace Tuesday with Wednesday.` | `Meet Wednesday.` |
 | `start numbered list ship it next point test it end list` | Two numbered lines |
 | `insert snippet signature` | Verbatim saved snippet |
