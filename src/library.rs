@@ -7,20 +7,23 @@ use serde_json::{json, Value};
 use std::ffi::{c_char, CStr, CString};
 use std::path::Path;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Kind {
     Dictionary,
     Snippet,
     History,
+    Suggestion,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone, Copy, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 enum Action {
     List,
     Set,
     Remove,
+    Accept,
+    Dismiss,
 }
 
 #[derive(Deserialize)]
@@ -41,7 +44,7 @@ fn execute(root: &Path, request: &[u8]) -> Result<Value> {
         value,
     } = serde_json::from_slice(request)?;
     let mut items = Vec::new();
-    if matches!(kind, Kind::History) {
+    if kind == Kind::History {
         if !matches!(action, Action::List) {
             bail!("History is read-only");
         }
@@ -67,9 +70,37 @@ fn execute(root: &Path, request: &[u8]) -> Result<Value> {
             items.push(json!({"key":row.id,"value":text,"detail":detail}));
         }
     } else {
+        if kind == Kind::Suggestion
+            && !matches!(action, Action::List | Action::Accept | Action::Dismiss)
+        {
+            bail!("Suggestions support list, accept, and dismiss");
+        }
+        if kind != Kind::Suggestion && matches!(action, Action::Accept | Action::Dismiss) {
+            bail!("Accept and dismiss are only available for suggestions");
+        }
         config::private_dir(root)?;
         let store = Store::open(root.join("dictionary.sqlite"))?;
-        let dictionary = matches!(kind, Kind::Dictionary);
+        if kind == Kind::Suggestion {
+            match action {
+                Action::List => {
+                    for entry in store.suggestions()? {
+                        items.push(json!({
+                            "key":entry.spoken,
+                            "value":entry.written,
+                            "detail":"Suggested from repeated corrections"
+                        }));
+                    }
+                }
+                Action::Accept | Action::Dismiss => {
+                    if !store.review_suggestion(&key, &value, action == Action::Accept)? {
+                        bail!("This suggestion is no longer available. Refresh suggestions and try again.");
+                    }
+                }
+                Action::Set | Action::Remove => unreachable!(),
+            }
+            return Ok(json!({"items":items}));
+        }
+        let dictionary = kind == Kind::Dictionary;
         match action {
             Action::List => (),
             Action::Set => {
@@ -92,6 +123,7 @@ fn execute(root: &Path, request: &[u8]) -> Result<Value> {
                     bail!("This entry no longer exists");
                 }
             }
+            Action::Accept | Action::Dismiss => unreachable!("suggestions returned above"),
         }
         if dictionary {
             for entry in store.vocabulary()? {
@@ -136,6 +168,7 @@ unsafe extern "C" fn md_library_free(response: *mut c_char) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use micdrop_text::{AppContext, CleanupLevel, TextEngine};
     #[test]
     fn library_round_trips_edits_and_literal_snippets() -> Result<()> {
         let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
@@ -177,6 +210,99 @@ mod tests {
         assert_eq!(rows[0]["value"], "identical");
         assert!(rows[0]["detail"].as_str().unwrap().contains("interrupted"));
         assert!(execute(&root, br#"{"kind":"history","action":"remove"}"#).is_err());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    fn request(kind: &str, action: &str, key: &str, value: &str) -> Vec<u8> {
+        serde_json::to_vec(&json!({
+            "kind": kind,
+            "action": action,
+            "key": key,
+            "value": value
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn suggestions_require_review_and_accepted_mapping_persists() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        {
+            let store = Store::open(root.join("dictionary.sqlite"))?;
+            for _ in 0..3 {
+                store.observe_spoken_correction("n cube", "NCube")?;
+            }
+            // Case-only corrections have distinct captured forms and are valid
+            // learning evidence; exact identity corrections are not.
+            for _ in 0..3 {
+                store.observe_spoken_correction("sam", "Sam")?;
+                store.observe_spoken_correction("same", "same")?;
+            }
+            assert_eq!(store.vocabulary()?.len(), 0);
+        }
+
+        let listed = execute(&root, &request("suggestion", "list", "", ""))?;
+        assert_eq!(listed["items"].as_array().unwrap().len(), 2);
+        assert!(listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["key"] == "n cube" && item["value"] == "NCube" }));
+        assert!(listed["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| { item["key"] == "sam" && item["value"] == "Sam" }));
+
+        execute(&root, &request("suggestion", "accept", "n cube", "NCube"))?;
+        let store = Store::open(root.join("dictionary.sqlite"))?;
+        let engine = TextEngine::new(store.vocabulary()?, store.snippets()?);
+        assert_eq!(
+            engine
+                .process("n cube", CleanupLevel::None, &AppContext::default())
+                .text,
+            "NCube"
+        );
+        assert!(
+            execute(&root, &request("suggestion", "list", "", ""))?["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|item| item["key"] != "n cube")
+        );
+        drop(store);
+        let reopened = Store::open(root.join("dictionary.sqlite"))?;
+        assert!(reopened
+            .vocabulary()?
+            .iter()
+            .any(|entry| entry.spoken == "n cube" && entry.written == "NCube"));
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn stale_suggestion_is_actionable_and_kind_actions_are_strict() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let store = Store::open(root.join("dictionary.sqlite"))?;
+        for _ in 0..3 {
+            store.observe_spoken_correction("bee", "Bea")?;
+        }
+        assert!(store.review_suggestion("bee", "Bea", false)?);
+        let error = execute(&root, &request("suggestion", "accept", "bee", "Bea"))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("no longer available"));
+        assert!(!error.contains("bee") && !error.contains("Bea"));
+
+        for request in [
+            request("dictionary", "accept", "x", "y"),
+            request("snippet", "dismiss", "x", "y"),
+            request("history", "accept", "x", "y"),
+            request("suggestion", "set", "x", "y"),
+        ] {
+            assert!(execute(&root, &request).is_err());
+        }
+        drop(store);
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

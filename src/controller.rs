@@ -11,7 +11,7 @@ use micdrop_audio::{
 use micdrop_platform::{self as platform, TargetSnapshot, UiPhase, UiUpdate, UserAction};
 use micdrop_text::{AppContext, CleanupLevel, Store, TextEngine};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         mpsc::{self, Receiver, Sender},
@@ -110,6 +110,7 @@ struct Session {
     pending: usize,
     revision: u64,
     edited: Option<String>,
+    snippet_expanded: bool,
     cleanup_ms: u64,
     started: Instant,
     stopped: bool,
@@ -153,6 +154,63 @@ fn final_write(live: LiveState, text: &str) -> FinalWrite {
         (LiveState::Unsupported | LiveState::Pending, false) => FinalWrite::InjectFinal,
         _ => FinalWrite::Skip,
     }
+}
+
+fn should_observe_spoken_corrections(
+    is_retry: bool,
+    snippet_expanded: bool,
+    context: &AppContext,
+    write: FinalWrite,
+    text: &str,
+    delivery_state: Option<recovery::DeliveryState>,
+) -> bool {
+    !is_retry
+        && !snippet_expanded
+        && !text.is_empty()
+        && !context.preserves_whitespace()
+        && matches!(write, FinalWrite::ReplaceLive | FinalWrite::InjectFinal)
+        && delivery_state == Some(recovery::DeliveryState::Verified)
+}
+
+fn spoken_correction_observations(raw: &str) -> Vec<(String, String)> {
+    let corrections = micdrop_text::extract_corrections(raw);
+    let mut by_key: HashMap<String, (String, String)> = HashMap::new();
+    let mut conflicts = HashSet::new();
+    let mut source_keys = HashSet::new();
+    let mut normalized_pairs = Vec::new();
+
+    for (spoken, corrected) in corrections {
+        let key = spoken.trim().to_lowercase();
+        let target_key = corrected.trim().to_lowercase();
+        if key.is_empty() || target_key.is_empty() || spoken.trim() == corrected.trim() {
+            continue;
+        }
+        source_keys.insert(key.clone());
+        normalized_pairs.push((key.clone(), target_key));
+        if let Some((_, existing)) = by_key.get(&key) {
+            if existing.trim() != corrected.trim() {
+                conflicts.insert(key);
+            }
+        } else {
+            by_key.insert(key, (spoken, corrected));
+        }
+    }
+
+    // Skip chains because their intermediate values are parser edits, not a
+    // stable dictionary choice. Case-only corrections remain valid self-maps.
+    let mut chained = HashSet::new();
+    for (key, target) in normalized_pairs {
+        if key != target && source_keys.contains(&target) {
+            chained.insert(key);
+            chained.insert(target);
+        }
+    }
+
+    by_key
+        .into_iter()
+        .filter(|(key, _)| !conflicts.contains(key) && !chained.contains(key))
+        .map(|(_, pair)| pair)
+        .collect()
 }
 
 fn live_status() -> String {
@@ -630,6 +688,7 @@ fn control(
                             pending: 0,
                             revision: 0,
                             edited: None,
+                            snippet_expanded: false,
                             cleanup_ms: 0,
                             started: Instant::now(),
                             stopped: false,
@@ -1062,6 +1121,7 @@ fn control(
             if active.live != LiveState::Active && active.live != LiveState::Blocked {
                 state.transcript = Some(processed.text.clone());
             }
+            active.snippet_expanded = processed.snippet_expanded;
             active.edited = Some(processed.text);
         }
 
@@ -1140,12 +1200,27 @@ fn control(
                     active.journal.record.stop_to_insert_ms = active
                         .stop_requested
                         .map(|time| time.elapsed().as_millis() as u64);
-                    if !active.is_retry {
-                        for (spoken, corrected) in micdrop_text::extract_corrections(&active.raw) {
-                            store.record_correction(&spoken, &corrected)?;
+                    active.journal.complete(&text, config.retain_audio)?;
+                    let verified_original_delivery = should_observe_spoken_corrections(
+                        active.is_retry,
+                        active.snippet_expanded,
+                        &active.context,
+                        final_write,
+                        &text,
+                        active
+                            .journal
+                            .record
+                            .delivery
+                            .as_ref()
+                            .map(|attempt| attempt.state.clone()),
+                    );
+                    if verified_original_delivery {
+                        for (spoken, corrected) in spoken_correction_observations(&active.raw) {
+                            // Learning is noncritical. A store error must never
+                            // alter a completed delivery or expose transcript text.
+                            let _ = store.observe_spoken_correction(&spoken, &corrected);
                         }
                     }
-                    active.journal.complete(&text, config.retain_audio)?;
                     // A silent retry must leave the original audio available.
                     if let Some(id) = active.retry_source.filter(|_| !text.is_empty()) {
                         recovery::mark_recovered(&recovery_dir, &id, &text, config.retain_audio)?;
@@ -1308,6 +1383,114 @@ mod tests {
         for invalid in [0, 5, -1] {
             assert_eq!(cleanup_name_from_ui(invalid), None);
         }
+    }
+
+    #[test]
+    fn spoken_suggestion_observations_are_unique_and_skip_conflicts_or_chains() {
+        assert_eq!(
+            spoken_correction_observations("Meet sam. replace sam with Sam."),
+            vec![("sam".into(), "Sam".into())]
+        );
+        assert!(spoken_correction_observations(
+            "Meet Sam. replace Sam with Samantha. replace Samantha with Emma."
+        )
+        .is_empty());
+        assert!(spoken_correction_observations(
+            "Meet Friday. replace Friday with Thursday. replace Thursday with Friday."
+        )
+        .is_empty());
+        assert!(spoken_correction_observations(
+            "Meet sam. replace sam with Sam. replace Sam with Samuel."
+        )
+        .is_empty());
+        assert!(spoken_correction_observations("Meet sam. replace sam with sam.").is_empty());
+    }
+
+    #[test]
+    fn correction_observation_gate_requires_verified_original_prose_delivery() {
+        let prose = AppContext::default();
+        let verified = Some(recovery::DeliveryState::Verified);
+        let eligible = |retry, snippet, context: &AppContext, write, text, state| {
+            should_observe_spoken_corrections(retry, snippet, context, write, text, state)
+        };
+        assert!(eligible(
+            false,
+            false,
+            &prose,
+            FinalWrite::InjectFinal,
+            "corrected text",
+            verified.clone()
+        ));
+        assert!(!eligible(
+            false,
+            false,
+            &prose,
+            FinalWrite::InjectFinal,
+            "corrected text",
+            Some(recovery::DeliveryState::AttemptedUnverified)
+        ));
+        assert!(!eligible(
+            true,
+            false,
+            &prose,
+            FinalWrite::InjectFinal,
+            "corrected text",
+            verified.clone()
+        ));
+        assert!(!eligible(
+            false,
+            true,
+            &prose,
+            FinalWrite::InjectFinal,
+            "corrected text",
+            verified.clone()
+        ));
+        for bundle in ["com.apple.Terminal", "com.todesktop.cursor"] {
+            let context = AppContext {
+                bundle_id: bundle.into(),
+                window_title: String::new(),
+            };
+            assert!(!eligible(
+                false,
+                false,
+                &context,
+                FinalWrite::InjectFinal,
+                "corrected text",
+                verified.clone()
+            ));
+        }
+        assert!(!eligible(
+            false,
+            false,
+            &prose,
+            FinalWrite::Skip,
+            "corrected text",
+            verified.clone()
+        ));
+        assert!(!eligible(
+            false,
+            false,
+            &prose,
+            FinalWrite::RestoreLive,
+            "",
+            verified
+        ));
+    }
+
+    #[test]
+    fn reviewed_suggestions_enter_hotwords_only_after_acceptance() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let store = Store::open(root.join("dictionary.sqlite"))?;
+        for _ in 0..3 {
+            store.observe_spoken_correction("n cube", "NCube")?;
+        }
+        let config = Config::default();
+        assert!(!hotwords(&store, &config)?.contains(&"NCube".into()));
+        assert!(store.review_suggestion("n cube", "NCube", true)?);
+        assert!(hotwords(&store, &config)?.contains(&"NCube".into()));
+        drop(store);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

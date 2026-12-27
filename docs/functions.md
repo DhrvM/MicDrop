@@ -87,7 +87,7 @@ Types private to this file: `Work`, `SttEvent`, `Session`.
 - Partials update the panel only. They do not consume audio, bump `revision`, or queue cleanup.
 - The controller finalizes the draft locally once recording stops and outstanding audio has been transcribed.
 - Insertion uses the focus snapshot taken at start. Failure keeps the journal for Copy or Retry.
-- Dictionary learning runs `extract_corrections` once per original completed session. Retries set `is_retry` and skip learning.
+- Dictionary suggestions collect explicit replacements after verified prose delivery. Retries skip observation.
 - Cancel and Quit stop the mic and mark the journal failed so the audio remains retryable.
 
 Test: `pauses_only_fill_missing_punctuation`.
@@ -288,7 +288,7 @@ Tests cover filler removal, scratch-that, whole-word replace, learning evidence,
 
 ### `crates/text/src/store.rs`
 
-SQLite tables `vocabulary` (`manual` or `learned`), `snippets`, and `corrections`. File mode `0600` on Unix. No credentials belong here.
+SQLite tables include `vocabulary` (`manual` or `learned`), `snippets`, `corrections` and `spoken_corrections`. File mode is `0600` on Unix. No credentials belong here.
 
 | Function | Use | Summary |
 | --- | --- | --- |
@@ -300,7 +300,10 @@ SQLite tables `vocabulary` (`manual` or `learned`), `snippets`, and `corrections
 | `vocabulary` | Engine rebuild and hotwords | Longest spoken form first. |
 | `set_snippet` | `snippet add` and `snippet import` | Upserts the body, including whitespace. |
 | `remove_snippet` / `snippets` | `snippet remove` and `snippet list` | Delete by normalized trigger, or list in trigger order. |
-| `record_correction` | `dictionary learn` and successful insert | Three matching observations promote a learned row. A conflicting corrected value deletes the old streak. Returns whether the vocabulary row changed. Identical spoken and written is a no-op. |
+| `record_correction` | `dictionary learn` | Three matching CLI observations promote a learned row. A conflicting corrected value resets the count. |
+| `observe_spoken_correction` | Verified dictation | Counts a spoken replacement separately from active vocabulary. |
+| `suggestions` | Dictionary Suggestions | Lists unapplied pairs after three matching observations. |
+| `review_suggestion` | Add to Dictionary or Dismiss | Checks the selected pair is still eligible. Acceptance creates a manual mapping. Both actions clear the reviewed evidence. |
 | `normalized_key` | Spoken forms and snippet names | Trim, require 1–512 bytes, lowercase. |
 | `validate_value` | Written forms and snippet bodies | 1–1,000,000 bytes. Not trimmed, so snippet whitespace survives. |
 

@@ -45,11 +45,17 @@ High also capitalizes common lowercase English sentence starters after cleanup. 
 
 The SQLite `Store` persists manual vocabulary, snippets, and explicit correction
 observations locally. Whole-word mappings respect Unicode boundaries and apply in
-one pass (a replacement never cascades into another mapping). Three consecutive
-matching explicit corrections promote a learned mapping; conflicting observations
-reset the evidence. Manual vocabulary takes precedence. This is a text override dictionary, not acoustic-model training
-or decoder hotword weighting; decoder support is the transcription engine's job.
-`extract_corrections(raw)` replays the draft and returns only explicit replacement
-commands whose prior phrase matched. The orchestrator may pass these pairs to
-`record_correction` once per original completed session; retrying the same cached
-audio must not count as another observation.
+one pass (a replacement never cascades into another mapping).
+
+The controller collects explicit replacements after verified delivery in prose.
+Each spoken key counts at most once per original dictation. Retries, snippets,
+automatic edits, and ambiguous correction chains are excluded. Three matching
+observations make a pair visible in **Dictionary Suggestions**. A different
+replacement starts a fresh count. Dismiss clears the evidence for that pair.
+Accept saves a manual entry for the next dictation. An existing vocabulary
+entry takes precedence, including entries learned on earlier builds.
+
+Until accepted, suggestions stay out of text replacement and decoder hotwords.
+The database stores spoken and written forms and a count locally, even before
+the third observation. The separate CLI command `dictionary learn` promotes
+three matching manual observations without going through the review window.
