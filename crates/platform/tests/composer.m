@@ -41,6 +41,38 @@ int main(void) {
             emptyReader, unavailableEmptyRange, &emptyMethod) isEqual:@"new text"]);
         assert(emptyMethod == MD_COMPOSER_VALUE_STRING);
 
+        // A direct empty AX value is enough when no optional count is exposed.
+        MDComposerAttributeReader directEmptyReader = ^id(CFStringRef name) {
+            return CFEqual(name, kAXValueAttribute) ? @"" : nil;
+        };
+        NSInteger directEmptyMethod = MD_COMPOSER_VALUE_UNSET;
+        assert([mdComposerReadWholeValueWithReaders(
+            directEmptyReader, unavailableEmptyRange, &directEmptyMethod) isEqual:@""]);
+        assert(directEmptyMethod == MD_COMPOSER_VALUE_STRING);
+
+        for (id conflictingCount in @[@1, @(-1), @0.5]) {
+            MDComposerAttributeReader conflictingDirectEmptyReader = ^id(CFStringRef name) {
+                if (CFEqual(name, kAXValueAttribute)) return @"";
+                if (CFEqual(name, kAXNumberOfCharactersAttribute)) return conflictingCount;
+                return nil;
+            };
+            NSInteger conflictingMethod = MD_COMPOSER_VALUE_UNSET;
+            assert(mdComposerReadWholeValueWithReaders(
+                conflictingDirectEmptyReader, unavailableEmptyRange, &conflictingMethod) == nil);
+            assert(conflictingMethod == MD_COMPOSER_VALUE_INVALID);
+
+            NSAttributedString *attributedEmpty = [[NSAttributedString alloc] initWithString:@""];
+            MDComposerAttributeReader conflictingAttributedEmptyReader = ^id(CFStringRef name) {
+                if (CFEqual(name, kAXValueAttribute)) return attributedEmpty;
+                if (CFEqual(name, kAXNumberOfCharactersAttribute)) return conflictingCount;
+                return nil;
+            };
+            conflictingMethod = MD_COMPOSER_VALUE_UNSET;
+            assert(mdComposerReadWholeValueWithReaders(
+                conflictingAttributedEmptyReader, unavailableEmptyRange, &conflictingMethod) == nil);
+            assert(conflictingMethod == MD_COMPOSER_VALUE_INVALID);
+        }
+
         __block id changingRepresentation = @"before";
         MDComposerAttributeReader representationReader = ^id(CFStringRef name) {
             return CFEqual(name, kAXValueAttribute) ? changingRepresentation : nil;
@@ -133,6 +165,61 @@ int main(void) {
         assert(!mdComposerDecodeSelectedRanges(@[selectedObject, selectedObject], &decoded));
         assert(!mdComposerRangeIsValid(NSMakeRange(NSUIntegerMax - 2, 5), axText.length));
         assert(!mdComposerRangeIsValid(NSMakeRange(17, 2), axText.length));
+
+        NSRange initialSelection = NSMakeRange(NSUIntegerMax, NSUIntegerMax);
+        assert(mdComposerInitialSelection(@"", NO, MD_COMPOSER_SELECTION_UNSET,
+                                          NSMakeRange(0, 0), &initialSelection));
+        assert(NSEqualRanges(initialSelection, NSMakeRange(0, 0)));
+        assert(!mdComposerInitialSelection(@"draft", NO, MD_COMPOSER_SELECTION_UNSET,
+                                           NSMakeRange(0, 0), &initialSelection));
+        assert(!mdComposerInitialSelection(@"", NO, MD_COMPOSER_SELECTION_INVALID,
+                                           NSMakeRange(0, 0), &initialSelection));
+        assert(!mdComposerInitialSelection(nil, NO, MD_COMPOSER_SELECTION_UNSET,
+                                           NSMakeRange(0, 0), &initialSelection));
+        assert(mdComposerInitialSelection(@"draft", YES, MD_COMPOSER_SELECTION_SINGLE,
+                                          NSMakeRange(2, 0), &initialSelection));
+        assert(NSEqualRanges(initialSelection, NSMakeRange(2, 0)));
+        assert(!mdComposerInitialSelection(@"draft", YES, MD_COMPOSER_SELECTION_SINGLE,
+                                           NSMakeRange(8, 0), &initialSelection));
+
+        __block BOOL exposeRangeRepresentation = NO;
+        NSInteger readMethod = MD_COMPOSER_SELECTION_UNSET;
+        NSRange readRange = NSMakeRange(0, 0);
+        id (^transientSelectionReader)(CFStringRef) = ^id(CFStringRef name) {
+            if (exposeRangeRepresentation && CFEqual(name, kAXSelectedTextRangeAttribute)) {
+                return selectedObject;
+            }
+            if (!exposeRangeRepresentation && CFEqual(name, kAXSelectedTextRangesAttribute)) {
+                return @[selectedObject];
+            }
+            return nil;
+        };
+        assert(mdComposerReadSelectionWithReader(transientSelectionReader,
+            &readMethod, &readRange));
+        assert(readMethod == MD_COMPOSER_SELECTION_RANGES &&
+               NSEqualRanges(readRange, NSMakeRange(7, 5)));
+        exposeRangeRepresentation = YES;
+        assert(mdComposerReadSelectionWithReader(transientSelectionReader,
+            &readMethod, &readRange));
+        assert(readMethod == MD_COMPOSER_SELECTION_SINGLE &&
+               NSEqualRanges(readRange, NSMakeRange(7, 5)));
+
+        __block NSUInteger missingSelectionReads = 0;
+        id (^missingSelectionReader)(CFStringRef) = ^id(CFStringRef name) {
+            (void)name;
+            missingSelectionReads++;
+            return nil;
+        };
+        readMethod = MD_COMPOSER_SELECTION_UNSET;
+        assert(!mdComposerReadSelectionWithReader(missingSelectionReader, &readMethod, &readRange));
+        assert(missingSelectionReads == 2 && readMethod == MD_COMPOSER_SELECTION_UNSET);
+        id (^ambiguousSelectionReader)(CFStringRef) = ^id(CFStringRef name) {
+            return CFEqual(name, kAXSelectedTextRangesAttribute)
+                ? @[selectedObject, selectedObject] : nil;
+        };
+        readMethod = MD_COMPOSER_SELECTION_UNSET;
+        assert(!mdComposerReadSelectionWithReader(ambiguousSelectionReader, &readMethod, &readRange));
+        assert(readMethod == MD_COMPOSER_SELECTION_INVALID);
 
         NSString *multilineEmoji = @"Hello 🎙️\nline two\t--test";
         NSString *expectedValue = nil;

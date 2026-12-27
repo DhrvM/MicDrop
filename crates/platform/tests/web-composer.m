@@ -88,16 +88,32 @@ static NSString *readEditorState(WKWebView *web, NSString **failure) {
 
 static int runInsertionScenario(WKWebView *web, NSPasteboard *board,
                                 NSString *initial, NSRange selection,
-                                NSString *payload, NSString *label) {
+                                BOOL hasSelection, NSString *payload, NSString *label) {
     __block NSString *failure = nil;
+    NSRange resolvedSelection = NSMakeRange(NSUIntegerMax, NSUIntegerMax);
+    if (!mdComposerInitialSelection(initial, hasSelection,
+            hasSelection ? MD_COMPOSER_SELECTION_SINGLE : MD_COMPOSER_SELECTION_UNSET,
+            selection, &resolvedSelection)) {
+        return webFail([NSString stringWithFormat:@"%@ initial selection was not safely resolved", label]);
+    }
     NSString *prepare = [NSString stringWithFormat:
         @"(() => { const e=document.getElementById('editor'); e.textContent=%@; e.focus(); "
-         "const r=document.createRange(); if(e.firstChild){r.setStart(e.firstChild,%lu);"
-         "r.setEnd(e.firstChild,%lu);}else{r.setStart(e,0);r.collapse(true);} "
-         "const s=window.getSelection();s.removeAllRanges();s.addRange(r);"
+         "const s=window.getSelection();s.removeAllRanges();"
+         "const r=document.createRange();"
+         "%@"
+         "s.addRange(r);"
          "return JSON.stringify({text:e.innerText,focus:document.activeElement===e,"
          "collapsed:s.isCollapsed,start:s.anchorOffset,end:s.focusOffset}); })()",
-        quoted(initial), (unsigned long)selection.location, (unsigned long)NSMaxRange(selection)];
+        quoted(initial), hasSelection
+            ? [NSString stringWithFormat:
+                @"if(e.firstChild){r.setStart(e.firstChild,%lu);r.setEnd(e.firstChild,%lu);}"
+                 "else{r.setStart(e,0);r.collapse(true);}",
+                (unsigned long)resolvedSelection.location,
+                (unsigned long)NSMaxRange(resolvedSelection)]
+            : [NSString stringWithFormat:
+                @"if(e.firstChild){r.setStart(e.firstChild,%lu);r.collapse(true);}"
+                 "else{r.setStart(e,0);r.collapse(true);}",
+                (unsigned long)resolvedSelection.location]];
     NSString *prepared = evaluate(web, prepare, &failure);
     if (![prepared isKindOfClass:NSString.class]) {
         return webFail([NSString stringWithFormat:@"%@ preflight setup failed: %@", label, failure]);
@@ -112,8 +128,8 @@ static int runInsertionScenario(WKWebView *web, NSPasteboard *board,
         return webFail([NSString stringWithFormat:@"%@ could not seed its unique private pasteboard", label]);
     }
 
-    NSString *expected = [initial stringByReplacingCharactersInRange:selection withString:payload];
-    NSRange expectedCaret = NSMakeRange(selection.location + payload.length, 0);
+    NSString *expected = [initial stringByReplacingCharactersInRange:resolvedSelection withString:payload];
+    NSRange expectedCaret = NSMakeRange(resolvedSelection.location + payload.length, 0);
     __block NSUInteger preflightCount = 0;
     __block NSUInteger postCount = 0;
     __block BOOL postFailed = NO;
@@ -126,8 +142,9 @@ static int runInsertionScenario(WKWebView *web, NSPasteboard *board,
         NSDictionary *state = [NSJSONSerialization JSONObjectWithData:
             [(NSString *)stateJSON dataUsingEncoding:NSUTF8StringEncoding] options:0 error:nil];
         return [state[@"text"] isEqual:initial] && [state[@"focus"] boolValue] &&
-            [state[@"start"] unsignedIntegerValue] == selection.location &&
-            [state[@"end"] unsignedIntegerValue] == NSMaxRange(selection);
+            [state[@"hasSelection"] boolValue] &&
+            ([state[@"start"] unsignedIntegerValue] == resolvedSelection.location &&
+             [state[@"end"] unsignedIntegerValue] == NSMaxRange(resolvedSelection));
     };
     MDComposerPostBlock postPaste = ^{
         postCount += 1;
@@ -251,11 +268,15 @@ int main(void) {
 
         NSPasteboard *privateBoard = NSPasteboard.pasteboardWithUniqueName;
         NSString *payload = @"Hello 🎙️\nsecond line\t--test";
-        int emptyResult = runInsertionScenario(web, privateBoard, @"", NSMakeRange(0, 0),
-                                                payload, @"empty composer");
-        if (emptyResult) return emptyResult;
+        int emptySelectionResult = runInsertionScenario(web, privateBoard, @"", NSMakeRange(0, 0),
+            YES, payload, @"empty composer with collapsed selection");
+        if (emptySelectionResult) return emptySelectionResult;
+        int absentSelectionResult = runInsertionScenario(web, privateBoard, @"",
+            NSMakeRange(NSNotFound, NSNotFound), NO, @"Café 東京 🎙️",
+            @"empty composer without AX selection");
+        if (absentSelectionResult) return absentSelectionResult;
         int selectionResult = runInsertionScenario(web, privateBoard, @"Before draft after",
-            NSMakeRange(7, 5), payload, @"selected text");
+            NSMakeRange(7, 5), YES, payload, @"selected text");
         if (selectionResult) return selectionResult;
 
         [privateBoard releaseGlobally];

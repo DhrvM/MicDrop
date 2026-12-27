@@ -72,6 +72,78 @@ int main(void) {
         assert([[board stringForType:NSPasteboardTypeString] isEqualToString:@"saved copy"]);
         assert(error == NULL);
 
+        // One optimistic success followed by rollback is not accepted. The
+        // transaction keeps polling, then reports that the match was transient.
+        seedBoard(board, @"saved copy");
+        __block NSUInteger transientReads = 0;
+        __block NSTimeInterval transientWait = 0;
+        posts = 0;
+        error = NULL;
+        result = mdComposerPasteTransaction(board, replacement, ^BOOL { return YES; }, ^{
+            posts += 1;
+        }, ^MDComposerPasteSample {
+            transientReads += 1;
+            return transientReads == 1 ? MDComposerPasteSampleVerified : MDComposerPasteSampleUnchanged;
+        }, ^(NSTimeInterval duration) { transientWait += duration; }, &error);
+        assert(result == MD_DELIVERY_UNVERIFIED_PASTE && posts == 1);
+        assert(transientReads > 2 && transientWait >= 0.99);
+        assert(error && strstr(error, "draft appears unchanged"));
+        free(error);
+        error = NULL;
+
+        // A lone match on the deadline gets a distinct stability diagnostic.
+        seedBoard(board, @"saved copy");
+        __block NSUInteger lastMatchReads = 0;
+        __block NSTimeInterval lastMatchWait = 0;
+        posts = 0;
+        result = mdComposerPasteTransaction(board, replacement, ^BOOL { return YES; }, ^{
+            posts += 1;
+        }, ^MDComposerPasteSample {
+            lastMatchReads += 1;
+            return lastMatchWait >= 0.975 ? MDComposerPasteSampleVerified : MDComposerPasteSampleUnchanged;
+        }, ^(NSTimeInterval duration) { lastMatchWait += duration; }, &error);
+        assert(result == MD_DELIVERY_UNVERIFIED_PASTE && posts == 1);
+        assert(lastMatchWait >= 0.975 && error && strstr(error, "second check was unavailable"));
+        free(error);
+        error = NULL;
+
+        // A clipboard takeover concurrent with the second verified sample
+        // takes precedence over the apparent editor success.
+        seedBoard(board, @"saved copy");
+        __block NSUInteger takeoverReads = 0;
+        posts = 0;
+        result = mdComposerPasteTransaction(board, replacement, ^BOOL { return YES; }, ^{
+            posts += 1;
+        }, ^MDComposerPasteSample {
+            takeoverReads += 1;
+            if (takeoverReads == 2) {
+                [board clearContents];
+                [board setString:@"newer user copy" forType:NSPasteboardTypeString];
+            }
+            return MDComposerPasteSampleVerified;
+        }, ^(NSTimeInterval duration) { (void)duration; }, &error);
+        assert(result == MD_DELIVERY_UNVERIFIED_PASTE && posts == 1 && takeoverReads == 2);
+        assert(error && strstr(error, "clipboard changed before verification"));
+        free(error);
+        error = NULL;
+        assert([[board stringForType:NSPasteboardTypeString] isEqualToString:@"newer user copy"]);
+
+        // Focus loss after the first success is terminal and cannot be hidden
+        // by that optimistic sample.
+        seedBoard(board, @"saved copy");
+        __block NSUInteger focusReads = 0;
+        posts = 0;
+        result = mdComposerPasteTransaction(board, replacement, ^BOOL { return YES; }, ^{
+            posts += 1;
+        }, ^MDComposerPasteSample {
+            focusReads += 1;
+            return focusReads == 1 ? MDComposerPasteSampleVerified : MDComposerPasteSampleFocusChanged;
+        }, ^(NSTimeInterval duration) { (void)duration; }, &error);
+        assert(result == MD_DELIVERY_UNVERIFIED_PASTE && posts == 1 && focusReads == 2);
+        assert(error && strstr(error, "focused field changed"));
+        free(error);
+        error = NULL;
+
         // A refused preflight does not stage clipboard data or request a paste.
         view = makeView(board);
         posts = 0;
