@@ -164,7 +164,7 @@ impl TextEngine {
                 };
             }
         }
-        let mut text = backtrack(raw);
+        let mut text = replay_commands(raw, !context.preserves_whitespace()).0;
         text = format_numbered_list(&text);
         if let Some(pattern) = &self.mapping_pattern {
             text = replace_mappings(&text, pattern, &self.mappings);
@@ -219,20 +219,16 @@ fn commands() -> &'static Regex {
     })
 }
 
-fn backtrack(raw: &str) -> String {
-    replay_commands(raw).0
-}
-
 /// Returns only explicit spoken `replace X with Y` commands that actually
 /// matched an earlier whole-word phrase in this draft at the point they were
 /// spoken. Scratch commands are replayed first, so removed text cannot become
 /// learning evidence. Never call this on LLM output. Record each result once per
 /// original completed session; retries of the same audio are not new evidence.
 pub fn extract_corrections(raw: &str) -> Vec<(String, String)> {
-    replay_commands(raw).1
+    replay_commands(raw, false).1
 }
 
-fn replay_commands(raw: &str) -> (String, Vec<(String, String)>) {
+fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
     let mut result = String::new();
     let mut corrections = Vec::new();
     let mut correction_positions = Vec::new();
@@ -240,7 +236,12 @@ fn replay_commands(raw: &str) -> (String, Vec<(String, String)>) {
     for captures in commands().captures_iter(raw) {
         let command = captures.get(0).unwrap();
         result.push_str(&raw[end..command.start()]);
-        if is_protected_literal_or_comment(raw, command.start()) {
+        if is_protected_literal_or_comment(raw, command.start())
+            || is_command_discussion(raw, command.start())
+            || (captures.get(1).is_none()
+                && !command.as_str().contains(['.', '!', '?'])
+                && is_literal_scratch_phrase(raw, command.end()))
+        {
             result.push_str(command.as_str());
         } else if let (Some(old), Some(new)) = (captures.get(1), captures.get(2)) {
             let pattern =
@@ -249,6 +250,7 @@ fn replay_commands(raw: &str) -> (String, Vec<(String, String)>) {
                 .find_iter(&result)
                 .filter(|m| has_word_boundaries(&result, m.start(), m.end()))
                 .last()
+                .filter(|m| !is_protected_literal_or_comment(&result, m.start()))
             {
                 result.replace_range(found.range(), new.as_str().trim());
                 let correction = (old.as_str().trim().into(), new.as_str().trim().into());
@@ -257,6 +259,11 @@ fn replay_commands(raw: &str) -> (String, Vec<(String, String)>) {
                     correction_positions.push(result.len());
                 }
                 result = result.trim_end_matches(' ').to_string();
+                if let Some(punctuation @ ('.' | '!' | '?')) = command.as_str().chars().last() {
+                    if prose && !result.ends_with(['.', '!', '?', ',', ';', ':']) {
+                        result.push(punctuation);
+                    }
+                }
             } else {
                 result.push_str(command.as_str());
             }
@@ -269,7 +276,30 @@ fn replay_commands(raw: &str) -> (String, Vec<(String, String)>) {
                 .rfind(['.', '!', '?', ';', ',', '\n'])
                 .map(|i| i + 1)
                 .unwrap_or(0);
+            // Refuse to truncate a literal, including a clause beginning inside
+            // a quoted sentence. The command itself may be outside the quote.
+            let removed = &result[boundary..];
+            if is_protected_literal_or_comment(&result, boundary)
+                || removed.contains(['"', '“', '”', '‘', '`'])
+                || removed
+                    .split_whitespace()
+                    .any(|word| word.starts_with('\''))
+            {
+                result.push_str(command.as_str());
+                end = command.end();
+                continue;
+            }
+            let sentence_start =
+                boundary == 0 || result[..boundary].ends_with(['.', '!', '?', '\n']);
             result.truncate(boundary);
+            if prose
+                && command.end() == raw.len()
+                && result.ends_with(',')
+                && command.as_str().trim_end().ends_with(['.', '!', '?'])
+            {
+                result.pop();
+                result.push('.');
+            }
             let mut kept = Vec::new();
             let mut kept_positions = Vec::new();
             for (correction, position) in corrections.into_iter().zip(correction_positions) {
@@ -280,14 +310,68 @@ fn replay_commands(raw: &str) -> (String, Vec<(String, String)>) {
             }
             corrections = kept;
             correction_positions = kept_positions;
-            if !result.is_empty() && !result.ends_with('\n') {
+            if !result.is_empty() && !result.ends_with('\n') && command.end() < raw.len() {
                 result.push(' ');
+            }
+            // Restore sentence case for prose only. Do not change identifiers
+            // or consume the first letter of a following command.
+            let tail = &raw[command.end()..];
+            let word = tail.split_whitespace().next().unwrap_or("");
+            if prose
+                && sentence_start
+                && word.chars().all(|ch| ch.is_ascii_lowercase())
+                && !matches!(word, "scratch" | "replace")
+                && !word.is_empty()
+            {
+                result.push(word.as_bytes()[0].to_ascii_uppercase() as char);
+                end = command.end() + 1;
+                continue;
             }
         }
         end = command.end();
     }
     result.push_str(&raw[end..]);
     (result, corrections)
+}
+
+/// Spoken-command words are content when the speaker is describing, quoting,
+/// or negating a command. Limit this check to the current sentence so earlier
+/// prose does not disable a later dictation command.
+fn is_command_discussion(text: &str, byte_index: usize) -> bool {
+    // A segment boundary can insert punctuation after "says".
+    let prefix =
+        text[..byte_index].trim_end_matches(|c: char| c.is_whitespace() || ".!?".contains(c));
+    let sentence_start = prefix
+        .rfind(['.', '!', '?', '\n'])
+        .map_or(0, |index| index + 1);
+    let tail = &prefix[sentence_start..];
+    static DISCUSSION: OnceLock<Regex> = OnceLock::new();
+    let pattern = DISCUSSION.get_or_init(|| {
+        Regex::new(
+            r"(?ix)\b(?:
+                (?:say|says|said|saying|type|typed|read|reads|write|writes|wrote|literally|
+                    quote[ds]?|discuss(?:es|ed|ing)?|phrase|words?|command|instruction|sentence|
+                    caption|contains?|mention(?:ed|s)?|called|labelled|named)
+                    (?:\s+(?:the|these|those|to|that|please|just|literally|words?|phrase|command)){0,3}
+                |don['’]t|do\s+not|never|not|cannot|can['’]t|shouldn['’]t|wouldn['’]t
+                |(?:should|could|would|will|might|must|can|please|to|let['’]s)
+            )[\s,:;–—-]*$",
+        ).unwrap()
+    });
+    if pattern.is_match(tail) {
+        return true;
+    }
+    static EXPLANATION: OnceLock<Regex> = OnceLock::new();
+    EXPLANATION.get_or_init(|| Regex::new(
+        r"(?i)^(?:scratch that|start numbered list|end list|next point)\s+(?:is|was|means|appears|refers|sounds|should be|used to be)\b"
+    ).unwrap()).is_match(&text[byte_index..])
+}
+
+fn is_literal_scratch_phrase(text: &str, byte_index: usize) -> bool {
+    static OBJECT: OnceLock<Regex> = OnceLock::new();
+    OBJECT.get_or_init(|| Regex::new(
+        r"(?i)^(?:itch|surface|coating|paint|finish|screen|glass|label|mark|spot|area|ticket|off|out)\b"
+    ).unwrap()).is_match(text[byte_index..].trim_start())
 }
 
 /// Command words inside source literals/comments are content, not controls.
@@ -322,11 +406,23 @@ fn is_protected_literal_or_comment(text: &str, byte_index: usize) -> bool {
             } else {
                 quote
             };
-        } else if c == '"' || c == '\'' {
-            if quote == Some(c) {
+        } else if matches!(c, '"' | '\'' | '“' | '”' | '‘' | '’') {
+            let closes = matches!(
+                (quote, c),
+                (Some('“'), '”') | (Some('‘'), '’') | (Some('"'), '"') | (Some('\''), '\'')
+            );
+            // A contraction inside a single-quoted literal does not close it.
+            if matches!(c, '\'' | '’')
+                && text[..i].ends_with(char::is_alphanumeric)
+                && text[i + width..].starts_with(char::is_alphanumeric)
+            {
+                i += width;
+                continue;
+            }
+            if closes {
                 quote = None;
             } else if quote.is_none()
-                && (c == '"'
+                && (matches!(c, '"' | '“' | '‘')
                     || !text[..i]
                         .chars()
                         .next_back()
@@ -354,7 +450,9 @@ fn format_numbered_list(text: &str) -> String {
     for captures in list_commands().captures_iter(text) {
         let command = captures.get(0).unwrap();
         result.push_str(&text[end..command.start()]);
-        if is_protected_literal_or_comment(text, command.start()) {
+        if is_protected_literal_or_comment(text, command.start())
+            || is_command_discussion(text, command.start())
+        {
             result.push_str(command.as_str());
         } else {
             match captures[1].to_ascii_lowercase().as_str() {
@@ -375,6 +473,10 @@ fn format_numbered_list(text: &str) -> String {
                     trim_spaces_end(&mut result);
                     result.push('\n');
                     point = 0;
+                    if text[command.end()..].trim() == "." {
+                        end = text.len();
+                        continue;
+                    }
                 }
                 _ => result.push_str(command.as_str()),
             }
@@ -533,6 +635,63 @@ mod tests {
             plain("First. Second. scratch that scratch that Third."),
             "Third."
         );
+        assert_eq!(plain("First. Second. scratch that"), "First.");
+        assert_eq!(
+            plain("Deploy the worker scratch that deploy the scheduler."),
+            "Deploy the scheduler."
+        );
+    }
+
+    #[test]
+    fn command_words_in_reported_speech_and_prose_are_literals() {
+        for text in [
+            "The error says scratch that when the token expires.",
+            "The docs said scratch that was the old command.",
+            "Type scratch that to clear the draft.",
+            "Read literally scratch that from the transcript.",
+            "The phrase replace blue with green is only an example.",
+            "Never replace blue with green in this example.",
+            "I need to scratch that itch before the review.",
+            "Polish the scratch that surface before painting.",
+        ] {
+            assert_eq!(plain(text), text, "unexpected command in {text:?}");
+        }
+
+        let text = "We shipped blue. The log says replace blue with green.";
+        assert_eq!(plain(text), text);
+        assert!(extract_corrections(text).is_empty());
+    }
+
+    #[test]
+    fn commands_respect_curly_quotes_comments_and_quoted_targets() {
+        let quoted = "The note says “scratch that” after the deploy.";
+        assert_eq!(plain(quoted), quoted);
+        let comment = "let color = \"blue\"; // replace blue with green";
+        let context = AppContext {
+            bundle_id: "com.todesktop.230313mzl4w4u92".into(),
+            window_title: "main.rs".into(),
+        };
+        assert_eq!(
+            TextEngine::default()
+                .process(comment, CleanupLevel::None, &context)
+                .text,
+            comment
+        );
+        let quoted_target = "The config says ‘blue’. replace blue with green.";
+        assert_eq!(plain(quoted_target), quoted_target);
+        assert!(extract_corrections(quoted_target).is_empty());
+    }
+
+    #[test]
+    fn successful_replace_preserves_terminator_and_following_prose() {
+        assert_eq!(
+            plain("The database is healthy replace database with primary cluster."),
+            "The primary cluster is healthy."
+        );
+        assert_eq!(
+            plain("The database is healthy replace database with primary cluster. Keep watching."),
+            "The primary cluster is healthy. Keep watching."
+        );
     }
 
     #[test]
@@ -578,6 +737,8 @@ mod tests {
             plain("Tasks: start numbered list ship it next point test it end list Thanks."),
             "Tasks:\n1. ship it\n2. test it\nThanks."
         );
+        let reported = "The transcript says start numbered list first next point second end list.";
+        assert_eq!(plain(reported), reported);
     }
 
     #[test]

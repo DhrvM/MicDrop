@@ -1,5 +1,6 @@
 use crate::{
     config::{self, Config},
+    notice,
     recovery::{self, Journal},
 };
 use anyhow::{Context, Result};
@@ -46,6 +47,9 @@ pub fn recognizer_options(config: &Config) -> RecognizerOptions {
 }
 
 pub fn api_key() -> Option<String> {
+    if config::stress_model().is_some() {
+        return None;
+    }
     std::env::var("OPENAI_API_KEY")
         .ok()
         .and_then(|value| crate::config::configured_api_key(&value))
@@ -171,7 +175,24 @@ fn live_status() -> String {
 const SPEAKING_RMS_THRESHOLD: f32 = 0.012;
 const SUCCESS_PHASE_DURATION: Duration = Duration::from_millis(750);
 
-fn ui_phase(state: &UiUpdate, ready: bool, cleaning: bool, success: bool) -> UiPhase {
+fn cleanup_notice(reason: &str) -> &'static str {
+    match reason {
+        "OpenAI cleanup returned HTTP 401" | "OpenAI cleanup returned HTTP 403" => {
+            "AI cleanup denied. Check your OpenAI key and project access."
+        }
+        "OpenAI cleanup returned HTTP 429" => {
+            "AI cleanup limit reached. Check your quota or try later."
+        }
+        "OpenAI cleanup deadline exceeded" => "AI cleanup timed out. Local edits kept.",
+        "OpenAI cleanup connection failed" => "AI cleanup offline. Check your connection.",
+        "OpenAI key is not configured; used local cleanup" => {
+            "To enable AI cleanup, set your OpenAI key with micdrop key set."
+        }
+        _ => "AI cleanup unavailable. Local edits kept.",
+    }
+}
+
+fn ui_phase(state: &UiUpdate, ready: bool, cleaning: bool, success: Option<UiPhase>) -> UiPhase {
     if state.error.is_some() {
         UiPhase::Error
     } else if state.recording {
@@ -188,10 +209,8 @@ fn ui_phase(state: &UiUpdate, ready: bool, cleaning: bool, success: bool) -> UiP
         } else {
             UiPhase::Transcribing
         }
-    } else if success {
-        UiPhase::Success
     } else {
-        UiPhase::Idle
+        success.unwrap_or(UiPhase::Idle)
     }
 }
 
@@ -204,7 +223,8 @@ pub fn launch(config: Config, config_path: PathBuf) -> Result<()> {
         .spawn(move || {
             if let Err(error) = control(config, config_path, actions_rx, ui_tx.clone()) {
                 let _ = ui_tx.send(UiUpdate {
-                    error: Some(format!("{error:#}")),
+                    phase: UiPhase::Error,
+                    error: Some(notice::describe(&format!("{error:#}"))),
                     ..Default::default()
                 });
             }
@@ -293,7 +313,7 @@ fn start_editor(
                         } else if let Some(ref editor) = remote {
                             editor.cleanup(&job.text, cleanup_level, &job.context).await
                         } else {
-                            EditOutcome { text: job.text.clone(), used_llm: false, fallback_reason: Some("OpenAI key is not configured; used local cleanup".into()), elapsed_ms: 0 }
+                            EditOutcome { text: job.text.clone(), used_llm: false, fallback_reason: config::stress_model().is_none().then(|| "OpenAI key is not configured; used local cleanup".into()), elapsed_ms: 0 }
                         }
                     };
                     tokio::select! {
@@ -486,7 +506,7 @@ fn control(
             last_permission_check = Instant::now();
             if platform::accessibility_granted(false) {
                 prompted_for_accessibility = false;
-                if state.error.as_deref() == Some(ACCESSIBILITY_GUIDANCE) {
+                if state.error.as_ref() == Some(&notice::describe(ACCESSIBILITY_GUIDANCE)) {
                     state.error = None;
                     state.transcript =
                         Some("Accessibility ready. Focus a text field and hold ⌃⌥Space.".into());
@@ -517,53 +537,70 @@ fn control(
                     return Ok(());
                 }
                 UserAction::Cancel => {
-                    if let Some(mut active) = session.take() {
-                        let _ = stop_session(&mut active, &work_queue);
-                        let restore_error = if active.live == LiveState::Active {
-                            platform::cancel_live_text(&active.target).err()
-                        } else {
-                            None
-                        };
-                        if active.live == LiveState::Active {
-                            if restore_error.is_some() {
-                                active.journal.disable_auto_retry()?;
-                            } else {
-                                active.journal.enable_auto_retry()?;
-                            }
-                        }
-                        active
-                            .journal
-                            .fail("Dictation cancelled; available for retry")?;
-                        if let Some(error) = restore_error {
-                            state.error = Some(format!(
-                                "Cancelled. The live draft may remain because restoration was unsafe: {error}. Use Copy to recover the transcript."
-                            ));
-                        }
-                    }
-                    if let Some(active) = session.as_ref() {
-                        work_queue.stop(active.generation);
-                    } else {
-                        work_queue.stop(generation);
-                    }
+                    let Some(mut active) = session.take() else {
+                        continue;
+                    };
+                    let _ = stop_session(&mut active, &work_queue);
+                    work_queue.stop(active.generation);
                     let _ = edit_tx.send(None);
+                    let mut unsafe_to_retry = active.live == LiveState::Blocked;
+                    if active.live == LiveState::Active {
+                        if platform::cancel_live_text(&active.target).is_err() {
+                            unsafe_to_retry = true;
+                            active.journal.disable_auto_retry()?;
+                        } else {
+                            active.journal.enable_auto_retry()?;
+                        }
+                    }
+                    active.journal.fail(if unsafe_to_retry {
+                        "Cancelled. A live draft may remain in the original field."
+                    } else {
+                        "Dictation cancelled"
+                    })?;
+                    let record = &active.journal.record;
+                    state.error = Some(if unsafe_to_retry {
+                        notice::delivery("live_accessibility", false, "A live draft may remain")
+                    } else if record.needs_retry() {
+                        platform::Notice {
+                            title: "Dictation cancelled".into(),
+                            body: "Audio saved. Focus a text field and choose Retry to transcribe it again.".into(),
+                            actions: notice::RETRY,
+                        }
+                    } else {
+                        platform::Notice {
+                            title: "Dictation cancelled".into(),
+                            body: "Hold the shortcut to start a new dictation.".into(),
+                            actions: 0,
+                        }
+                    });
                     state.recording = false;
                     state.busy = false;
                     state.rms = 0.0;
-                    if state.error.is_none() {
-                        state.error = Some("Cancelled. Audio is available for retry.".into());
-                    }
                 }
                 UserAction::Copy => {
-                    if !last_text.is_empty() {
-                        if let Err(error) = platform::copy_to_clipboard(&last_text) {
-                            state.error = Some(error.to_string());
-                        }
+                    if last_text.is_empty() {
+                        state.error = Some(platform::Notice {
+                            title: "Nothing to copy".into(),
+                            body: "Open History to look for a saved transcript.".into(),
+                            actions: notice::HISTORY,
+                        });
+                    } else if let Err(error) = platform::copy_to_clipboard(&last_text) {
+                        state.error = Some(notice::describe(&error.to_string()));
+                    } else if session.is_none() {
+                        state.error = None;
+                        state.transcript = Some("Paste the copied text where you need it.".into());
+                        success_until = Some((
+                            Instant::now() + Duration::from_millis(1200),
+                            UiPhase::Copied,
+                        ));
                     }
                 }
                 UserAction::SetOpacity(opacity) => {
                     config.overlay_opacity = opacity.clamp(0.2, 1.0);
                     if let Err(error) = config.save(&config_path) {
-                        state.error = Some(format!("Could not save opacity: {error}"));
+                        state.error = Some(notice::describe(&format!(
+                            "Could not save opacity: {error}"
+                        )));
                     }
                     state.opacity = Some(config.overlay_opacity);
                 }
@@ -571,7 +608,7 @@ fn control(
                     if let Err(error) =
                         platform::snapshot_focus().and_then(|target| platform::delete_word(&target))
                     {
-                        state.error = Some(error.to_string());
+                        state.error = Some(notice::describe(&error.to_string()));
                     }
                 }
                 UserAction::Toggle | UserAction::Stop if session.is_some() => {
@@ -708,7 +745,7 @@ fn control(
                             session = Some(active);
                         }
                         Err(error) => {
-                            state.error = Some(format!("{error:#}"));
+                            state.error = Some(notice::describe(&format!("{error:#}")));
                         }
                     }
                 }
@@ -821,18 +858,30 @@ fn control(
                     state.busy = false;
                     state.transcript = Some("Hold ⌃⌥Space to dictate; release to finish".into());
                     let saved = recovery::list(&recovery_dir)?;
-                    if saved.iter().any(|r| r.needs_retry()) {
-                        state.error = Some("An interrupted dictation was saved. Focus its destination and choose Retry.".into());
-                    } else if saved.iter().any(|r| {
-                        matches!(r.status.as_str(), "recording" | "processing" | "failed")
-                            && !r.auto_retry_allowed
-                    }) {
-                        state.error = Some("A live draft may remain in its field. Its audio was saved for recovery, but retry insertion is disabled.".into());
+                    // An old failed paste in History is not a new incident.
+                    // Only announce the latest interrupted session at startup.
+                    if let Some(row) = saved
+                        .first()
+                        .filter(|r| matches!(r.status.as_str(), "recording" | "processing"))
+                    {
+                        state.error = Some(if row.needs_retry() {
+                            platform::Notice {
+                                title: "Dictation interrupted".into(),
+                                body: "Audio saved. Focus a text field and choose Retry to finish transcribing.".into(),
+                                actions: notice::RETRY | notice::HISTORY,
+                            }
+                        } else {
+                            platform::Notice {
+                                title: "Dictation interrupted".into(),
+                                body: "Check the original field before copying any saved text from History.".into(),
+                                actions: notice::HISTORY,
+                            }
+                        });
                     }
                 }
                 SttEvent::Failed(error) => {
                     state.busy = false;
-                    state.error = Some(error);
+                    state.error = Some(notice::describe(&error));
                 }
                 SttEvent::Text {
                     generation: id,
@@ -848,6 +897,9 @@ fn control(
                                 if let Ok(transcript) = result {
                                     let mut partial = active.raw.clone();
                                     append_transcript(&mut partial, &transcript.text, 0);
+                                    if micdrop_text::hold_edit_preview(&partial, active.raw.len()) {
+                                        continue;
+                                    }
                                     let processed = text_engine.process(
                                         &partial,
                                         level(&config),
@@ -892,7 +944,8 @@ fn control(
                                                     active.live = LiveState::Blocked;
                                                     let _ = active.journal.disable_auto_retry();
                                                     state.transcript = Some("Automatic insertion paused. Use Copy to preserve the transcript.".into());
-                                                    state.error = Some(error.to_string());
+                                                    state.error =
+                                                        Some(notice::describe(&error.to_string()));
                                                 }
                                             }
                                         }
@@ -944,6 +997,14 @@ fn control(
                                     );
                                     active.revision += 1;
                                     active.last_segment_id = Some(segment_id);
+                                    if micdrop_text::hold_edit_preview(
+                                        &active.raw,
+                                        active.raw.len(),
+                                    ) {
+                                        active.journal.record.raw_text = active.raw.clone();
+                                        active.journal.persist()?;
+                                        continue;
+                                    }
                                     let processed = text_engine.process(
                                         &active.raw,
                                         level(&config),
@@ -982,7 +1043,8 @@ fn control(
                                                     active.live = LiveState::Blocked;
                                                     let _ = active.journal.disable_auto_retry();
                                                     state.transcript = Some("Automatic insertion paused. Use Copy to preserve the transcript.".into());
-                                                    state.error = Some(error.to_string());
+                                                    state.error =
+                                                        Some(notice::describe(&error.to_string()));
                                                 }
                                             }
                                         }
@@ -1013,7 +1075,7 @@ fn control(
             }
         }
         if let Some(error) = failure {
-            let mut reported_error = error.clone();
+            let mut reported_error = notice::describe(&error);
             if let Some(mut active) = session.take() {
                 let _ = stop_session(&mut active, &work_queue);
                 work_queue.stop(active.generation);
@@ -1030,7 +1092,15 @@ fn control(
                     }
                 };
                 active.journal.fail(&error)?;
-                reported_error = error;
+                reported_error = notice::describe(&error);
+                if active.journal.record.needs_retry() {
+                    reported_error.actions |= notice::RETRY;
+                } else {
+                    reported_error.actions &= !notice::RETRY;
+                }
+                if active.journal.record.final_text.is_empty() {
+                    reported_error.actions &= !notice::COPY;
+                }
             }
             work_queue.stop(generation);
             let _ = edit_tx.send(None);
@@ -1052,8 +1122,8 @@ fn control(
             let _ = edit_tx.send(Some(EditJob {
                 generation: active.generation,
                 revision: active.revision,
+                protected: processed.skip_remote_cleanup(),
                 text: processed.text,
-                protected: processed.snippet_expanded,
                 context: active.context.clone(),
             }));
         }
@@ -1143,24 +1213,36 @@ fn control(
                         }
                     }
                     active.journal.complete(&text, config.retain_audio)?;
-                    if let Some(id) = active.retry_source {
+                    // A silent retry must leave the original audio available.
+                    if let Some(id) = active.retry_source.filter(|_| !text.is_empty()) {
                         recovery::mark_recovered(&recovery_dir, &id, &text, config.retain_audio)?;
                     }
-                    state.error = warning;
+                    state.error = text
+                        .is_empty()
+                        .then(|| notice::describe("No speech detected"));
                 }
                 Err(error) => {
-                    let journal_error = active.journal.fail(error.to_string()).err();
-                    let recovery = if !active.journal.record.auto_retry_allowed {
-                        "Use Copy; automatic retry insertion is disabled."
-                    } else {
-                        "Use Copy or focus the field and Retry."
-                    };
-                    state.error = Some(format!(
-                        "Text delivery was not confirmed: {error}. {recovery}{}",
-                        journal_error
-                            .map(|error| format!(" Recovery update also failed: {error}"))
-                            .unwrap_or_default()
-                    ));
+                    let saved = active.journal.fail(error.to_string()).is_ok();
+                    let record = &active.journal.record;
+                    let method = record
+                        .delivery
+                        .as_ref()
+                        .map_or("none", |attempt| attempt.method.as_str());
+                    let mut problem =
+                        notice::delivery(method, saved && record.needs_retry(), &error.to_string());
+                    if !saved {
+                        problem.title = "Couldn’t save dictation".into();
+                        problem.body = "Check the field first. Copy the transcript now if anything is missing.".into();
+                        problem.actions = notice::COPY;
+                    }
+                    if text.is_empty() {
+                        problem = platform::Notice {
+                            title: "Check the original field".into(),
+                            body: "A partial draft may remain. Check it before starting a new dictation.".into(),
+                            actions: notice::HISTORY,
+                        };
+                    }
+                    state.error = Some(problem);
                 }
             }
             state.recording = false;
@@ -1173,9 +1255,20 @@ fn control(
                     final_write,
                     FinalWrite::ReplaceLive | FinalWrite::InjectFinal
                 );
-            success_until = verified.then(|| Instant::now() + SUCCESS_PHASE_DURATION);
+            success_until = verified.then(|| {
+                if warning.is_some() {
+                    (
+                        Instant::now() + Duration::from_secs(2),
+                        UiPhase::LocalSuccess,
+                    )
+                } else {
+                    (Instant::now() + SUCCESS_PHASE_DURATION, UiPhase::Success)
+                }
+            });
             state.transcript = Some(if text.is_empty() {
                 "No speech detected".into()
+            } else if let Some(reason) = warning.as_deref().filter(|_| verified) {
+                cleanup_notice(reason).into()
             } else if delivered && final_write == FinalWrite::ReplaceLive {
                 "Dictation complete in the focused field.".into()
             } else {
@@ -1187,7 +1280,9 @@ fn control(
                 &state,
                 ready,
                 session.as_ref().is_some_and(|s| s.cleanup_queued),
-                success_until.is_some_and(|until| Instant::now() < until),
+                success_until
+                    .filter(|(until, _)| Instant::now() < *until)
+                    .map(|(_, phase)| phase),
             );
             if ui.send(state.clone()).is_err() {
                 break;
@@ -1238,18 +1333,36 @@ mod tests {
             busy: true,
             ..Default::default()
         };
-        assert_eq!(ui_phase(&state, false, false, false), UiPhase::Loading);
-        assert_eq!(ui_phase(&state, true, false, false), UiPhase::Transcribing);
-        assert_eq!(ui_phase(&state, true, true, false), UiPhase::Cleaning);
+        assert_eq!(ui_phase(&state, false, false, None), UiPhase::Loading);
+        assert_eq!(ui_phase(&state, true, false, None), UiPhase::Transcribing);
+        assert_eq!(ui_phase(&state, true, true, None), UiPhase::Cleaning);
         state.busy = false;
         state.recording = true;
-        assert_eq!(ui_phase(&state, true, false, false), UiPhase::Listening);
+        assert_eq!(ui_phase(&state, true, false, None), UiPhase::Listening);
         state.rms = SPEAKING_RMS_THRESHOLD;
-        assert_eq!(ui_phase(&state, true, false, false), UiPhase::Speaking);
+        assert_eq!(ui_phase(&state, true, false, None), UiPhase::Speaking);
         state.recording = false;
-        assert_eq!(ui_phase(&state, true, false, true), UiPhase::Success);
-        state.error = Some("Unverified".into());
-        assert_eq!(ui_phase(&state, true, false, true), UiPhase::Error);
+        assert_eq!(
+            ui_phase(&state, true, false, Some(UiPhase::Success)),
+            UiPhase::Success
+        );
+        state.error = Some(notice::describe("Unverified"));
+        assert_eq!(
+            ui_phase(&state, true, false, Some(UiPhase::Success)),
+            UiPhase::Error
+        );
+    }
+
+    #[test]
+    fn local_cleanup_is_success_only_when_delivery_is_verified() {
+        let mut state = UiUpdate::default();
+        let local = Some(UiPhase::LocalSuccess);
+        assert_eq!(ui_phase(&state, true, false, local), UiPhase::LocalSuccess);
+        state.error = Some(notice::describe("Delivery unconfirmed"));
+        assert_eq!(ui_phase(&state, true, false, local), UiPhase::Error);
+        assert!(cleanup_notice("OpenAI cleanup returned HTTP 401").contains("key"));
+        assert!(cleanup_notice("OpenAI cleanup returned HTTP 429").contains("quota"));
+        assert!(!cleanup_notice("untrusted response content").contains("untrusted"));
     }
 
     #[test]

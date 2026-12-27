@@ -2,6 +2,8 @@ mod config;
 mod controller;
 mod delivery;
 mod instance;
+mod library;
+mod notice;
 mod preview;
 mod recording;
 mod recovery;
@@ -124,7 +126,7 @@ enum Command {
     /// Open the notch panel with sample states. Does not load speech models.
     Preview {
         /// Start at a named UI phase.
-        #[arg(long, value_parser = ["loading", "idle", "listening", "speaking", "transcribing", "cleaning", "success", "error"])]
+        #[arg(long, value_parser = ["loading", "idle", "listening", "speaking", "transcribing", "cleaning", "success", "local", "error"])]
         state: Option<String>,
         /// Cycle through all phases continuously.
         #[arg(long)]
@@ -252,6 +254,9 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
             Ok(())
+        }
+        Command::Key { .. } if config::stress_model().is_some() => {
+            bail!("The offline stress build does not manage API keys")
         }
         Command::Key { action } => {
             match action {
@@ -502,7 +507,7 @@ fn cleanup(
     remote: bool,
 ) -> Result<String> {
     let local = controller::engine(store)?.process(raw, controller::level(config), context);
-    if !remote || local.snippet_expanded || config.cleanup == "none" {
+    if !remote || local.skip_remote_cleanup() || config.cleanup == "none" {
         return Ok(local.text);
     }
     if let Some(editor) = controller::editor(config) {

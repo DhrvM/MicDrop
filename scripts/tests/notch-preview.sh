@@ -7,7 +7,7 @@ trap 'rm -rf -- "$scratch"' EXIT
 clang -fobjc-arc -fblocks -mmacosx-version-min=13.3 \
     "$root/crates/platform/tests/notch_preview.m" \
     "$root/crates/platform/native/notch/WaveformView.m" \
-    -framework AppKit -framework Carbon -o "$scratch/preview"
+    -framework AppKit -framework Carbon -framework AVFoundation -framework ApplicationServices -o "$scratch/preview"
 "$scratch/preview" 1
 "$scratch/preview" 2
 echo 'AppKit notch and no-notch previews passed'

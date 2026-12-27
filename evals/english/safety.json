@@ -1,0 +1,226 @@
+[
+  {
+    "id": "says_scratch",
+    "category": "literal",
+    "raw": "The technician says scratch that whenever the pump rattles, but the phrase is part of her explanation.",
+    "expected": "The technician says scratch that whenever the pump rattles, but the phrase is part of her explanation.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "said_replace",
+    "category": "literal",
+    "raw": "Mina said replace the gasket with a seal, then showed us the handwritten note from yesterday.",
+    "expected": "Mina said replace the gasket with a seal, then showed us the handwritten note from yesterday.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "phrase_word",
+    "category": "literal",
+    "raw": "The phrase start numbered list appears in the training guide, followed by a description of the old interface.",
+    "expected": "The phrase start numbered list appears in the training guide, followed by a description of the old interface.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "type_quote",
+    "category": "literal",
+    "raw": "Please type the words scratch that into the sample transcript exactly as shown.",
+    "expected": "Please type the words scratch that into the sample transcript exactly as shown.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "write_replace",
+    "category": "literal",
+    "raw": "Write replace copper with brass on the whiteboard so the apprentices can discuss the example.",
+    "expected": "Write replace copper with brass on the whiteboard so the apprentices can discuss the example.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "discussion_list",
+    "category": "literal",
+    "raw": "During discussion, the phrase end list refers to a marker in the archived parser notes.",
+    "expected": "During discussion, the phrase end list refers to a marker in the archived parser notes.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "scratch_itch",
+    "category": "prose",
+    "raw": "If the wool collar starts to bother you, scratch that itch gently and keep walking.",
+    "expected": "If the wool collar starts to bother you, scratch that itch gently and keep walking.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "scratch_surface",
+    "category": "prose",
+    "raw": "Scratch that surface lightly before applying the second coat of varnish.",
+    "expected": "Scratch that surface lightly before applying the second coat of varnish.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "negated_scratch",
+    "category": "prose",
+    "raw": "Do not scratch that line from the draft; the inspector needs to see the original wording.",
+    "expected": "Do not scratch that line from the draft; the inspector needs to see the original wording.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "curly_quoted_command",
+    "category": "literal",
+    "raw": "The transcript contains “scratch that” between two measurements from the pressure test.",
+    "expected": "The transcript contains “scratch that” between two measurements from the pressure test.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "quoted_target",
+    "category": "literal",
+    "raw": "The operator asked us to preserve the words “replace blue with green” in the audit record.",
+    "expected": "The operator asked us to preserve the words “replace blue with green” in the audit record.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "quote_literal",
+    "category": "literal",
+    "raw": "Put the literal phrase “start numbered list next point” in the test fixture.",
+    "expected": "Put the literal phrase “start numbered list next point” in the test fixture.",
+    "bundle_id": "com.todesktop.cursor",
+    "spoken": false
+  },
+  {
+    "id": "comment_literal",
+    "category": "literal",
+    "raw": "// The documentation example says scratch that but this comment stays intact",
+    "expected": "// The documentation example says scratch that but this comment stays intact",
+    "bundle_id": "com.todesktop.cursor",
+    "spoken": false
+  },
+  {
+    "id": "replace_prose_existing",
+    "category": "literal",
+    "raw": "The report already mentions copper, and the sentence replace copper with brass is a quotation from the meeting notes.",
+    "expected": "The report already mentions copper, and the sentence replace copper with brass is a quotation from the meeting notes.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "engineering_scratch",
+    "category": "prose",
+    "raw": "The engineer asked whether we should scratch that coating from the underside of the rotor before inspection.",
+    "expected": "The engineer asked whether we should scratch that coating from the underside of the rotor before inspection.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "science_replace",
+    "category": "prose",
+    "raw": "In the lab notes, replace the cloudy solution with a fresh sample is the caption beneath the photograph.",
+    "expected": "In the lab notes, replace the cloudy solution with a fresh sample is the caption beneath the photograph.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "law_list_discussion",
+    "category": "prose",
+    "raw": "The attorney explained that start numbered list was quoted from an old form, not an instruction for the clerk.",
+    "expected": "The attorney explained that start numbered list was quoted from an old form, not an instruction for the clerk.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "science_scratch_clause",
+    "category": "prose",
+    "raw": "The field report says scratch that sample label off only after the specimen has been photographed.",
+    "expected": "The field report says scratch that sample label off only after the specimen has been photographed.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "scratch_multiclause",
+    "category": "scratch",
+    "raw": "The valve is ready. Keep the gauge attached. Scratch that, remove the gauge before startup.",
+    "expected": "The valve is ready. Remove the gauge before startup.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "scratch_trailing",
+    "category": "scratch",
+    "raw": "Keep the signed copy. Send the duplicate to records. Scratch that.",
+    "expected": "Keep the signed copy.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "scratch_repeated_correction",
+    "category": "scratch",
+    "raw": "The trial starts at noon. Scratch that, scratch that, the trial starts at two.",
+    "expected": "The trial starts at two.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "scratch_asr_unpunctuated",
+    "category": "scratch",
+    "raw": "Record the inlet temperature scratch that record the outlet temperature",
+    "expected": "Record the outlet temperature",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "replace_existing_last",
+    "category": "replace",
+    "raw": "The blue cable is labeled. The blue cable is disconnected. Replace blue with amber.",
+    "expected": "The blue cable is labeled. The amber cable is disconnected.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "replace_multiword",
+    "category": "replace",
+    "raw": "The notice has an old hearing date. Replace an old hearing date with a revised hearing date.",
+    "expected": "The notice has a revised hearing date.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "replace_missing_target",
+    "category": "replace",
+    "raw": "The specimen is sealed. Replace bronze label with silver label.",
+    "expected": "The specimen is sealed. Replace bronze label with silver label.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "replace_consecutive",
+    "category": "replace",
+    "raw": "The draft says harbor. Replace harbor with inlet. Replace inlet with north inlet.",
+    "expected": "The draft says north inlet.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "scratch_clear_positive",
+    "category": "scratch",
+    "raw": "Cancel the inspection. Scratch that.",
+    "expected": "",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "scratch_engineering_positive",
+    "category": "scratch",
+    "raw": "Open the bypass. Record the pressure. Scratch that, close the bypass and record the pressure again.",
+    "expected": "Open the bypass. Close the bypass and record the pressure again.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  }
+]

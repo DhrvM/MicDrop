@@ -22,10 +22,25 @@ pub struct Config {
     pub local_summary_model: String,
 }
 
+// The stress bundle carries its own model and never shares the normal profile.
+// Resolve resources relative to the executable so Finder moves are harmless.
+pub fn stress_model() -> Option<&'static Path> {
+    static MODEL: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            let path = exe.parent()?.parent()?.join("Resources/MicDropStress");
+            path.is_dir().then_some(path)
+        })
+        .as_deref()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
-            model_dir: data_dir().join("models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"),
+            model_dir: stress_model().map(Path::to_owned).unwrap_or_else(|| {
+                data_dir().join("models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
+            }),
             backend: "parakeet".into(),
             language: None,
             threads: 4,
@@ -44,6 +59,11 @@ impl Default for Config {
 }
 
 pub fn data_dir() -> PathBuf {
+    if stress_model().is_some() {
+        return directories::BaseDirs::new()
+            .map(|dirs| dirs.data_dir().join("MicDrop Stress"))
+            .unwrap_or_else(|| PathBuf::from(".runtime-stress"));
+    }
     if let Some(path) = std::env::var_os("MICDROP_DATA_DIR") {
         return PathBuf::from(path);
     }
@@ -60,7 +80,8 @@ pub fn default_path() -> PathBuf {
 /// already set. Existing environment variables win. Only OPENAI_API_KEY is
 /// imported; arbitrary dotenv settings must not alter the process.
 pub fn load_project_env() {
-    if std::env::var_os("MICDROP_SKIP_DOTENV").is_some()
+    if stress_model().is_some()
+        || std::env::var_os("MICDROP_SKIP_DOTENV").is_some()
         || std::env::var_os("OPENAI_API_KEY").is_some()
     {
         return;

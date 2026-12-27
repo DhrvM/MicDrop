@@ -2,6 +2,17 @@
 #import "../native/notch/NotchController.m"
 #include <assert.h>
 
+// These standalone UI checks never open the user's local library.
+char *md_library(const char *request) { (void)request; abort(); }
+void md_library_free(char *response) { (void)response; abort(); }
+
+static int hotkeyActions[8];
+static int hotkeyActionCount;
+static void recordHotkey(void *context, int action, double value) {
+    (void)context; (void)value;
+    hotkeyActions[hotkeyActionCount++] = action;
+}
+
 @interface MDHeadlessDelegate : MDDelegate
 @property NSUInteger layouts;
 @end
@@ -19,16 +30,34 @@ int main(void) {
     @autoreleasepool {
         MDHeadlessDelegate *delegate = [MDHeadlessDelegate new];
         delegate.display = -1;
+        delegate.action = recordHotkey;
         assert([mdPhaseTitle(MDLoading) isEqualToString:@"Loading model…"]);
         assert(![mdPhaseTitle(MDTranscribing) isEqualToString:mdPhaseTitle(MDCleaning)]);
         activeDelegate = delegate;
+        assert(md_hotkeyTransition(delegate, YES) == 7);
+        assert(md_hotkeyTransition(delegate, YES) == 0); // Key repeat while held is ignored.
+        assert(md_hotkeyTransition(delegate, NO) == 8);
+        assert(md_hotkeyTransition(delegate, NO) == 0); // Stray duplicate release is ignored.
+        assert(md_hotkeyTransition(delegate, YES) == 7); // A second hold remains usable.
+        assert(md_hotkeyTransition(delegate, NO) == 8);
+        assert(md_hotkeyTransition(delegate, YES) == 7);
+        [delegate resetHotkeyState:nil]; // Sleep/wake recovery clears a lost key-up.
+        assert(md_hotkeyTransition(delegate, NO) == 0);
+        assert(md_hotkeyTransition(delegate, YES) == 7);
+        assert(md_hotkeyTransition(delegate, NO) == 8);
+        assert(hotkeyActionCount == 8);
+        assert(hotkeyActions[0] == 7 && hotkeyActions[1] == 8 && hotkeyActions[2] == 7 && hotkeyActions[3] == 8);
+        assert(hotkeyActions[4] == 7 && hotkeyActions[5] == 6 && hotkeyActions[6] == 7 && hotkeyActions[7] == 8);
+        delegate.action = NULL;
         MDUpdate update = {0};
         update.error = "Accessibility denied";
         md_update_ui(&update);
         assert(delegate.hasError && delegate.expanded);
+        NSUInteger initialLayouts = delegate.layouts;
         NSTimeInterval originalDeadline = delegate.errorUntil;
         for (int i = 0; i < 100; i++) md_update_ui(&update);
         assert(delegate.errorUntil == originalDeadline); // 50 ms refreshes cannot extend it.
+        assert(delegate.layouts == initialLayouts);
         delegate.errorUntil = mdMonotonicNow() - 1;
         md_update_ui(&update);
         assert(!delegate.hasError && !delegate.expanded);
@@ -67,6 +96,13 @@ int main(void) {
         update.phase = MDSuccess;
         md_update_ui(&update);
         assert(delegate.compact && delegate.expanded);
+        update.phase = MDLocalSuccess;
+        md_update_ui(&update);
+        assert(delegate.compact && delegate.expanded && !delegate.hasError);
+        assert([mdPhaseTitle(MDLocalSuccess) containsString:@"Local cleanup"]);
+        update.phase = MDCopied;
+        md_update_ui(&update);
+        assert(delegate.compact && delegate.expanded && !delegate.hasError);
         update.phase = MDSpeaking;
         update.recording = 1;
         update.rms = 0.09;

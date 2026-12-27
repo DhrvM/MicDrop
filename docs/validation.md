@@ -1,5 +1,12 @@
 # Validation report
 
+## Mac parity pass
+
+The [comparison plan](wispr-flow-parity.md) lists the outstanding paired trials. The Rust workspace passed 88 tests with local loopback allowed. The native panel, insertion predicate, AppKit library and both simulated notch layouts passed. Tests include abrupt process exit after saving live intent, mismatched recovery metadata, duplicate transcript previews, case-insensitive history search, literal multiline snippet storage, shortcut duplicates, sleep cancellation, and simulated microphone faults.
+
+A synthetic cleanup request returned HTTP 401. The local sentence survived unchanged. Successful live remote cleanup, physical Bluetooth switching, global hotkey delivery, application-specific AX mutation and single-step undo remain unverified. No direct product benchmark was run.
+
+
 ## October 17 reliability implementation
 
 See [implementation progress](implementation-progress.md) for scope, remaining work and test instructions. The workspace passes **75 tests**, strict Clippy and formatting. Offline model-installer fixtures pass. The release bundle builds and its local ad-hoc signature validates. No live microphone, Accessibility insertion or OpenAI request was exercised in this pass.
@@ -64,3 +71,29 @@ Reproduce:
 - OpenAI cleanup uses local mock HTTP tests. No live account request was made with the credential shared in chat; rotate that credential and configure it through `micdrop key set`.
 - Local Ollama summaries/action items require a separate installed model; no local summary model was available for an end-to-end quality test.
 - App is ad-hoc signed for local development, not notarized or tested on Intel Macs/macOS 13.3.
+
+## ChatGPT desktop insertion
+
+MicDrop uses one targeted Command-V on release for the ChatGPT and Codex
+desktop bundle IDs. This temporarily writes plain text to the general
+pasteboard. The prior items are restored unless clipboard ownership changes.
+History marks unconfirmed paste attempts as unverified and blocks replay.
+Browser tabs keep their existing insertion behavior.
+
+Run `scripts/tests/composer.sh` in a macOS desktop session. It exercises
+preview suppression, selected-text replacement, emoji, tabs and multiline
+text, multiple clipboard representations and concurrent copies on a private
+pasteboard. The fixture uses NSTextView. It cannot establish that a live
+ChatGPT composer accepted a real keyboard event.
+
+## Notch recovery messages
+
+The error preview uses the same unconfirmed paste notice as live dictation.
+Run `scripts/cargo.sh run --offline -- preview --state error --display notch`
+to inspect it without recording. For native snapshots, set MICDROP_SNAPSHOT_DIR
+to an existing directory when running scripts/tests/notch-preview.sh.
+
+The 0.1.3 checks cover a repeated refresh, a narrow panel, long instructions,
+permissions, the return to normal controls, clipboard feedback and dismissal.
+The Rust workspace passed 100 tests. The macOS preview uses synthetic delivery
+states and does not reproduce a live ChatGPT paste.

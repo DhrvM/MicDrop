@@ -1,0 +1,55 @@
+MicDrop Stress   /   Apple silicon   /   macOS 13.3 or later
+
+INSTALL
+1. Quit regular MicDrop first to use Control–Option–Space.
+2. Drag MicDrop Stress to Applications. Eject the disk image and open the
+   installed copy. It runs in the menu bar. This is a local test build.
+3. In Permissions & Shortcut, click Allow Microphone and Allow Accessibility.
+   Enable MicDrop Stress in System Settings. Both rows should say Allowed.
+4. With setup in front, hold and release the displayed shortcut to test it
+   without recording. Click Done and focus a disposable TextEdit document.
+   If regular MicDrop is open, use Control–Option–Shift–Space for Stress.
+   Quit regular MicDrop and click Retry Primary Shortcut to switch back.
+   Reopen Permissions & Shortcut from the menu bar at any time.
+
+DICTATE
+Hold the shortcut shown in the menu while speaking. Release to finish. Try the
+menu-bar Start and Stop controls for hands-free use. This build includes
+Parakeet v3 and runs local dictation and cleanup without an OpenAI key.
+Use synthetic sentences. Keep sensitive information out of test recordings.
+
+STRESS CHECKS
+• Repeat 100 holds, mixing quick taps, long pauses and rapid restarts.
+  Check for lost releases, duplicate text or a microphone that stays active.
+• Select text beside an emoji. Speak, cancel, then repeat and release.
+  Check selection restoration and what happens after one Undo.
+• Move the caret, type or switch apps mid-sentence. Check both documents
+  for unintended changes. Inspect the destination before using Copy.
+• Switch inputs and disconnect a Bluetooth mic mid-dictation. Check for a
+  clear alert and try a new session. Retry can recover captured audio only.
+• Add a dictionary entry and a multiline snippet. Say “insert snippet”
+  followed by its name. Check capitalization, whitespace and punctuation.
+• Quit during a test dictation and relaunch. Search Dictation History and
+  check for duplicate delivery. Repeat in Notes, a browser and your editor.
+
+REPORT
+Record app name and version, microphone, action, expected result, actual
+result, time and reproducibility. Recovery record.json contains first_preview_ms
+and stop_to_insert_ms when available. It also contains private transcript text.
+Share only redacted data. A release-to-insertion time is meaningful only for
+a verified delivery.
+
+TEST DATA
+Finder > Go > Go to Folder
+~/Library/Application Support/MicDrop Stress/
+
+This profile is separate from regular MicDrop. Transcripts and interrupted
+audio persist locally. Successful audio is removed by default. To uninstall,
+quit the test app and move it to Trash. Keep the profile until you are done
+reviewing test results. Removing the profile permanently discards that history.
+
+CHATGPT DESKTOP
+The desktop composer receives one paste on release. The draft stays out
+of the field while you speak. MicDrop temporarily uses the clipboard and
+restores it unless another copy has taken its place. It never presses Return.
+If verification fails, inspect the draft before copying from History.

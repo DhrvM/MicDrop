@@ -13,6 +13,8 @@ struct NativeUpdate {
     transcript: *const c_char,
     error: *const c_char,
     opacity: f64,
+    error_title: *const c_char,
+    error_actions: i32,
 }
 
 extern "C" {
@@ -132,7 +134,9 @@ extern "C" fn poll_callback(context: *mut c_void) {
             .transcript
             .as_deref()
             .and_then(|s| CString::new(s).ok());
-        let error = update.error.as_deref().and_then(|s| CString::new(s).ok());
+        let notice = update.error.as_ref();
+        let error = notice.and_then(|n| CString::new(n.body.as_str()).ok());
+        let title = notice.and_then(|n| CString::new(n.title.as_str()).ok());
         let native = NativeUpdate {
             phase: update.phase as i32,
             recording: i32::from(update.recording),
@@ -141,6 +145,8 @@ extern "C" fn poll_callback(context: *mut c_void) {
             rms: update.rms.clamp(0.0, 1.0),
             transcript: transcript.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
             error: error.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            error_title: title.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            error_actions: notice.map_or(0, |n| n.actions),
             opacity: update.opacity.map_or(-1.0, |v| v.clamp(0.25, 1.0)),
         };
         unsafe { md_update_ui(&native) };
@@ -264,6 +270,8 @@ pub fn deliver_text(target: &TargetSnapshot, value: &str) -> DeliveryReceipt {
             DeliveryMethod::UnicodeEvents,
         ),
         7 => (DeliveryOutcome::Verified, DeliveryMethod::UnicodeEvents),
+        8 => (DeliveryOutcome::Verified, DeliveryMethod::Paste),
+        9 => (DeliveryOutcome::AttemptedUnverified, DeliveryMethod::Paste),
         _ => (DeliveryOutcome::NotAttempted, DeliveryMethod::None),
     };
     DeliveryReceipt {

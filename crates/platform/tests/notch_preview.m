@@ -2,6 +2,10 @@
 #import "../native/notch/NotchController.m"
 #include <assert.h>
 
+// These standalone UI checks never open the user's local library.
+char *md_library(const char *request) { (void)request; abort(); }
+void md_library_free(char *response) { (void)response; abort(); }
+
 static void action(void *context, int code, double value) {
     if (code == 9 || code == 10) *(int *)context = code;
 }
@@ -19,12 +23,26 @@ static void snapshot(NSView *view, NSString *name) {
     assert(saved);
 }
 
+static void assertPreviewFits(MDDelegate *d) {
+    NSDictionary *attributes = @{NSFontAttributeName: d.preview.font ?: [NSFont systemFontOfSize:12]};
+    NSRect measured = [d.preview.stringValue boundingRectWithSize:NSMakeSize(d.preview.bounds.size.width, CGFLOAT_MAX)
+                                                          options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                                                       attributes:attributes];
+    assert(measured.size.height <= d.preview.bounds.size.height + 1.0);
+    assert(d.preview.lineBreakMode == NSLineBreakByWordWrapping);
+    assert(NSContainsRect(d.notchView.bounds, d.statusLabel.frame));
+    assert(NSMinY(d.statusLabel.frame) >= NSMaxY(d.preview.frame));
+    assert(!d.preview.cell.usesSingleLineMode);
+    assert(d.preview.cell.wraps);
+}
+
 static void pollPreview(void *context) {
     static int step;
     MDDelegate *d = activeDelegate;
     assert(!d.hotkey && !d.hotkeyHandler);
     MDUpdate update = {.phase = MDSpeaking, .recording = 1, .rms = 0.08,
         .elapsed_seconds = 16, .transcript = "A quiet morning in the city."};
+    if (step >= 3) { update.phase = MDError; update.recording = 0; }
     switch (step++) {
         case 0:
             d.hovered = NO;
@@ -68,12 +86,71 @@ static void pollPreview(void *context) {
             snapshot(d.notchView, @"success");
             update.phase = MDError;
             update.recording = 0;
-            update.error = "Simulated failure";
+            update.error = "MicDrop couldn’t confirm the paste. If the text is missing, click Copy and paste it with ⌘V.";
+            update.error_title = "Check your draft";
+            update.error_actions = 1 | 8;
             md_update_ui(&update);
             assert(!d.compact && d.hasError && !d.preview.hidden);
+            assert([d.statusLabel.stringValue isEqualToString:@"Check your draft"]);
+            assert([d.preview.stringValue isEqualToString:[NSString stringWithUTF8String:update.error]]);
+            assert(!d.clipboardButton.hidden && !d.historyErrorButton.hidden);
+            assert(d.retryButton.hidden && d.permissionsErrorButton.hidden && !d.dismissButton.hidden);
+            assertPreviewFits(d);
+            md_update_ui(&update); // A repeated refresh must preserve the specific title.
+            assert([d.statusLabel.stringValue isEqualToString:@"Check your draft"]);
+            snapshot(d.notchView, @"paste-not-confirmed");
+            break;
+        case 4:
+            update.error = "The destination did not confirm the paste. Check the field before trying again. If the text is missing, copy it and paste manually. Open Permissions & Shortcut if MicDrop cannot reach the destination.";
+            update.error_title = "Paste needs a check";
+            update.error_actions = 1 | 4 | 8;
+            md_update_ui(&update);
+            assert([d.statusLabel.stringValue isEqualToString:@"Paste needs a check"]);
+            assertPreviewFits(d);
+            assert(!d.clipboardButton.hidden && !d.permissionsErrorButton.hidden && !d.historyErrorButton.hidden);
+            assert(d.retryButton.hidden && !d.dismissButton.hidden);
+            snapshot(d.notchView, @"multiline-guidance");
+            break;
+        case 5:
+            d.previewWidth = 280;
+            update.error = "The destination did not confirm the paste. Check the field before trying again. If the text is missing, copy it and paste manually. Open Permissions & Shortcut if MicDrop cannot reach the destination.";
+            update.error_title = "Paste needs a check";
+            update.error_actions = 1 | 4 | 8;
+            md_update_ui(&update);
+            [d layoutNotchAnimated:NO];
+            assert(d.panel.frame.size.width <= 400 && d.preview.frame.size.width >= 248);
+            assertPreviewFits(d);
+            assert(NSContainsRect(d.notchView.bounds, d.preview.frame));
+            snapshot(d.notchView, @"narrow-error");
+            break;
+        case 6:
+            update.error = "Accessibility permission is required to type into another app. Enable MicDrop in System Settings, then try again.";
+            update.error_title = "Accessibility access needed";
+            update.error_actions = 4 | 8;
+            md_update_ui(&update);
+            assert([d.statusLabel.stringValue isEqualToString:@"Accessibility access needed"]);
+            assert(d.clipboardButton.hidden && d.retryButton.hidden);
+            assert(!d.permissionsErrorButton.hidden && !d.historyErrorButton.hidden && !d.dismissButton.hidden);
+            assertPreviewFits(d);
+            snapshot(d.notchView, @"permission-error");
+            [d noteHover:YES];
+            [d dismissError:nil];
+            md_update_ui(&update);
+            assert(!d.hasError && !d.expanded);
+            update.phase = MDCopied;
+            update.error = NULL;
+            md_update_ui(&update);
+            assert(d.expanded && d.compact && d.dismissButton.hidden && d.historyErrorButton.hidden);
+            assert(d.permissionsErrorButton.hidden && d.cancelButton.hidden);
             break;
         default:
-            snapshot(d.notchView, @"error");
+            update.error = NULL;
+            update.error_title = NULL;
+            update.error_actions = 0;
+            update.phase = MDIdle;
+            md_update_ui(&update);
+            assert(!d.hasError && !d.compact && d.statusLabel.hidden);
+            snapshot(d.notchView, @"error-cleared");
             [d quit:nil];
     }
 }

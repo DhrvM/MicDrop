@@ -25,6 +25,8 @@ enum {
     MD_DELIVERY_UNVERIFIED_UNICODE = 5,
     MD_DELIVERY_AMBIGUOUS_UNICODE = 6,
     MD_DELIVERY_VERIFIED_UNICODE = 7,
+    MD_DELIVERY_VERIFIED_PASTE = 8,
+    MD_DELIVERY_UNVERIFIED_PASTE = 9,
 };
 static const CFTimeInterval kMDAXTimeout = 0.75;
 void md_free(void *value) { free(value); }
@@ -62,6 +64,18 @@ static BOOL selectedRange(AXUIElementRef element, NSRange *range) {
     if (AXValueGetType(wrapped) != kAXValueCFRangeType || !AXValueGetValue(wrapped,kAXValueCFRangeType,&raw) || raw.location < 0 || raw.length < 0) return NO;
     *range = NSMakeRange((NSUInteger)raw.location,(NSUInteger)raw.length);
     return YES;
+}
+// AX text ranges use NSString's UTF-16 coordinate space. Keep this comparison
+// in one place so stale values and stale selections are rejected consistently.
+static BOOL md_textAndSelectionMatch(id value, NSString *expectedValue,
+                                     BOOL hasSelection, NSRange selection,
+                                     BOOL requireSelection, NSRange expectedSelection) {
+    return [value isKindOfClass:NSString.class] && expectedValue && [expectedValue isEqual:value]
+        && (!requireSelection || (hasSelection && NSEqualRanges(selection, expectedSelection)));
+}
+static BOOL md_replacementIsNoop(NSString *value, NSRange range, NSString *replacement) {
+    return value && replacement && NSMaxRange(range) <= value.length
+        && [[value substringWithRange:range] isEqualToString:replacement];
 }
 static BOOL secureElement(AXUIElementRef element) {
     NSString *role = attribute(element, kAXRoleAttribute);
@@ -143,7 +157,10 @@ static BOOL terminalTarget(NSString *bundle) {
     return [lower containsString:@"terminal"] || [lower containsString:@"iterm"] || [lower containsString:@"warp"] || [lower containsString:@"alacritty"] || [lower containsString:@"kitty"] || [lower containsString:@"ghostty"] || [lower containsString:@"wezterm"];
 }
 
+#import "ComposerPaste.inc"
+
 static BOOL liveAttributesSettable(MDTarget *target) {
+    if (mdComposerHost(target.bundle)) return NO;
     if (!target.originalValue || !target.hasSelection || terminalTarget(target.bundle)) return NO;
     Boolean textSettable = false, rangeSettable = false;
     AXError textResult = AXUIElementIsAttributeSettable(target.element, kAXSelectedTextAttribute, &textSettable);
@@ -163,16 +180,16 @@ static BOOL setSelectedRange(AXUIElementRef element, NSRange range) {
 static BOOL liveStateMatches(MDTarget *target) {
     if (!target.liveStarted) return NO;
     id value = attribute(target.element, kAXValueAttribute);
-    NSRange range;
-    return [value isKindOfClass:NSString.class] && [target.liveExpectedValue isEqual:value]
-        && selectedRange(target.element, &range) && NSEqualRanges(range, target.liveCaret);
+    NSRange range = NSMakeRange(0, 0);
+    BOOL hasRange = selectedRange(target.element, &range);
+    return md_textAndSelectionMatch(value, target.liveExpectedValue, hasRange, range, YES, target.liveCaret);
 }
 
 static BOOL verifyLiveWrite(MDTarget *target, NSString *expectedValue, NSRange caret, char **error) {
     id value = attribute(target.element, kAXValueAttribute);
-    NSRange actual;
-    if (![value isKindOfClass:NSString.class] || ![expectedValue isEqual:value]
-        || !selectedRange(target.element, &actual) || !NSEqualRanges(actual, caret)) {
+    NSRange actual = NSMakeRange(0, 0);
+    BOOL hasRange = selectedRange(target.element, &actual);
+    if (!md_textAndSelectionMatch(value, expectedValue, hasRange, actual, YES, caret)) {
         fail(error, @"The field changed while MicDrop was updating live text. Automatic insertion stopped; use Copy to preserve the transcript.");
         return NO;
     }
@@ -222,6 +239,20 @@ int md_replace_live_text(void *snapshot, const char *text, char **error) {
         }
         NSString *next = [expectedValue stringByReplacingCharactersInRange:replaceRange withString:string];
         NSRange caret = NSMakeRange(replaceRange.location + string.length, 0);
+        if (md_replacementIsNoop(expectedValue, replaceRange, string)) {
+            // A repeated preview already owns the caret. Collapse an initial
+            // matching selection without replacing text or adding an undo step.
+            if (!validateTarget(target, error)) return -1;
+            if (!target.liveStarted && !NSEqualRanges(target.selection, caret)
+                && !setSelectedRange(target.element, caret)) {
+                fail(error, @"Could not confirm the insertion point. Check the field before pasting.");
+                return -1;
+            }
+            if (!verifyLiveWrite(target, next, caret, error)) return -1;
+            target.liveStarted = YES;
+            target.liveRange = replaceRange;
+            return 1;
+        }
         if (!setSelectedRange(target.element, replaceRange)) {
             fail(error, @"The focused field would not select MicDrop's live text. Use Copy to preserve the transcript.");
             return -1;
@@ -277,12 +308,28 @@ int md_cancel_live_text(void *snapshot, char **error) {
             return 0;
         }
         id beforeRestore = attribute(target.element, kAXValueAttribute);
-        NSRange selectedBeforeRestore;
+        NSRange selectedBeforeRestore = NSMakeRange(0, 0);
+        BOOL hasSelectedBeforeRestore = selectedRange(target.element, &selectedBeforeRestore);
         if (!validateTarget(target, error)
-            || ![beforeRestore isKindOfClass:NSString.class] || ![target.liveExpectedValue isEqual:beforeRestore]
-            || !selectedRange(target.element, &selectedBeforeRestore) || !NSEqualRanges(selectedBeforeRestore, target.liveRange)) {
+            || !md_textAndSelectionMatch(beforeRestore, target.liveExpectedValue, hasSelectedBeforeRestore, selectedBeforeRestore, YES, target.liveRange)) {
             if (!error || !*error) fail(error, @"The text or cursor changed while cancellation was restoring text. Existing text was preserved; use Copy to recover the transcript.");
             return 0;
+        }
+        if ([target.originalValue isEqual:target.liveExpectedValue]) {
+            if (!setSelectedRange(target.element, target.selection)) {
+                fail(error, @"Could not safely restore the original selection. Existing text was preserved; use Copy to recover the transcript.");
+                return 0;
+            }
+            NSRange selection = NSMakeRange(0, 0);
+            BOOL hasSelection = selectedRange(target.element, &selection);
+            if (!md_textAndSelectionMatch(attribute(target.element, kAXValueAttribute), target.originalValue, hasSelection, selection, YES, target.selection)) {
+                fail(error, @"Could not verify restoration of the original selection. Existing text was preserved; use Copy to recover the transcript.");
+                return 0;
+            }
+            target.liveStarted = NO;
+            target.liveWriteAttempted = NO;
+            target.liveExpectedValue = nil;
+            return 1;
         }
         if (AXUIElementSetAttributeValue(target.element, kAXSelectedTextAttribute, (__bridge CFStringRef)target.originalSelectedText) != kAXErrorSuccess) {
             fail(error, @"Could not safely restore the original selection. Existing text was preserved; use Copy to recover the transcript.");
@@ -297,7 +344,7 @@ int md_cancel_live_text(void *snapshot, char **error) {
             fail(error, @"Could not safely restore the original selection. Existing text was preserved; use Copy to recover the transcript.");
             return 0;
         }
-        NSRange selection;
+        NSRange selection = NSMakeRange(0, 0);
         if (!selectedRange(target.element, &selection) || !NSEqualRanges(selection, target.selection)) {
             fail(error, @"Could not verify restoration of the original selection. Existing text was preserved; use Copy to recover the transcript.");
             return 0;
@@ -317,10 +364,10 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
         // A slow cleanup must not insert at a caret the user moved, or overwrite
         // manual edits made while the microphone was active. Compare only here,
         // before our own events begin to change the field.
-        NSRange selection;
+        NSRange selection = NSMakeRange(0, 0);
         BOOL hasSelection = selectedRange(target.element,&selection);
         id currentValue = attribute(target.element, kAXValueAttribute);
-        if ((target.hasSelection && (!hasSelection || !NSEqualRanges(selection,target.selection))) ||
+        if ((target.hasSelection && (!hasSelection || !NSEqualRanges(selection, target.selection))) ||
             (target.originalValue && ![target.originalValue isEqual:currentValue])) {
             fail(error, @"The text or cursor changed during dictation. Use Copy to insert the saved transcript."); return MD_DELIVERY_NOT_ATTEMPTED;
         }
@@ -331,8 +378,24 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
         NSMutableCharacterSet *controls = [NSCharacterSet.controlCharacterSet mutableCopy];
         [controls removeCharactersInString:@"\n\r\t"];
         if ([string rangeOfCharacterFromSet:controls].location != NSNotFound) { fail(error, @"Transcript contains unsupported control characters"); return MD_DELIVERY_COPY_REQUIRED; }
+        if (mdComposerHost(target.bundle)) return mdPasteComposer(target, string, error);
         Boolean settable = false;
         if (AXUIElementIsAttributeSettable(target.element, kAXSelectedTextAttribute, &settable) == kAXErrorSuccess && settable) {
+            if ([currentValue isKindOfClass:NSString.class] && hasSelection
+                && md_replacementIsNoop(currentValue, selection, string)) {
+                NSRange caret = NSMakeRange(NSMaxRange(selection), 0);
+                if (!setSelectedRange(target.element, caret)) {
+                    fail(error, @"The focused field changed while MicDrop was verifying insertion. Use Copy to preserve the transcript.");
+                    return MD_DELIVERY_AMBIGUOUS_AX;
+                }
+                if (!validateTarget(target, error)) return MD_DELIVERY_AMBIGUOUS_AX;
+                id after = attribute(target.element, kAXValueAttribute);
+                NSRange actual = NSMakeRange(0, 0);
+                if ([currentValue isEqual:after] && selectedRange(target.element, &actual)
+                    && NSEqualRanges(actual, caret)) return MD_DELIVERY_VERIFIED_AX;
+                fail(error, @"The focused field changed while MicDrop was verifying insertion. Use Copy to preserve the transcript.");
+                return MD_DELIVERY_AMBIGUOUS_AX;
+            }
             AXError result = AXUIElementSetAttributeValue(target.element, kAXSelectedTextAttribute, (__bridge CFStringRef)string);
             if (result == kAXErrorSuccess) {
                 if (!validateTarget(target, error)) return MD_DELIVERY_AMBIGUOUS_AX;
@@ -396,7 +459,18 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
 }
 int md_delete_word(void *snapshot, char **error) {
     @autoreleasepool {
-        if (!validateTarget((__bridge MDTarget *)snapshot, error)) return 0;
+        MDTarget *target = (__bridge MDTarget *)snapshot;
+        if (!validateTarget(target, error)) return 0;
+        NSRange selection = NSMakeRange(0, 0);
+        BOOL hasSelection = selectedRange(target.element, &selection);
+        id currentValue = attribute(target.element, kAXValueAttribute);
+        BOOL safe = target.liveStarted ? liveStateMatches(target)
+            : (target.hasSelection && target.originalValue && md_textAndSelectionMatch(currentValue, target.originalValue,
+                hasSelection, selection, YES, target.selection));
+        if (!safe) {
+            fail(error, @"The text or cursor changed during dictation. Use Copy to preserve the transcript.");
+            return 0;
+        }
         CGEventRef down = CGEventCreateKeyboardEvent(NULL, 51, true);
         CGEventRef up = CGEventCreateKeyboardEvent(NULL, 51, false);
         if (!down || !up) { if (down) CFRelease(down); if (up) CFRelease(up); fail(error, @"Could not create deletion event"); return 0; }

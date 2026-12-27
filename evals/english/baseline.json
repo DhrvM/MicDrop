@@ -1,0 +1,179 @@
+{
+  "parakeet": {
+    "model": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
+    "corpus_sha256": "eb0e7ea8ad076d418dba9bed4fb84cb9a3589e245ad829b7371488918243d611",
+    "commands_sha256": "a049a97c2a5c3f4338902812102697f77723c01ffa52a089f5f3e4a58d46d83a",
+    "wer": {
+      "wer": 0.02303030303030303,
+      "substitutions": 11,
+      "deletions": 3,
+      "insertions": 5,
+      "reference_words": 825,
+      "hypothesis_words": 827
+    },
+    "terms": {
+      "hits": 71,
+      "total": 73,
+      "recall": 0.9726027397260274,
+      "misses": [
+        {
+          "id": "en02",
+          "term": "new jersey bridge"
+        },
+        {
+          "id": "en17",
+          "term": "monthly instalments"
+        }
+      ]
+    },
+    "ordinary_edits": [],
+    "commands": {
+      "exact_text": 25,
+      "total_text": 26,
+      "exact_spoken": 6,
+      "spoken_words_match": 11,
+      "total_spoken": 22
+    },
+    "text_failures": [
+      "scratch_end"
+    ],
+    "spoken_failures": [
+      "scratch_single",
+      "scratch_repeated",
+      "scratch_partial_backtrack",
+      "replace_last",
+      "replace_phrase",
+      "replace_no_match",
+      "numbered_list",
+      "camel_case",
+      "snake_case",
+      "file_tag",
+      "dictionary_mapping",
+      "fillers",
+      "quoted_scratch_literal",
+      "terminal_words",
+      "scratch_end",
+      "replace_last_occurrence"
+    ],
+    "reader_errors": {
+      "en01": 0,
+      "en02": 1,
+      "en03": 0,
+      "en04": 0,
+      "en05": 0,
+      "en06": 1,
+      "en07": 3,
+      "en08": 0,
+      "en09": 2,
+      "en10": 1,
+      "en11": 1,
+      "en12": 0,
+      "en13": 0,
+      "en14": 0,
+      "en15": 0,
+      "en16": 2,
+      "en17": 1,
+      "en18": 0,
+      "en19": 0,
+      "en20": 1,
+      "en21": 0,
+      "en22": 0,
+      "en23": 1,
+      "en24": 0,
+      "en25": 0,
+      "en26": 2,
+      "en27": 1,
+      "en28": 1,
+      "en29": 1,
+      "en30": 0
+    }
+  },
+  "whisper": {
+    "model": "sherpa-onnx-whisper-turbo",
+    "corpus_sha256": "eb0e7ea8ad076d418dba9bed4fb84cb9a3589e245ad829b7371488918243d611",
+    "commands_sha256": "a049a97c2a5c3f4338902812102697f77723c01ffa52a089f5f3e4a58d46d83a",
+    "wer": {
+      "wer": 0.027878787878787878,
+      "substitutions": 17,
+      "deletions": 5,
+      "insertions": 1,
+      "reference_words": 825,
+      "hypothesis_words": 821
+    },
+    "terms": {
+      "hits": 71,
+      "total": 73,
+      "recall": 0.9726027397260274,
+      "misses": [
+        {
+          "id": "en17",
+          "term": "monthly instalments"
+        },
+        {
+          "id": "en21",
+          "term": "thirty six"
+        }
+      ]
+    },
+    "ordinary_edits": [],
+    "commands": {
+      "exact_text": 25,
+      "total_text": 26,
+      "exact_spoken": 7,
+      "spoken_words_match": 13,
+      "total_spoken": 22
+    },
+    "text_failures": [
+      "scratch_end"
+    ],
+    "spoken_failures": [
+      "scratch_single",
+      "scratch_partial_backtrack",
+      "replace_last",
+      "replace_phrase",
+      "replace_no_match",
+      "numbered_list",
+      "camel_case",
+      "snake_case",
+      "file_tag",
+      "dictionary_mapping",
+      "fillers",
+      "quoted_scratch_literal",
+      "terminal_words",
+      "filler_removal",
+      "scratch_end"
+    ],
+    "reader_errors": {
+      "en01": 0,
+      "en02": 1,
+      "en03": 0,
+      "en04": 2,
+      "en05": 0,
+      "en06": 1,
+      "en07": 3,
+      "en08": 0,
+      "en09": 1,
+      "en10": 1,
+      "en11": 1,
+      "en12": 0,
+      "en13": 1,
+      "en14": 0,
+      "en15": 0,
+      "en16": 2,
+      "en17": 1,
+      "en18": 0,
+      "en19": 0,
+      "en20": 1,
+      "en21": 2,
+      "en22": 0,
+      "en23": 1,
+      "en24": 0,
+      "en25": 1,
+      "en26": 3,
+      "en27": 0,
+      "en28": 0,
+      "en29": 1,
+      "en30": 0
+    }
+  }
+}

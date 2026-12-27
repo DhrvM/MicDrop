@@ -3,7 +3,7 @@
 
 // Keep in sync with UiPhase and NativeUpdate in the Rust bridge.
 typedef enum {
-    MDIdle, MDLoading, MDListening, MDSpeaking, MDTranscribing, MDCleaning, MDSuccess, MDError
+    MDIdle, MDLoading, MDListening, MDSpeaking, MDTranscribing, MDCleaning, MDSuccess, MDError, MDLocalSuccess, MDCopied
 } MDPhase;
 
 static inline NSString *mdPhaseTitle(MDPhase phase) {
@@ -14,6 +14,8 @@ static inline NSString *mdPhaseTitle(MDPhase phase) {
         case MDTranscribing: return @"Transcribing…";
         case MDCleaning: return @"Cleaning up…";
         case MDSuccess: return @"✓ Inserted";
+        case MDLocalSuccess: return @"✓ Inserted · Local cleanup";
+        case MDCopied: return @"✓ Transcript copied";
         case MDError: return @"Needs attention";
         default: return @"Ready";
     }
@@ -30,4 +32,7 @@ typedef struct {
     const char *transcript;
     const char *error;
     double opacity;
+    const char *error_title;
+    int error_actions; // Copy 1, Retry 2, Permissions 4, History 8
+
 } MDUpdate;

@@ -84,11 +84,14 @@ static NSColor *mdPureBlack(void) {
 @property CGFloat cornerRadius;
 @end
 
+#import "Permissions.inc"
+
 @interface MDDelegate : NSObject <NSApplicationDelegate>
 @property void *context;
 @property MDAction action;
 @property MDPoll poll;
 @property (strong) NSStatusItem *statusItem;
+@property (strong) NSMutableDictionary<NSString *, NSWindowController *> *libraryWindows;
 @property (strong) MDPanel *panel;
 @property (strong) MDPanel *wingPanel;
 @property (strong) MDWingView *wingView;
@@ -103,6 +106,9 @@ static NSColor *mdPureBlack(void) {
 @property (strong) NSButton *clipboardButton;
 @property (strong) NSButton *retryButton;
 @property (strong) NSButton *cancelButton;
+@property (strong) NSButton *dismissButton;
+@property (strong) NSButton *historyErrorButton;
+@property (strong) NSButton *permissionsErrorButton;
 @property (strong) NSTimer *pollTimer;
 @property (strong) NSTimer *cursorTimer;
 @property BOOL hovered;
@@ -114,6 +120,8 @@ static NSColor *mdPureBlack(void) {
 @property BOOL busy;
 @property BOOL hasError;
 @property (copy) NSString *errorMessage;
+@property (copy) NSString *errorTitle;
+@property uint32_t errorActions;
 @property NSTimeInterval errorUntil;
 @property BOOL errorDismissed;
 @property BOOL manuallyShown;
@@ -121,6 +129,13 @@ static NSColor *mdPureBlack(void) {
 @property BOOL chromeHidden;
 @property EventHotKeyRef hotkey;
 @property EventHandlerRef hotkeyHandler;
+@property BOOL hotkeyDown;
+@property BOOL testingKey;
+@property (strong) MDPermissions *setup;
+@property (strong) NSMenuItem *setupItem;
+@property (copy) NSString *shortcut;
+- (void)showSetup:(id)sender;
+- (void)registerShortcut:(id)sender;
 @property BOOL recording;
 @property MDPhase phase;
 @property int display;
@@ -135,7 +150,10 @@ static NSColor *mdPureBlack(void) {
 - (void)setCursorIndicatorVisible:(BOOL)visible;
 - (void)toggle:(id)sender;
 - (void)noteAction:(int)action;
+- (void)resetHotkeyState:(NSNotification *)notification;
 @end
+
+#import "LibraryManager.inc"
 
 @implementation MDNotchView
 - (BOOL)isOpaque { return NO; }
@@ -209,15 +227,39 @@ static void md_noteAction(id delegate, int action) {
     [delegate noteAction:action];
 }
 
+static int md_hotkeyTransition(MDDelegate *delegate, BOOL pressed) {
+    if (!delegate) return 0;
+    if (pressed) {
+        if (delegate.hotkeyDown) return 0;
+        delegate.hotkeyDown = YES;
+    } else {
+        if (!delegate.hotkeyDown) return 0;
+        delegate.hotkeyDown = NO;
+    }
+    if (pressed && delegate.setup && !delegate.recording) {
+        [delegate.setup refresh];
+        delegate.testingKey = delegate.setup.window.isKeyWindow || !delegate.setup.ready;
+        if (!delegate.setup.ready) [delegate showSetup:nil];
+    }
+    if (delegate.testingKey) {
+        delegate.setup.keyStatus.stringValue = [delegate.shortcut stringByAppendingString:
+            pressed ? @" · Press detected" : @" · Press and release detected"];
+        if (!pressed) delegate.testingKey = NO;
+        return 0;
+    }
+    int action = pressed ? 7 : 8;
+    md_noteAction(delegate, action);
+    if (delegate.action) delegate.action(delegate.context, action, 0);
+    return action;
+}
+
 static OSStatus hotkeyHandler(EventHandlerCallRef next, EventRef event, void *context) {
     (void)next;
     EventHotKeyID identifier;
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(identifier), NULL, &identifier) != noErr) return eventNotHandledErr;
     if (identifier.signature != 'MDrp' || identifier.id != 1) return eventNotHandledErr;
     MDDelegate *delegate = (__bridge MDDelegate *)context;
-    int action = GetEventKind(event) == kEventHotKeyReleased ? 8 : 7;
-    md_noteAction(delegate, action);
-    if (delegate.action) delegate.action(delegate.context, action, 0);
+    md_hotkeyTransition(delegate, GetEventKind(event) != kEventHotKeyReleased);
     return noErr;
 }
 
@@ -235,6 +277,16 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
 }
 
 @implementation MDDelegate
+- (void)resetHotkeyState:(NSNotification *)notification {
+    (void)notification;
+    // A key-up can disappear during sleep. Cancel once to release capture
+    // without posting a transcript into whichever app receives focus on wake.
+    if (self.hotkeyDown) {
+        self.hotkeyDown = NO;
+        if (!self.testingKey && self.action) self.action(self.context, 6, 0);
+        self.testingKey = NO;
+    }
+}
 // This window alone accepts keys. Neither the HUD nor production app monitors typing.
 - (void)openPlayground {
     self.playground = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 320, 124)
@@ -273,6 +325,49 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     self.chromeHidden = NO;
     [self layoutNotchAnimated:NO];
 }
+- (void)showSetup:(id)sender {
+    [self.setup refresh];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.setup.window makeKeyAndOrderFront:nil];
+}
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)app hasVisibleWindows:(BOOL)visible {
+    if (self.setup) [self showSetup:nil];
+    return YES;
+}
+- (void)registerShortcut:(id)sender {
+    if (self.hotkeyDown) return;
+    if (self.hotkey) { UnregisterEventHotKey(self.hotkey); self.hotkey = NULL; }
+    OSStatus status = noErr;
+    if (!self.hotkeyHandler) {
+        EventTypeSpec types[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
+        EventHandlerRef handler = NULL;
+        status = InstallApplicationEventHandler(hotkeyHandler, 2, types, (__bridge void *)self, &handler);
+        if (status == noErr) self.hotkeyHandler = handler;
+    }
+    BOOL stress = [NSBundle.mainBundle.bundleIdentifier isEqual:@"com.bombaylabs.micdrop.stress"];
+    BOOL otherRunning = stress && [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.bombaylabs.micdrop"].count > 0;
+    self.shortcut = nil;
+    if (self.hotkeyHandler) {
+        for (int alt = otherRunning ? 1 : 0; alt <= 1; alt++) {
+            EventHotKeyRef key = NULL;
+            status = RegisterEventHotKey(kVK_Space, controlKey | optionKey | (alt ? shiftKey : 0),
+                (EventHotKeyID){'MDrp', 1}, GetApplicationEventTarget(), kEventHotKeyExclusive, &key);
+            if (status == noErr) {
+                self.hotkey = key;
+                self.shortcut = alt ? @"⌃⌥⇧Space" : @"⌃⌥Space";
+                break;
+            }
+        }
+    }
+    BOOL alternate = [self.shortcut isEqual:@"⌃⌥⇧Space"];
+    NSString *message = self.hotkey ? (alternate ? @"Control + Option + Shift + Space" : @"Control + Option + Space") :
+        [NSString stringWithFormat:@"Unavailable (macOS %d). Use Start / stop dictation in the menu.", (int)status];
+    self.setup.keyStatus.stringValue = alternate ? [message stringByAppendingString:
+        otherRunning ? @"\nRegular MicDrop is open." : @"\nThe usual shortcut is in use."] : message;
+    self.setupItem.title = [NSString stringWithFormat:@"Permissions & Shortcut…   %@", self.shortcut ?: @"Unavailable"];
+    self.statusItem.button.toolTip = [NSString stringWithFormat:@"%@ · %@", self.setup.appName, message];
+    self.setup.retryButton.title = alternate ? @"Retry Primary Shortcut" : @"Retry Shortcut";
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)notification {
     (void)notification;
     self.statusItem = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
@@ -280,6 +375,15 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     self.statusItem.button.imagePosition = NSImageOnly;
     self.statusItem.button.toolTip = self.display >= 0 ? @"MicDrop Preview" : @"MicDrop · Hold ⌃⌥Space to dictate; release to finish";
     NSMenu *menu = [[NSMenu alloc] initWithTitle:@"MicDrop"];
+    if (self.display < 0) {
+        self.setup = [MDPermissions new];
+        self.setup.retryButton.target = self;
+        self.setup.retryButton.action = @selector(registerShortcut:);
+        self.setupItem = [menu addItemWithTitle:@"Permissions & Shortcut…" action:@selector(showSetup:) keyEquivalent:@""];
+        self.setupItem.target = self;
+        [menu addItem:[NSMenuItem separatorItem]];
+        [self registerShortcut:nil];
+    }
     NSMenuItem *toggle = [[NSMenuItem alloc] initWithTitle:@"Start / stop dictation" action:@selector(toggle:) keyEquivalent:@""];
     toggle.target = self;
     [menu addItem:toggle];
@@ -298,6 +402,28 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     NSMenuItem *deleteWord = [[NSMenuItem alloc] initWithTitle:@"Delete previous word" action:@selector(deleteWord:) keyEquivalent:@""];
     deleteWord.target = self;
     [menu addItem:deleteWord];
+    [menu addItem:[NSMenuItem separatorItem]];
+    if (self.display < 0) {
+        // Accessory apps have no default Edit menu to route keyboard shortcuts.
+        NSMenu *main = [NSMenu new];
+        NSMenu *edit = [[NSMenu alloc] initWithTitle:@"Edit"];
+        [edit addItemWithTitle:@"Undo" action:@selector(undo:) keyEquivalent:@"z"];
+        [edit addItemWithTitle:@"Redo" action:@selector(redo:) keyEquivalent:@"Z"];
+        [edit addItemWithTitle:@"Cut" action:@selector(cut:) keyEquivalent:@"x"];
+        [edit addItemWithTitle:@"Copy" action:@selector(copy:) keyEquivalent:@"c"];
+        [edit addItemWithTitle:@"Paste" action:@selector(paste:) keyEquivalent:@"v"];
+        [edit addItemWithTitle:@"Select All" action:@selector(selectAll:) keyEquivalent:@"a"];
+        [edit addItemWithTitle:@"Close" action:@selector(performClose:) keyEquivalent:@"w"];
+        [main addItemWithTitle:@"Edit" action:nil keyEquivalent:@""].submenu = edit;
+        NSApp.mainMenu = main;
+        self.libraryWindows = [NSMutableDictionary dictionary];
+        for (NSArray *entry in @[@[@"Dictionary…", @"dictionary"], @[@"Snippets…", @"snippet"],
+                                 @[@"Dictation History…", @"history"]]) {
+            NSMenuItem *item = [menu addItemWithTitle:entry[0] action:@selector(showLibrary:) keyEquivalent:@""];
+            item.target = self;
+            item.representedObject = entry[1];
+        }
+    }
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"Quit MicDrop" action:@selector(quit:) keyEquivalent:@"q"];
     quit.target = self;
@@ -367,21 +493,33 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     self.timerLabel.alignment = NSTextAlignmentRight;
     self.timerLabel.font = [NSFont monospacedDigitSystemFontOfSize:13 weight:NSFontWeightRegular];
     self.timerLabel.textColor = NSColor.whiteColor;
-    self.preview = label(@"Hover the notch, or hold ⌃⌥Space.", NSZeroRect, 12);
-    self.preview.maximumNumberOfLines = 3;
-    self.preview.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.preview = [MDPassLabel wrappingLabelWithString:@""];
+    self.preview.font = [NSFont systemFontOfSize:13];
+    self.preview.maximumNumberOfLines = 0;
+    self.preview.lineBreakMode = NSLineBreakByWordWrapping;
     self.preview.textColor = [NSColor colorWithWhite:1 alpha:0.72];
     self.toggleButton = button(@"Start", NSZeroRect, self, @selector(toggle:));
     self.clipboardButton = button(@"Copy", NSZeroRect, self, @selector(copy:));
     self.retryButton = button(@"Retry", NSZeroRect, self, @selector(retry:));
     self.cancelButton = button(@"Cancel", NSZeroRect, self, @selector(cancel:));
+    self.dismissButton = button(@"Dismiss", NSZeroRect, self, @selector(dismissError:));
+    self.historyErrorButton = button(@"History", NSZeroRect, self, @selector(openHistory:));
+    self.permissionsErrorButton = button(@"Permissions", NSZeroRect, self, @selector(showSetup:));
     [self.wingView addSubview:self.logoView];
-    for (NSView *view in @[self.statusLabel, self.timerLabel, self.preview, self.toggleButton, self.clipboardButton, self.retryButton, self.cancelButton]) {
+    for (NSView *view in @[self.statusLabel, self.timerLabel, self.preview, self.toggleButton, self.clipboardButton, self.retryButton, self.cancelButton, self.dismissButton, self.historyErrorButton, self.permissionsErrorButton]) {
         [self.notchView addSubview:view];
     }
     [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(screenChanged:) name:NSApplicationDidChangeScreenParametersNotification object:nil];
     [self layoutNotchAnimated:NO];
     if (self.display >= 0) [self openPlayground];
+    else {
+        [self.setup refresh];
+        NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+        if (![defaults boolForKey:@"ShownPermissionsSetupV1"] || !self.setup.ready || ![self.shortcut isEqual:@"⌃⌥Space"]) {
+            [self showSetup:nil];
+            [defaults setBool:YES forKey:@"ShownPermissionsSetupV1"];
+        }
+    }
     self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.05 target:self selector:@selector(tick:) userInfo:nil repeats:YES];
     [[NSRunLoop mainRunLoop] addTimer:self.pollTimer forMode:NSRunLoopCommonModes];
     self.cursorTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 30.0 target:self selector:@selector(updateCursorIndicator:) userInfo:nil repeats:YES];
@@ -406,13 +544,14 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     if (!inside && [self pointerInsideNotchChrome]) return;
     if (self.hovered == inside) return;
     self.hovered = inside;
+
     [self layoutNotchAnimated:YES];
 }
 - (BOOL)wantsDetails {
     return self.manuallyShown || self.hovered || self.hasError;
 }
 - (BOOL)wantsPanel {
-    return !self.chromeHidden && (self.wantsDetails || self.recording || self.busy || self.phase == MDSuccess);
+    return !self.chromeHidden && (self.wantsDetails || self.recording || self.busy || self.phase == MDSuccess || self.phase == MDLocalSuccess || self.phase == MDCopied);
 }
 - (void)layoutNotchAnimated:(BOOL)animated {
     NSScreen *screen = [self notchScreen];
@@ -441,7 +580,7 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     }
     if (self.display == 2) fused = YES;
     BOOL open = self.expanded;
-    if (open && self.errorMessage.length && !self.hasError) {
+    if (open && self.errorMessage.length && !self.errorDismissed && !self.hasError) {
         self.preview.stringValue = self.errorMessage;
         self.preview.textColor = [NSColor colorWithWhite:1 alpha:0.72];
     }
@@ -482,21 +621,74 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     self.toggleButton.hidden = !details;
     self.clipboardButton.hidden = !details;
     self.retryButton.hidden = !details;
-    self.cancelButton.hidden = !details;
+    BOOL errorPanel = details && self.errorMessage.length > 0 && !self.errorDismissed;
+    self.cancelButton.hidden = !details || errorPanel;
+    self.dismissButton.hidden = !errorPanel;
+    self.historyErrorButton.hidden = YES;
+    self.permissionsErrorButton.hidden = YES;
     CGFloat panelWidth = self.compact ? (fused ? MAX(232, notchWidth + 2 * ear) : 254)
                                       : (self.previewWidth ?: MDExpandedWidth);
+    if (errorPanel) panelWidth = MIN(400, MAX(280, panelWidth));
     CGFloat panelHeight = self.compact ? MDCompactHeight : MDExpandedHeight;
-    CGFloat headerY = self.compact ? 9 : panelHeight - 34;
     CGFloat leading = fused ? 16 : 52;
-    if (!fused) self.logoView.frame = NSMakeRect(11, headerY - 3, 34, 26);
-    self.statusLabel.frame = NSMakeRect(leading, headerY, panelWidth - leading - 90, 20);
-    self.timerLabel.frame = NSMakeRect(panelWidth - 86, headerY, 70, 20);
-    self.preview.frame = NSMakeRect(16, 48, panelWidth - 32, 58);
-    CGFloat width = (panelWidth - 42) / 4;
-    NSUInteger index = 0;
-    for (NSButton *button in @[self.toggleButton, self.clipboardButton, self.retryButton, self.cancelButton]) {
-        button.frame = NSMakeRect(12 + index++ * (width + 6), 12, width, 28);
+    self.statusLabel.font = [NSFont systemFontOfSize:errorPanel ? 14 : 13
+                                             weight:errorPanel ? NSFontWeightSemibold : NSFontWeightMedium];
+    self.preview.cell.usesSingleLineMode = !errorPanel;
+    self.preview.cell.wraps = errorPanel;
+    self.preview.cell.scrollable = NO;
+    CGFloat previewWidth = panelWidth - 32;
+    CGFloat previewY = 48;
+    CGFloat previewHeight = 58;
+    if (errorPanel) {
+        self.statusLabel.stringValue = self.errorTitle.length ? self.errorTitle : @"Needs attention";
+        self.preview.stringValue = self.errorMessage;
+        self.preview.lineBreakMode = NSLineBreakByWordWrapping;
+        NSDictionary *attrs = @{ NSFontAttributeName: self.preview.font ?: [NSFont systemFontOfSize:12] };
+        NSRect measured = [self.errorMessage boundingRectWithSize:NSMakeSize(previewWidth - 6, CGFLOAT_MAX)
+                                                          options:NSStringDrawingUsesLineFragmentOrigin | NSStringDrawingUsesFontLeading
+                                                       attributes:attrs];
+        previewHeight = MAX(36, ceil(measured.size.height) + 5);
+        CGFloat actionsY = 12;
+        CGFloat gap = 6;
+        NSMutableArray<NSButton *> *actions = [NSMutableArray array];
+        if (self.recording) [actions addObject:self.toggleButton];
+        if (self.errorActions & 1) [actions addObject:self.clipboardButton];
+        if ((self.errorActions & 2) && !self.recording) [actions addObject:self.retryButton];
+        if (self.errorActions & 8) [actions addObject:self.historyErrorButton];
+        if (self.errorActions & 4) [actions addObject:self.permissionsErrorButton];
+        [actions addObject:self.dismissButton];
+        CGFloat minButtonWidth = 78;
+        for (NSButton *control in actions) minButtonWidth = MAX(minButtonWidth, control.fittingSize.width);
+        NSUInteger columns = MAX(1, floor((panelWidth - 24 + gap) / (minButtonWidth + gap)));
+        NSUInteger rows = (actions.count + columns - 1) / columns;
+        NSUInteger perRow = (actions.count + rows - 1) / rows;
+        CGFloat buttonWidth = floor((panelWidth - 24 - gap * (perRow - 1)) / MAX(1, perRow));
+        for (NSUInteger index = 0; index < actions.count; index++) {
+            NSButton *actionButton = actions[index];
+            actionButton.hidden = NO;
+            NSUInteger row = index / perRow;
+            NSUInteger column = index % perRow;
+            actionButton.frame = NSMakeRect(12 + column * (buttonWidth + gap), actionsY + (rows - row - 1) * 32, buttonWidth, 28);
+        }
+        for (NSButton *button in @[self.toggleButton, self.clipboardButton, self.retryButton, self.dismissButton, self.historyErrorButton, self.permissionsErrorButton]) {
+            if (![actions containsObject:button]) button.hidden = YES;
+        }
+        previewY = actionsY + rows * 32 + 8;
+        panelHeight = previewY + previewHeight + 42;
+    } else {
+        self.statusLabel.stringValue = mdPhaseTitle(self.phase);
+        self.preview.lineBreakMode = NSLineBreakByTruncatingTail;
+        CGFloat width = (panelWidth - 42) / 4;
+        NSUInteger index = 0;
+        for (NSButton *button in @[self.toggleButton, self.clipboardButton, self.retryButton, self.cancelButton]) {
+            button.frame = NSMakeRect(12 + index++ * (width + 6), 12, width, 28);
+        }
     }
+    CGFloat headerY = self.compact ? 9 : panelHeight - 34;
+    if (!fused) self.logoView.frame = NSMakeRect(11, headerY - 3, 34, 26);
+    self.statusLabel.frame = NSMakeRect(leading, headerY, panelWidth - leading - (self.recording ? 90 : 12), 20);
+    self.timerLabel.frame = NSMakeRect(panelWidth - 86, headerY, 70, 20);
+    self.preview.frame = NSMakeRect(16, previewY, previewWidth, previewHeight);
     if (!open) {
         if (self.panel.visible) [self.panel orderOut:nil];
         return;
@@ -515,7 +707,10 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     }
     [self.notchView setNeedsDisplay:YES];
 }
-- (void)tick:(NSTimer *)timer { (void)timer; if (self.poll) self.poll(self.context); }
+- (void)tick:(NSTimer *)timer {
+    if (self.poll) self.poll(self.context);
+    if (self.setup.window.visible && mdMonotonicNow() >= self.setup.nextCheck) [self.setup refresh];
+}
 - (void)setCursorIndicatorVisible:(BOOL)visible {
     if (visible && !self.cursorPanel.visible) [self.cursorPanel orderFrontRegardless];
     else if (!visible && self.cursorPanel.visible) [self.cursorPanel orderOut:nil];
@@ -544,10 +739,32 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     [self.cursorPanel setFrame:frame display:NO];
     [self.cursorGlowView setNeedsDisplay:YES];
 }
-- (void)toggle:(id)sender { (void)sender; [self noteAction:0]; if (self.action) self.action(self.context, 0, 0); }
+- (void)toggle:(id)sender {
+    if (self.setup && !self.recording) {
+        [self.setup refresh];
+        if (!self.setup.ready) { [self showSetup:nil]; return; }
+    }
+    [self noteAction:0];
+    if (self.action) self.action(self.context, 0, 0);
+}
 - (void)copy:(id)sender { (void)sender; if (self.action) self.action(self.context, 1, 0); }
 - (void)retry:(id)sender { (void)sender; [self noteAction:2]; if (self.action) self.action(self.context, 2, 0); }
 - (void)cancel:(id)sender { (void)sender; [self noteAction:6]; if (self.action) self.action(self.context, 6, 0); }
+- (void)dismissError:(id)sender {
+    (void)sender;
+    self.errorDismissed = YES;
+    self.hovered = NO;
+    self.hasError = NO;
+    self.manuallyShown = NO;
+    [self layoutNotchAnimated:YES];
+}
+- (void)openHistory:(id)sender {
+    (void)sender;
+    if (self.display >= 0) return;
+    NSMenuItem *item = [NSMenuItem new];
+    item.representedObject = @"history";
+    [self showLibrary:item];
+}
 - (void)deleteWord:(id)sender { (void)sender; if (self.action) self.action(self.context, 3, 0); }
 - (void)noteAction:(int)action {
     if (action == 6) {
@@ -569,6 +786,16 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     self.chromeHidden = currentlyShown;
     [self layoutNotchAnimated:NO];
 }
+- (void)showLibrary:(NSMenuItem *)sender {
+    NSString *kind = sender.representedObject;
+    NSWindowController *manager = self.libraryWindows[kind];
+    if (!manager.window.visible) {
+        manager = [[MDLibraryManager alloc] initWithKind:kind];
+        self.libraryWindows[kind] = manager;
+    }
+    [manager showWindow:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+}
 - (void)quit:(id)sender {
     (void)sender;
     if (self.action) self.action(self.context, 4, 0);
@@ -586,21 +813,11 @@ int md_run_ui(void *context, MDAction action, MDPoll poll, int display, int redu
         delegate.context = context; delegate.action = action; delegate.poll = poll;
         delegate.display = display;
         delegate.reduceMotion = reduceMotion != 0;
+        NSNotificationCenter *workspaceNotifications = NSWorkspace.sharedWorkspace.notificationCenter;
+        [workspaceNotifications addObserver:delegate selector:@selector(resetHotkeyState:) name:NSWorkspaceWillSleepNotification object:nil];
+        [workspaceNotifications addObserver:delegate selector:@selector(resetHotkeyState:) name:NSWorkspaceDidWakeNotification object:nil];
         activeDelegate = delegate;
         NSApp.delegate = delegate;
-        EventTypeSpec types[] = {{kEventClassKeyboard, kEventHotKeyPressed}, {kEventClassKeyboard, kEventHotKeyReleased}};
-        EventHandlerRef handler = NULL;
-        OSStatus status = display >= 0 ? noErr : InstallApplicationEventHandler(hotkeyHandler, 2, types, (__bridge void *)delegate, &handler);
-        delegate.hotkeyHandler = handler;
-        EventHotKeyRef hotkey = NULL;
-        if (display < 0 && status == noErr) status = RegisterEventHotKey(49, controlKey | optionKey, (EventHotKeyID){'MDrp', 1}, GetApplicationEventTarget(), 0, &hotkey);
-        delegate.hotkey = hotkey;
-        if (status != noErr) {
-            if (handler) RemoveEventHandler(handler);
-            activeDelegate = nil;
-            fail(error, [NSString stringWithFormat:@"Could not register ⌃⌥Space (macOS error %d); another app may own the shortcut", (int)status]);
-            return 0;
-        }
         [NSApp run];
         [delegate.pollTimer invalidate];
         [delegate.cursorTimer invalidate];
@@ -611,6 +828,8 @@ int md_run_ui(void *context, MDAction action, MDPoll poll, int display, int redu
         [delegate.wingPanel close];
         [[NSStatusBar systemStatusBar] removeStatusItem:delegate.statusItem];
         [delegate.playground close];
+        [delegate.setup close];
+        [workspaceNotifications removeObserver:delegate];
         if (delegate.hotkey) UnregisterEventHotKey(delegate.hotkey);
         if (delegate.hotkeyHandler) RemoveEventHandler(delegate.hotkeyHandler);
         NSApp.delegate = nil;
@@ -633,38 +852,40 @@ void md_update_ui(const MDUpdate *update) {
     delegate.phaseLabel.stringValue = status;
     delegate.statusLabel.stringValue = status;
     delegate.statusLabel.textColor = delegate.phase == MDError ? NSColor.systemOrangeColor :
-        delegate.phase == MDSuccess ? NSColor.systemGreenColor : NSColor.whiteColor;
+        (delegate.phase == MDSuccess || delegate.phase == MDLocalSuccess || delegate.phase == MDCopied) ? NSColor.systemGreenColor : NSColor.whiteColor;
     delegate.toggleButton.title = delegate.recording ? @"Stop" : @"Start";
     delegate.toggleButton.enabled = !delegate.busy || delegate.recording;
     delegate.retryButton.enabled = !delegate.busy && !delegate.recording;
     unsigned long seconds = (unsigned long)fmax(0, isfinite(update->elapsed_seconds) ? update->elapsed_seconds : 0);
     delegate.timerLabel.stringValue = [NSString stringWithFormat:@"%02lu:%02lu", seconds / 60, seconds % 60];
     if (update->transcript) delegate.preview.stringValue = [NSString stringWithUTF8String:update->transcript] ?: @"";
-    delegate.preview.textColor = [NSColor colorWithWhite:1 alpha:0.72];
-    delegate.hasError = NO;
-    if (!update->error || !*update->error) {
-        delegate.errorMessage = nil;
-        delegate.errorUntil = 0;
-        delegate.errorDismissed = NO;
-    } else {
-        NSString *error = [NSString stringWithUTF8String:update->error] ?: @"";
-        if (error.length) {
-            BOOL fresh = ![delegate.errorMessage isEqualToString:error];
-            if (fresh) {
-                delegate.errorMessage = error;
-                delegate.errorDismissed = NO;
-                delegate.errorUntil = mdMonotonicNow() + 5.0;
-            }
-            delegate.hasError = !delegate.errorDismissed && (delegate.display >= 0 || mdMonotonicNow() < delegate.errorUntil);
-            if (delegate.hasError || delegate.hovered || delegate.manuallyShown) {
-                delegate.preview.stringValue = error;
-                delegate.preview.textColor = delegate.hasError ? NSColor.systemOrangeColor : [NSColor colorWithWhite:1 alpha:0.72];
-            }
-
-        }
+    if (delegate.setup && [delegate.preview.stringValue hasPrefix:@"Hold ⌃⌥Space"]) {
+        delegate.preview.stringValue = delegate.shortcut ?
+            [NSString stringWithFormat:@"Hold %@ to dictate and release to finish", delegate.shortcut] :
+            @"Shortcut unavailable. Use Start or open Permissions & Shortcut.";
     }
+    NSString *body = update->error ? [NSString stringWithUTF8String:update->error] : nil;
+    NSString *title = update->error_title ? [NSString stringWithUTF8String:update->error_title] : nil;
+    BOOL changed = body.length ? (![body isEqualToString:delegate.errorMessage] ||
+        ![(title ?: @"") isEqualToString:(delegate.errorTitle ?: @"")] ||
+        delegate.errorActions != (uint32_t)update->error_actions) : delegate.errorMessage.length > 0;
+    if (changed) {
+        delegate.errorMessage = body;
+        delegate.errorTitle = title;
+        delegate.errorActions = body.length ? update->error_actions : 0;
+        delegate.errorDismissed = NO;
+        delegate.errorUntil = body.length ? mdMonotonicNow() + 8.0 : 0;
+    }
+    delegate.hasError = body.length && !delegate.errorDismissed &&
+        (delegate.display >= 0 || mdMonotonicNow() < delegate.errorUntil);
+    BOOL showProblem = body.length && !delegate.errorDismissed && delegate.wantsDetails;
+    if (showProblem) {
+        delegate.statusLabel.stringValue = title.length ? title : @"Needs attention";
+        delegate.preview.stringValue = body;
+    }
+    delegate.preview.textColor = [NSColor colorWithWhite:1 alpha:showProblem ? 0.88 : 0.72];
     BOOL open = delegate.wantsPanel;
-    if (open != wasOpen || (open && (delegate.compact != !delegate.wantsDetails ||
+    if (open != wasOpen || (open && (changed || delegate.compact != !delegate.wantsDetails ||
                                       wasRecording != delegate.recording))) {
         [delegate layoutNotchAnimated:YES];
     }

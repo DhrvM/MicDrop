@@ -109,6 +109,7 @@ impl Record {
                 DeliveryMethod::None => "none",
                 DeliveryMethod::Accessibility => "accessibility",
                 DeliveryMethod::UnicodeEvents => "unicode_events",
+                DeliveryMethod::Paste => "paste",
             }
             .to_owned();
             attempt.message = receipt.message.clone();
@@ -134,6 +135,9 @@ pub fn mark_recovered(root: &Path, id: &str, text: &str, retain_audio: bool) -> 
     let dir = root.join(id);
     let path = dir.join("record.json");
     let mut record: Record = serde_json::from_slice(&std::fs::read(&path)?)?;
+    if record.id != id {
+        bail!("Recovery metadata does not match its directory");
+    }
     record.status = "recovered".into();
     record.auto_retry_allowed = false;
     record.final_text = text.into();
@@ -152,6 +156,9 @@ pub fn disable_auto_retry(root: &Path, id: &str) -> Result<()> {
     uuid::Uuid::parse_str(id).context("Recovery ID must be a UUID")?;
     let path = root.join(id).join("record.json");
     let mut record: Record = serde_json::from_slice(&std::fs::read(&path)?)?;
+    if record.id != id {
+        bail!("Recovery metadata does not match its directory");
+    }
     record.auto_retry_allowed = false;
     save_record(root, &record)
 }
@@ -317,6 +324,60 @@ pub fn audio_path(root: &Path, id: &str) -> Result<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn abrupt_exit_preserves_audio_and_blocks_replay_after_live_intent() -> Result<()> {
+        const CHILD: &str = "MICDROP_CRASH_TEST_DIR";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let mut journal = Journal::create(Path::new(&dir))?;
+            journal.append_audio(&vec![0.1; 16_000])?;
+            journal.record.final_text = "draft before interruption".into();
+            journal.disable_auto_retry()?;
+            // Skip Drop and WAV finalization, just like an abrupt termination.
+            std::process::exit(73);
+        }
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let status = std::process::Command::new(std::env::current_exe()?)
+            .args([
+                "--exact",
+                "recovery::tests::abrupt_exit_preserves_audio_and_blocks_replay_after_live_intent",
+            ])
+            .env(CHILD, &root)
+            .status()?;
+        assert_eq!(status.code(), Some(73));
+        let rows = list(&root)?;
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].final_text, "draft before interruption");
+        assert!(!rows[0].needs_retry());
+        assert_eq!(
+            micdrop_audio::read_wav(audio_path(&root, &rows[0].id)?)?.len(),
+            16_000
+        );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn mismatched_metadata_cannot_retire_another_record() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let mut first = Journal::create(&root)?;
+        let mut second = Journal::create(&root)?;
+        first.stop()?;
+        second.append_audio(&[0.1; 1600])?;
+        second.fail("interrupted")?;
+        std::fs::copy(
+            second.dir.join("record.json"),
+            first.dir.join("record.json"),
+        )?;
+        assert!(disable_auto_retry(&root, &first.record.id).is_err());
+        assert!(mark_recovered(&root, &first.record.id, "wrong", false).is_err());
+        assert!(list(&root)?
+            .iter()
+            .any(|row| row.id == second.record.id && row.needs_retry()));
+        assert!(first.dir.join("audio.wav").is_file());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     #[test]
     fn damaged_metadata_keeps_audio_discoverable_without_enabling_insertion() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("micdrop-recovery-{}", uuid::Uuid::new_v4()));

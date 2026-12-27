@@ -1200,6 +1200,7 @@ dependencies = [
  "cpal",
  "hound",
  "serde",
+ "serde_json",
  "sherpa-onnx",
 ]
 

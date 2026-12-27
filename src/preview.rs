@@ -5,7 +5,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-const PHASES: [UiPhase; 8] = [
+const PHASES: [UiPhase; 9] = [
     UiPhase::Loading,
     UiPhase::Idle,
     UiPhase::Listening,
@@ -13,6 +13,7 @@ const PHASES: [UiPhase; 8] = [
     UiPhase::Transcribing,
     UiPhase::Cleaning,
     UiPhase::Success,
+    UiPhase::LocalSuccess,
     UiPhase::Error,
 ];
 
@@ -40,6 +41,7 @@ fn parse_phase(state: &str) -> Result<UiPhase> {
         "speaking" => Ok(UiPhase::Speaking),
         "transcribing" => Ok(UiPhase::Transcribing),
         "cleaning" => Ok(UiPhase::Cleaning),
+        "local" => Ok(UiPhase::LocalSuccess),
         "success" => Ok(UiPhase::Success),
         "error" => Ok(UiPhase::Error),
         _ => bail!("Unknown preview state: {state}"),
@@ -113,10 +115,13 @@ fn sample(phase: UiPhase, elapsed: Duration) -> UiUpdate {
             UiPhase::Speaking => "The waveform follows simulated speech.".into(),
             UiPhase::Transcribing => "Transcribing preview audio…".into(),
             UiPhase::Cleaning => "Cleaning up the preview…".into(),
+            UiPhase::LocalSuccess => "AI cleanup timed out. Local edits kept.".into(),
+            UiPhase::Copied => "Transcript copied.".into(),
             UiPhase::Success => "Inserted once, under the notch.".into(),
             UiPhase::Error => "Preview error state.".into(),
         }),
-        error: (phase == UiPhase::Error).then(|| "This is a simulated error.".into()),
+        error: (phase == UiPhase::Error)
+            .then(|| crate::notice::delivery("paste", false, "Paste was requested.")),
         opacity: None,
     }
 }

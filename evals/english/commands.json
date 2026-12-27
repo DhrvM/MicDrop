@@ -1,0 +1,210 @@
+[
+  {
+    "id": "scratch_single",
+    "category": "scratch",
+    "raw": "Deploy the worker. scratch that Deploy the scheduler.",
+    "expected": "Deploy the scheduler.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "scratch_repeated",
+    "category": "scratch",
+    "raw": "Draft the memo. Send it early. scratch that scratch that Ship the hotfix.",
+    "expected": "Ship the hotfix.",
+    "bundle_id": "com.tinyspeck.slackmacgap",
+    "spoken": true
+  },
+  {
+    "id": "scratch_partial_backtrack",
+    "category": "scratch",
+    "raw": "The migration is ready. We can run it Friday. scratch that Run it after the backup.",
+    "expected": "The migration is ready. Run it after the backup.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "scratch_last_clause",
+    "category": "scratch",
+    "raw": "Keep the cache warm, clear the stale keys, scratch that refresh the index.",
+    "expected": "Keep the cache warm, refresh the index.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "replace_last",
+    "category": "replace",
+    "raw": "Route traffic to blue. Route traffic to green. replace green with canary.",
+    "expected": "Route traffic to blue. Route traffic to canary.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "replace_phrase",
+    "category": "replace",
+    "raw": "The database is healthy. replace database with primary cluster.",
+    "expected": "The primary cluster is healthy.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "replace_no_match",
+    "category": "replace",
+    "raw": "The queue is drained. replace Redis with Valkey.",
+    "expected": "The queue is drained. replace Redis with Valkey.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "numbered_list",
+    "category": "list",
+    "raw": "Release checklist start numbered list run migrations next point verify dashboards next point notify support end list",
+    "expected": "Release checklist\n1. run migrations\n2. verify dashboards\n3. notify support\n",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "camel_case",
+    "category": "identifier",
+    "raw": "camel case request user id end name",
+    "expected": "requestUserId",
+    "bundle_id": "com.todesktop.cursor",
+    "spoken": true
+  },
+  {
+    "id": "snake_case",
+    "category": "identifier",
+    "raw": "snake case retry delay ms end name",
+    "expected": "retry_delay_ms",
+    "bundle_id": "com.microsoft.VSCode",
+    "spoken": true
+  },
+  {
+    "id": "file_tag",
+    "category": "file_tag",
+    "raw": "Please inspect mention file crates/text/src/lib.rs end file",
+    "expected": "Please inspect @crates/text/src/lib.rs",
+    "bundle_id": "com.todesktop.cursor",
+    "spoken": true
+  },
+  {
+    "id": "snippet_expand",
+    "category": "snippet",
+    "raw": "insert snippet incident update",
+    "expected": "Status: investigating\nOwner: on-call\nNext update: 15 minutes",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "dictionary_mapping",
+    "category": "dictionary",
+    "raw": "Please update the kube config before the rollout.",
+    "expected": "Please update the kubeconfig before the rollout.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "fillers",
+    "category": "fillers",
+    "raw": "Um, we should uh restart the API, erm after the deploy.",
+    "expected": "we should restart the API, after the deploy.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "quoted_scratch_literal",
+    "category": "literal",
+    "raw": "The error says \"scratch that\" when the token expires.",
+    "expected": "The error says \"scratch that\" when the token expires.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "code_comment_literal",
+    "category": "literal",
+    "raw": "// scratch that should remain a comment",
+    "expected": "// scratch that should remain a comment",
+    "bundle_id": "com.todesktop.cursor",
+    "spoken": false
+  },
+  {
+    "id": "prose_replace_literal",
+    "category": "literal",
+    "raw": "In the runbook, the phrase replace blue with green is only an example.",
+    "expected": "In the runbook, the phrase replace blue with green is only an example.",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "quoted_list_literal",
+    "category": "literal",
+    "raw": "The log contains \"start numbered list next point end list\" verbatim.",
+    "expected": "The log contains \"start numbered list next point end list\" verbatim.",
+    "bundle_id": "com.todesktop.cursor",
+    "spoken": false
+  },
+  {
+    "id": "ordinary_discourse_like",
+    "category": "prose",
+    "raw": "I like the new deployment dashboard.",
+    "expected": "I like the new deployment dashboard.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "terminal_words",
+    "category": "terminal",
+    "raw": "git checkout rust",
+    "expected": "git checkout rust",
+    "bundle_id": "com.googlecode.iterm2",
+    "spoken": true
+  },
+  {
+    "id": "filler_removal",
+    "category": "fillers",
+    "raw": "Um, keep the uh marker in this transcript.",
+    "expected": "keep the marker in this transcript.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "case_sensitive_snippet",
+    "category": "snippet",
+    "raw": "please insert snippet incident update",
+    "expected": "please insert snippet incident update",
+    "bundle_id": "com.apple.mail",
+    "spoken": false
+  },
+  {
+    "id": "scratch_end",
+    "category": "scratch",
+    "raw": "Keep the first paragraph. Delete the introduction. Scratch that.",
+    "expected": "Keep the first paragraph.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "scratch_clear",
+    "category": "scratch",
+    "raw": "Cancel the hearing. Scratch that.",
+    "expected": "",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "replace_last_occurrence",
+    "category": "replace",
+    "raw": "The trial starts Monday. The hearing starts Monday. Replace Monday with Tuesday.",
+    "expected": "The trial starts Monday. The hearing starts Tuesday.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  },
+  {
+    "id": "science_correction",
+    "category": "scratch",
+    "raw": "Measure the amplitude. Scratch that. Measure the frequency.",
+    "expected": "Measure the frequency.",
+    "bundle_id": "com.apple.mail",
+    "spoken": true
+  }
+]

@@ -30,6 +30,17 @@ pub enum UiPhase {
     Cleaning,
     Success,
     Error,
+    LocalSuccess,
+    Copied,
+}
+
+/// A user-facing problem and the recovery actions valid for this attempt.
+/// The mask is shared with MDUpdate: Copy 1, Retry 2, Permissions 4, History 8.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Notice {
+    pub title: String,
+    pub body: String,
+    pub actions: i32,
 }
 
 /// Optional values leave the corresponding native control unchanged. All other
@@ -42,7 +53,7 @@ pub struct UiUpdate {
     pub elapsed_seconds: f64,
     pub rms: f32,
     pub transcript: Option<String>,
-    pub error: Option<String>,
+    pub error: Option<Notice>,
     pub opacity: Option<f64>,
 }
 impl Default for UiUpdate {
@@ -92,6 +103,7 @@ pub enum DeliveryMethod {
     None,
     Accessibility,
     UnicodeEvents,
+    Paste,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

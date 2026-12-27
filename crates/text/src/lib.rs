@@ -1,9 +1,11 @@
 //! Local text transformations and optional bounded, stateless OpenAI cleanup.
 mod editor;
+mod preview;
 mod store;
 mod transform;
 
 pub use editor::{EditOutcome, OpenAiConfig, OpenAiEditor};
+pub use preview::hold_edit_preview;
 pub use store::{Snippet, Store, VocabularyEntry};
 pub use transform::{
     extract_corrections, AppContext, CleanupLevel, DraftBuffer, ProcessedText, TextEngine, Tone,
