@@ -394,6 +394,10 @@ fn is_literal_scratch_phrase(text: &str, byte_index: usize) -> bool {
 
 /// Command words inside source literals/comments are content, not controls.
 fn is_protected_literal_or_comment(text: &str, byte_index: usize) -> bool {
+    is_source_literal_or_comment(text, byte_index) || is_inside_spoken_quote(text, byte_index)
+}
+
+fn is_source_literal_or_comment(text: &str, byte_index: usize) -> bool {
     let prefix = &text[..byte_index];
     let line_start = prefix.rfind('\n').map_or(0, |i| i + 1);
     let line = &prefix[line_start..];
@@ -452,6 +456,42 @@ fn is_protected_literal_or_comment(text: &str, byte_index: usize) -> bool {
         i += width;
     }
     quote.is_some()
+}
+
+fn is_inside_spoken_quote(text: &str, byte_index: usize) -> bool {
+    static QUOTE_COMMAND: OnceLock<Regex> = OnceLock::new();
+    let regex = QUOTE_COMMAND
+        .get_or_init(|| Regex::new(r"(?i)\binsert[ \t]+(open|close)[ \t]+quote\b").unwrap());
+    let mut depth = 0usize;
+    for captures in regex.captures_iter(&text[..byte_index]) {
+        let command = captures.get(0).unwrap();
+        if is_source_literal_or_comment(text, command.start()) {
+            continue;
+        }
+        if captures[1].eq_ignore_ascii_case("open") {
+            if !is_command_discussion(text, command.start())
+                || is_reported_quote_introduction(text, command.start())
+            {
+                depth += 1;
+            }
+        } else {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    depth > 0
+}
+
+fn is_reported_quote_introduction(text: &str, byte_index: usize) -> bool {
+    static INTRODUCTION: OnceLock<Regex> = OnceLock::new();
+    let prefix = text[..byte_index]
+        .trim_end_matches(char::is_whitespace)
+        .trim_end_matches([',', ';', ':']);
+    let sentence_start = prefix
+        .rfind(['.', '!', '?', '\n'])
+        .map_or(0, |index| index + 1);
+    INTRODUCTION
+        .get_or_init(|| Regex::new(r"(?i)\bsaid$").unwrap())
+        .is_match(&prefix[sentence_start..])
 }
 
 fn list_commands() -> &'static Regex {

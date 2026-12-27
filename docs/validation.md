@@ -17,6 +17,20 @@ The [spoken edit suite](../tests/spoken-edits.json) contains 24 short English pr
 
 Using the same clips, the 0.1.4 build matched 9/24 intended outputs. The updated medium cleanup matched 16/24. All nine earlier matches survived. The seven gains came from correcting two dates, one name, two amounts and a time, and retaining a literal “um”. Remaining misses included misheard words, missing words, case and punctuation. Synthetic speech does not establish live microphone accuracy or a comparison with Wispr Flow.
 
+### Paired punctuation checks
+
+For a separate development check, synthesize each prompt below with the installed Samantha, Daniel and Karen voices at 160 words per minute. Use 16 kHz mono WAV, Parakeet v3 and High cleanup. Run the prompt through `micdrop transcribe --json`, then pass the recognized text to `micdrop --cleanup high text`. These prompts helped tune the commands and do not measure performance on unseen speech.
+
+| Spoken prompt | Intended output | Exact matches |
+| --- | --- | --- |
+| She said insert open quote see you soon insert close quote insert period | She said “see you soon”. | 3/3 |
+| The meeting insert open parenthesis tomorrow insert close parenthesis is confirmed. | The meeting (tomorrow) is confirmed. | 3/3 |
+| We need a plan insert em dash today. | We need a plan — today. | 2/3 |
+| Um, could you please call me tomorrow? | Could you please call me tomorrow? | 2/3 |
+| The phrase insert open quote is a command. | The phrase insert open quote is a command. | 3/3 |
+
+The two misses contained “insert M-” and “Come, could you please call me tomorrow?” The text engine left those ambiguous words alone.
+
 ### Identifier and filler follow-up
 
 On the same saved English hypotheses, the standalone identifier ending “and name” improved Whisper from 12/22 to 13/22 exact commands on clean speech and from 8/22 to 9/22 at 15 dB SNR. The newly correct result was `requestUserId`. Whisper still decoded “ms” as “miss” in a different identifier, producing `retry_delay_miss`. Parakeet remained at 10/22 clean and 9/22 with noise. Both engines passed all 26 direct text and 28 safety cases in both conditions. The editor left all 30 reader transcripts unchanged in each run.
