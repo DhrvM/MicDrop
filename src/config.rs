@@ -35,12 +35,27 @@ pub fn stress_model() -> Option<&'static Path> {
         .as_deref()
 }
 
+/// Resolve the model bundled inside a distributed app relative to the executable.
+pub fn bundled_model() -> Option<&'static Path> {
+    static MODEL: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    MODEL
+        .get_or_init(|| {
+            let exe = std::env::current_exe().ok()?;
+            let path = exe.parent()?.parent()?.join("Resources/MicDropModel");
+            path.is_dir().then_some(path)
+        })
+        .as_deref()
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
-            model_dir: stress_model().map(Path::to_owned).unwrap_or_else(|| {
-                data_dir().join("models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
-            }),
+            model_dir: stress_model()
+                .or_else(bundled_model)
+                .map(Path::to_owned)
+                .unwrap_or_else(|| {
+                    data_dir().join("models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
+                }),
             backend: "parakeet".into(),
             language: None,
             threads: 4,

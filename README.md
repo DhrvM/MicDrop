@@ -41,6 +41,12 @@ See the [design guide](design/README.md) for artwork, motion settings and native
 
 `setup.sh` downloads about 487 MB of Parakeet models, builds an ad-hoc signed app, and creates configuration pointing to this checkout's model directory. Existing configuration is preserved. Keep the model directory when moving the app. A Developer ID signature/notarization is needed for normal distribution to other Macs.
 
+### Download a release DMG
+
+The [Releases page](https://github.com/DhrvM/MicDrop/releases) contains self-contained Apple Silicon DMGs built from `main` release tags. Drag `MicDrop.app` to Applications, open it, and grant Microphone and Accessibility permissions. The release includes the verified Parakeet model, so no model download or Rust installation is required. Choose **Key > Set OpenAI API key** only for optional text cleanup. Speech recognition remains local and microphone audio is not sent to OpenAI.
+
+Initial public releases are ad-hoc signed. macOS may show an unidentified developer warning. Verify the `.sha256` file, move the app to Applications, open it once, then use **System Settings > Privacy & Security > Open Anyway** if macOS blocks it.
+
 ## Configuration and commands
 
 The default data directory is `~/Library/Application Support/MicDrop`. `MICDROP_DATA_DIR` overrides it, which is useful for isolated development. Settings are in `config.toml`; audio recovery and SQLite dictionaries stay under the same directory.

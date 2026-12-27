@@ -1,0 +1,47 @@
+name: Release macOS DMG
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version to put in the DMG
+        required: true
+        default: 0.1.0
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          if [[ "${GITHUB_REF_TYPE}" == tag ]]; then
+            version="${GITHUB_REF_NAME#v}"
+          else
+            version="${{ inputs.version }}"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Download verified Parakeet model
+        run: ./scripts/download-models.sh parakeet
+      - name: Build self-contained DMG
+        env:
+          MICDROP_VERSION: ${{ steps.version.outputs.version }}
+          MICDROP_SIGNING_IDENTITY: '-'
+        run: ./scripts/package-release.sh
+      - name: Publish GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.version.outputs.version }}
+          name: MicDrop v${{ steps.version.outputs.version }}
+          generate_release_notes: true
+          files: |
+            dist/MicDrop-${{ steps.version.outputs.version }}-macos-arm64.dmg
+            dist/MicDrop-${{ steps.version.outputs.version }}-macos-arm64.dmg.sha256
