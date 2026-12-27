@@ -23,18 +23,44 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
             if level == CleanupLevel::Light && is_new_cue(cue) {
                 continue;
             }
-            let replacement_core = if old.starts_with('$') && !target.starts_with('$') {
+            if level == CleanupLevel::Light
+                && (has_month_day_shape(old)
+                    || has_month_day_shape(target)
+                    || parse_time(old).is_some_and(|(_, _, meridiem)| meridiem.is_some())
+                    || parse_time(target).is_some_and(|(_, _, meridiem)| meridiem.is_some()))
+            {
+                continue;
+            }
+            let mut replacement_core = if old.starts_with('$') && !target.starts_with('$') {
                 format!("${target}")
             } else {
                 target.to_owned()
             };
+            let date_day_replacement = replace_date_day(old, target)
+                .filter(|_| has_only_punctuation_suffix(&result, whole.end()));
+            if let Some(date) = &date_day_replacement {
+                replacement_core = date.clone();
+            }
+            let formatted_time = normalize_explicit_time(target);
+            if let Some(formatted_time) = &formatted_time {
+                replacement_core = formatted_time.clone();
+            }
             if is_protected_literal_or_comment(&result, start)
                 || is_mentioned_correction(&result[..start])
                 || is_partial_numeric_token(&result[..start], old)
                 || is_embedded_token_prefix(&result[..start])
+                || ((is_time_like(old) || has_month_day_shape(old))
+                    && result[..start]
+                        .chars()
+                        .next_back()
+                        .is_some_and(|ch| matches!(ch, '$' | '-')))
                 || (spacing.is_empty() && !target.starts_with('$'))
                 || has_replacement_continuation(&result, whole.end(), &replacement_core)
-                || !same_correction_kind(old, target, &result[..start])
+                || (is_time_like(old)
+                    && numeric_kind(target) == Some(NumberKind::Integer)
+                    && has_unrelated_time_suffix(&result, whole.end()))
+                || !(date_day_replacement.is_some()
+                    || same_correction_kind(old, target, &result[..start]))
                 || (is_make_that(cue)
                     && is_name_correction(old, target)
                     && !is_weekday(old.trim().strip_prefix('$').unwrap_or(old.trim()))
@@ -52,7 +78,20 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
                 } else {
                     replacement_core
                 };
-            edits.push((start, whole.end(), replacement));
+            let mut edit_end = whole.end();
+            let dotted_meridiem = target.to_ascii_lowercase().contains("a.m")
+                || target.to_ascii_lowercase().contains("p.m");
+            if dotted_meridiem && result[edit_end..].starts_with('.') {
+                let after_dot = &result[edit_end + 1..];
+                let continuation = after_dot.trim_start();
+                if after_dot.starts_with(',')
+                    || (after_dot.starts_with(char::is_whitespace)
+                        && continuation.chars().next().is_some_and(char::is_lowercase))
+                {
+                    edit_end += 1;
+                }
+            }
+            edits.push((start, edit_end, replacement));
         }
         if edits.is_empty() {
             break;
@@ -77,6 +116,11 @@ fn has_replacement_continuation(text: &str, end: usize, replacement: &str) -> bo
     next.is_alphanumeric()
         || matches!(next, '@' | '_' | '/' | '-')
         || (next == '.' && after_next.chars().next().is_some_and(char::is_alphabetic))
+        || (next == '.'
+            && after_next
+                .chars()
+                .next()
+                .is_some_and(|ch| matches!(ch, '/' | '_' | '@' | '-')))
         || (replacement
             .strip_prefix('$')
             .unwrap_or(replacement)
@@ -87,6 +131,22 @@ fn has_replacement_continuation(text: &str, end: usize, replacement: &str) -> bo
                 .chars()
                 .next()
                 .is_some_and(|ch| ch.is_ascii_digit()))
+}
+
+fn has_unrelated_time_suffix(text: &str, end: usize) -> bool {
+    let suffix = text[end..].trim_start();
+    let first = suffix
+        .split_whitespace()
+        .next()
+        .unwrap_or("")
+        .trim_matches(|ch: char| !ch.is_alphanumeric());
+    if first.is_empty() || !first.chars().next().is_some_and(char::is_alphabetic) {
+        return false;
+    }
+    !matches!(
+        first.to_ascii_lowercase().as_str(),
+        "tomorrow" | "today" | "tonight"
+    )
 }
 
 fn is_partial_numeric_token(prefix: &str, old: &str) -> bool {
@@ -173,9 +233,21 @@ fn has_horizontal_gaps(
 fn backtrack_regex() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     REGEX.get_or_init(|| {
-        // Capture one immediately preceding word or numeric token. Keep the
-        // prefix and all text after the replacement token intact.
-        Regex::new(r"(?i)(.*?)((?:\$\d+(?:[.,]\d+|:\d{2})?|\d+(?:[.,]\d+|:\d{2})?|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b|\b[A-Z][\p{L}\p{M}'’-]*))((?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)(?:no|sorry)(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)i[ \t]+mean|(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)(?:actually(?:[,;:][ \t]*)?[ \t]+)?make[ \t]+that)([ \t]*)(\$\d+(?:[.,]\d+|:\d{2})?|\d+(?:[.,]\d+|:\d{2})?|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b|[\p{L}][\p{L}\p{M}'’-]*)").unwrap()
+        let months = r"(?:january|february|march|april|may|june|july|august|september|october|november|december)";
+        let ordinal = r"(?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|eleventh|twelfth|thirteenth|fourteenth|fifteenth|sixteenth|seventeenth|eighteenth|nineteenth|twentieth|twenty[ -](?:first|second|third|fourth|fifth|sixth|seventh|eighth|ninth)|thirtieth|thirty[ -]first)";
+        let day = format!(r"(?:\d{{1,2}}(?:st|nd|rd|th)?|{ordinal})");
+        let date = format!(
+            r"(?:\b{months}[ \t]+{day}\b|\bthe[ \t]+{day}[ \t]+of[ \t]+{months}\b)"
+        );
+        let time = r"(?:\d{1,4}|\d{1,2}(?:(?::|[ \t]+)\d{2})?)[ \t]*[ap]\.?[ \t]*m\.?";
+        let number = r"(?:\d+(?:[.,]\d+|:\d{2})?|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b)";
+        let old_token = format!(r"(?:{date}|\b{time}\b|\$\d+(?:[.,]\d+|:\d{{2}})?|{number}|\b[A-Z][\p{{L}}\p{{M}}'’-]*)");
+        let new_token = format!(r"(?:\$\d+(?:[.,]\d+|:\d{{2}})?|{date}|\b{time}\b|{number}|[\p{{L}}][\p{{L}}\p{{M}}'’-]*)");
+        let separators = r"(?:[,;:.!?]+[ \t]*|[ \t]+)";
+        Regex::new(&format!(
+            r"(?i)(.*?)({old_token})({separators}(?:no|sorry){separators}i[ \t]+mean|{separators}(?:actually(?:[,;:][ \t]*)?[ \t]+)?make[ \t]+that)([ \t]*)({new_token})"
+        ))
+        .unwrap()
     })
 }
 
@@ -215,6 +287,11 @@ fn same_correction_kind(old: &str, new: &str, prefix: &str) -> bool {
     let new_currency = new_raw.starts_with('$');
     let old = old_raw.strip_prefix('$').unwrap_or(old_raw);
     let new = new_raw.strip_prefix('$').unwrap_or(new_raw);
+    let old_date = parse_month_day(old);
+    let new_date = parse_month_day(new);
+    if has_month_day_shape(old) || has_month_day_shape(new) {
+        return old_date.is_some() && new_date.is_some();
+    }
     if (is_weekday(old) && is_weekday(new)) || (is_month(old) && is_month(new)) {
         return true;
     }
@@ -223,6 +300,20 @@ fn same_correction_kind(old: &str, new: &str, prefix: &str) -> bool {
     }
     let old_numeric = numeric_kind(old);
     let new_numeric = numeric_kind(new);
+    let old_time = parse_time(old);
+    let new_time = parse_time(new);
+    if is_time_like(old) || is_time_like(new) {
+        if old_currency || new_currency {
+            return false;
+        }
+        if old_time.is_some() && new_time.is_some() {
+            return true;
+        }
+        return is_time_context(prefix)
+            && ((old_numeric == Some(NumberKind::Integer) && new_time.is_some())
+                || (old_time.is_some_and(|(_, _, meridiem)| meridiem.is_none())
+                    && new_numeric == Some(NumberKind::Integer)));
+    }
     if let (Some(old_kind), Some(new_kind)) = (old_numeric, new_numeric) {
         if old_kind != NumberKind::Time && new_kind != NumberKind::Time {
             return true;
@@ -283,6 +374,197 @@ fn numeric_kind(value: &str) -> Option<NumberKind> {
         }
     } else {
         Some(NumberKind::Integer)
+    }
+}
+
+fn has_month_day_shape(value: &str) -> bool {
+    let words: Vec<_> = value.split_whitespace().collect();
+    (is_month_first_shape(&words)) || is_day_first_shape(&words)
+}
+
+fn parse_month_day(value: &str) -> Option<(u8, u8)> {
+    let words: Vec<_> = value.split_whitespace().collect();
+    let (month, day) = if is_month_first_shape(&words) {
+        let day_text = words[1..].join(" ");
+        (words[0], parse_day(&day_text)?)
+    } else if is_day_first_shape(&words) {
+        let of_index = words
+            .iter()
+            .position(|word| word.eq_ignore_ascii_case("of"))?;
+        let day_text = words[1..of_index].join(" ");
+        (words[of_index + 1], parse_day(&day_text)?)
+    } else {
+        return None;
+    };
+    let month = month.to_ascii_lowercase();
+    let month = match month.as_str() {
+        "january" => 1,
+        "february" => 2,
+        "march" => 3,
+        "april" => 4,
+        "may" => 5,
+        "june" => 6,
+        "july" => 7,
+        "august" => 8,
+        "september" => 9,
+        "october" => 10,
+        "november" => 11,
+        "december" => 12,
+        _ => return None,
+    };
+    let max_day = match month {
+        2 => 29,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    (day >= 1 && day <= max_day).then_some((month, day))
+}
+
+fn replace_date_day(old: &str, target: &str) -> Option<String> {
+    let (month, _) = parse_month_day(old)?;
+    let day = parse_day(target)?;
+    let max_day = match month {
+        2 => 29,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
+    };
+    if day == 0 || day > max_day {
+        return None;
+    }
+    let words: Vec<_> = old.split_whitespace().collect();
+    if is_month_first_shape(&words) {
+        Some(format!("{} {target}", words[0]))
+    } else {
+        let of_index = words
+            .iter()
+            .position(|word| word.eq_ignore_ascii_case("of"))?;
+        Some(format!("the {target} of {}", words[of_index + 1]))
+    }
+}
+
+fn has_only_punctuation_suffix(text: &str, end: usize) -> bool {
+    text[end..]
+        .chars()
+        .all(|ch| ch.is_whitespace() || ".,!?;:".contains(ch))
+}
+
+fn is_month_first_shape(words: &[&str]) -> bool {
+    if words.len() < 2 || !is_month(words[0]) || words.len() > 3 {
+        return false;
+    }
+    parse_day(&words[1..].join(" ")).is_some()
+}
+
+fn is_day_first_shape(words: &[&str]) -> bool {
+    if !words
+        .first()
+        .is_some_and(|word| word.eq_ignore_ascii_case("the"))
+    {
+        return false;
+    }
+    let Some(of_index) = words
+        .iter()
+        .position(|word| word.eq_ignore_ascii_case("of"))
+    else {
+        return false;
+    };
+    (2..=3).contains(&of_index)
+        && of_index + 2 == words.len()
+        && is_month(words[of_index + 1])
+        && parse_day(&words[1..of_index].join(" ")).is_some()
+}
+
+fn parse_day(value: &str) -> Option<u8> {
+    let digits = value.trim_end_matches(['s', 't', 'n', 'd', 'r', 'h']);
+    if let Ok(day) = digits.parse::<u8>() {
+        return Some(day);
+    }
+    Some(match value.to_ascii_lowercase().as_str() {
+        "first" => 1,
+        "second" => 2,
+        "third" => 3,
+        "fourth" => 4,
+        "fifth" => 5,
+        "sixth" => 6,
+        "seventh" => 7,
+        "eighth" => 8,
+        "ninth" => 9,
+        "tenth" => 10,
+        "eleventh" => 11,
+        "twelfth" => 12,
+        "thirteenth" => 13,
+        "fourteenth" => 14,
+        "fifteenth" => 15,
+        "sixteenth" => 16,
+        "seventeenth" => 17,
+        "eighteenth" => 18,
+        "nineteenth" => 19,
+        "twentieth" => 20,
+        "twenty-first" | "twenty first" => 21,
+        "twenty-second" | "twenty second" => 22,
+        "twenty-third" | "twenty third" => 23,
+        "twenty-fourth" | "twenty fourth" => 24,
+        "twenty-fifth" | "twenty fifth" => 25,
+        "twenty-sixth" | "twenty sixth" => 26,
+        "twenty-seventh" | "twenty seventh" => 27,
+        "twenty-eighth" | "twenty eighth" => 28,
+        "twenty-ninth" | "twenty ninth" => 29,
+        "thirtieth" => 30,
+        "thirty-first" | "thirty first" => 31,
+        _ => return None,
+    })
+}
+
+fn is_time_like(value: &str) -> bool {
+    let value = value.to_ascii_lowercase().replace(['.', ' '], "");
+    value.contains(':')
+        || ((value.ends_with("am") || value.ends_with("pm"))
+            && value[..value.len() - 2]
+                .chars()
+                .all(|ch| ch.is_ascii_digit()))
+}
+
+fn parse_time(value: &str) -> Option<(u8, u8, Option<char>)> {
+    let normalized = value.trim().to_ascii_lowercase().replace(['.', ' '], "");
+    let (time, meridiem) = if let Some(time) = normalized.strip_suffix("am") {
+        (time, Some('a'))
+    } else if let Some(time) = normalized.strip_suffix("pm") {
+        (time, Some('p'))
+    } else {
+        (normalized.as_str(), None)
+    };
+    let (hour, minute) = if let Some((hour, minute)) = time.split_once(':') {
+        (hour.parse::<u8>().ok()?, minute.parse::<u8>().ok()?)
+    } else if meridiem.is_some() && time.len() >= 3 && time.len() <= 4 {
+        if !time.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        let (hour, minute) = time.split_at(time.len() - 2);
+        (hour.parse::<u8>().ok()?, minute.parse::<u8>().ok()?)
+    } else {
+        (time.parse::<u8>().ok()?, 0)
+    };
+    if meridiem.is_none() && !value.contains(':') {
+        return None;
+    }
+    let hour_ok = match meridiem {
+        Some(_) => (1..=12).contains(&hour),
+        None => hour <= 23,
+    };
+    (hour_ok && minute <= 59).then_some((hour, minute, meridiem))
+}
+
+fn normalize_explicit_time(value: &str) -> Option<String> {
+    let (hour, minute, meridiem) = parse_time(value)?;
+    let meridiem = match meridiem? {
+        'a' => "AM",
+        'p' => "PM",
+        _ => return None,
+    };
+    if minute == 0 {
+        Some(format!("{hour} {meridiem}"))
+    } else {
+        Some(format!("{hour}:{minute:02} {meridiem}"))
     }
 }
 
@@ -538,6 +820,7 @@ mod tests {
             ("Pay $1,000, no I mean $2,000.", "Pay $2,000."),
             ("Meet at 10, no I mean 10:30.", "Meet at 10:30."),
             ("Call Anne-Marie, no I mean Mary-Jane.", "Call Mary-Jane."),
+            ("Call Bob, no, I mean Öram.", "Call Öram."),
             (
                 "Call Emma. No, I mean Alice tomorrow.",
                 "Call Alice tomorrow.",
@@ -585,6 +868,112 @@ mod tests {
                 CleanupLevel::Medium
             ),
             ["Meet Wednesday."; 10].join(" ")
+        );
+    }
+
+    #[test]
+    fn corrects_multi_token_times_and_calendar_dates_at_medium_and_high() {
+        let cases = [
+            ("Meet at 3 PM, no, I mean 4 PM.", "Meet at 4 PM."),
+            (
+                "Meet at 3:30 p.m., actually make that 4:15 p.m.",
+                "Meet at 4:15 PM.",
+            ),
+            (
+                "Meet at 3 30 p.m. Actually 415 pm.",
+                "Meet at 3 30 p.m. Actually 415 pm.",
+            ),
+            (
+                "We leave at 1030am, actually make that 1130am.",
+                "We leave at 11:30 AM.",
+            ),
+            (
+                "We leave at 1030 a.m. Actually make that 1130 a.m.",
+                "We leave at 11:30 AM.",
+            ),
+            (
+                "Book it for 2 pm. Make that 2 30 p.m.",
+                "Book it for 2:30 PM.",
+            ),
+            (
+                "Meet at 3:30 p.m., actually make that 4:15 p.m. tomorrow.",
+                "Meet at 4:15 PM tomorrow.",
+            ),
+            (
+                "Meet at 3:30 p.m., actually make that 4:15 p.m., please.",
+                "Meet at 4:15 PM, please.",
+            ),
+            (
+                "Move it to March 12, no, I mean April 15.",
+                "Move it to April 15.",
+            ),
+            (
+                "Move it to the 12th of March. No, I mean the 15th of April.",
+                "Move it to the 15th of April.",
+            ),
+            (
+                "Move it to March twelfth? No, I mean April 15th.",
+                "Move it to April 15th.",
+            ),
+            (
+                "The deadline is the 3rd of June. Sorry. I mean the 13th of June.",
+                "The deadline is the 13th of June.",
+            ),
+            (
+                "The deadline is June 3rd, sorry, I mean June 13.",
+                "The deadline is June 13.",
+            ),
+            (
+                "Meet at 3 PM, no, I mean 4 PM, then move it to March 12, no, I mean April 15.",
+                "Meet at 4 PM, then move it to April 15.",
+            ),
+        ];
+        for level in [CleanupLevel::Medium, CleanupLevel::High] {
+            for (raw, expected) in cases {
+                assert_eq!(autocorrect(raw, level), expected, "{raw:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn multi_token_time_and_date_guards_prevent_partial_or_contextless_edits() {
+        for raw in [
+            "Meet at 3 PM, no, I mean 4 people.",
+            "Meet at 3 PM, no, I mean 4 PM_ID.",
+            "Send to test-3 PM, no, I mean 4 PM.",
+            "Meet at 3 PM, no, I mean 99.",
+            "Price $3 PM, no, I mean 4 PM.",
+            "Check 3:30 p.m., no, I mean 4:15 p.m.@example.com.",
+            "Check 3:30 p.m.-alpha, no, I mean 4:15 p.m.-beta.",
+            "Data p.m.-alpha, no, I mean p.m.-beta.",
+            "Move it to March 12, no, I mean 31 dollars.",
+            "Move it to February 12, no, I mean 31.",
+            "Move it to April 31, no, I mean May 15.",
+            "Move it to March 12, no, I mean 4 PM.",
+            "The docs say March 12, no, I mean April 15.",
+            "The phrase 3 PM, no, I mean 4 PM is in the docs.",
+            "‘Move it to March 12, no, I mean April 15.’",
+        ] {
+            assert_eq!(autocorrect(raw, CleanupLevel::High), raw, "{raw:?}");
+        }
+        assert_eq!(
+            autocorrect("Meet at 3:30, no, I mean 4.", CleanupLevel::Medium),
+            "Meet at 4."
+        );
+        assert_eq!(
+            autocorrect("Meet at 3:30, no, I mean 4 tomorrow.", CleanupLevel::Medium),
+            "Meet at 4 tomorrow."
+        );
+        assert_eq!(
+            autocorrect("Meet at 3 PM, no, I mean 4 PM.", CleanupLevel::Light),
+            "Meet at 3 PM, no, I mean 4 PM."
+        );
+        assert_eq!(
+            autocorrect(
+                "Move it to March 12, no, I mean April 15.",
+                CleanupLevel::Light
+            ),
+            "Move it to March 12, no, I mean April 15."
         );
     }
 
