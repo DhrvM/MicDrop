@@ -116,6 +116,11 @@ text, multiple clipboard representations and concurrent copies on a private
 pasteboard. The fixture uses NSTextView. It cannot establish that a live
 ChatGPT composer accepted a real keyboard event.
 
+Run `sh scripts/tests/web-composer.sh` for an inline WebKit contenteditable
+fixture. It checks selected text, Unicode, line breaks, caret placement,
+Undo and accidental submission. The fixture uses WebKit’s insertText command
+and a private pasteboard. A live Command-V test in ChatGPT is still needed.
+
 ## Notch recovery messages
 
 The error preview uses the same unconfirmed paste notice as live dictation.

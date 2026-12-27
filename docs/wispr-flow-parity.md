@@ -45,6 +45,7 @@ scripts/cargo.sh test --workspace --offline
 scripts/cargo.sh clippy --workspace --lib --bins --tests --offline -- -D warnings
 sh scripts/tests/permissions.sh
 sh scripts/tests/composer.sh
+sh scripts/tests/web-composer.sh
 sh scripts/tests/insertion-safety.sh
 sh scripts/tests/panel-state.sh
 sh scripts/tests/library.sh
