@@ -85,6 +85,8 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | `Meet on Tuesday, no, I mean Wednesday.` | `Meet on Wednesday.` |
 | `Meet Tuesday. replace Tuesday with Wednesday.` | `Meet Wednesday.` |
 | `Call Sarah. Replace Sarah with spelled S A R A.` | `Call Sara.` |
+| `Call Sarah. Replace the last word with spelled S A R A.` | `Call Sara.` |
+| `Email John, replace last word with letters Juliet Oscar November.` | `Email Jon.` |
 | `Call John. Replace John with letters Juliet Oscar November.` | `Call Jon.` |
 | `start numbered list ship it next point test it end list` | Two numbered lines |
 | `insert snippet signature` | Verbatim saved snippet |
@@ -95,6 +97,8 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | `mention file src/main.rs end file` | `@src/main.rs` in Cursor/Windsurf |
 
 ### Review repeated corrections
+
+If MicDrop misheard a name, spell it immediately after saying “replace the last word with spelled”. You can also say “letters” followed by phonetic alphabet words. This edits a single word in the current dictation. MicDrop skips dictionary learning for that dictation.
 
 “Replace Tuesday with Wednesday” edits the current draft. After three matching replacements in separate verified dictations, open **Dictionary Suggestions** in the menu bar. Choose **Dismiss** for a one-off change or **Add to Dictionary** to reuse a spelling in future dictations. New suggestions stay local and have no effect until accepted. Existing entries remain active and can be removed in **Dictionary**.
 

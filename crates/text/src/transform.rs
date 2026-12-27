@@ -246,6 +246,7 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
     let mut result = String::new();
     let mut corrections = Vec::new();
     let mut correction_positions = Vec::new();
+    let mut positional_edit_seen = false;
     let mut end = 0;
     for captures in commands().captures_iter(raw) {
         let command = captures.get(0).unwrap();
@@ -258,6 +259,34 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
         {
             result.push_str(command.as_str());
         } else if let (Some(old), Some(new)) = (captures.get(1), captures.get(2)) {
+            let (positional_target, _) = split_trailing_scratch(new.as_str());
+            let spelling_attempt = !matches!(
+                spelling::resolve("", positional_target),
+                spelling::SpelledTarget::NotSpelling
+            );
+            if is_last_word_phrase(old.as_str()) && spelling_attempt {
+                if !prose {
+                    result.push_str(command.as_str());
+                    end = command.end();
+                    continue;
+                }
+                let Some(next_end) = apply_positional_spelling(
+                    &mut result,
+                    new.as_str(),
+                    raw,
+                    command,
+                    &mut corrections,
+                    &mut correction_positions,
+                    prose,
+                ) else {
+                    result.push_str(command.as_str());
+                    end = command.end();
+                    continue;
+                };
+                positional_edit_seen = true;
+                end = next_end;
+                continue;
+            }
             let (replacement, followed_by_scratch) = split_trailing_scratch(new.as_str());
             if has_unfinished_scratch_suffix(new.as_str()) {
                 result.push_str(command.as_str());
@@ -325,17 +354,7 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
                     end = command.end();
                     continue;
                 }
-                result = result.trim_end_matches(' ').to_string();
-                if let Some(punctuation @ ('.' | '!' | '?')) = command.as_str().chars().last() {
-                    if prose {
-                        if result.ends_with([',', ';', ':']) {
-                            result.pop();
-                            result.push(punctuation);
-                        } else if !result.ends_with(['.', '!', '?']) {
-                            result.push(punctuation);
-                        }
-                    }
-                }
+                apply_command_terminator(&mut result, command.as_str(), prose);
             } else {
                 result.push_str(command.as_str());
             }
@@ -358,7 +377,100 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
         end = command.end();
     }
     result.push_str(&raw[end..]);
+    if positional_edit_seen {
+        corrections.clear();
+    }
     (result, corrections)
+}
+
+fn is_last_word_phrase(phrase: &str) -> bool {
+    matches!(
+        phrase.trim().to_ascii_lowercase().as_str(),
+        "last word" | "the last word"
+    )
+}
+
+fn apply_command_terminator(result: &mut String, command: &str, prose: bool) {
+    *result = result.trim_end_matches(' ').to_string();
+    if let Some(punctuation @ ('.' | '!' | '?')) = command.chars().last() {
+        if prose {
+            if result.ends_with([',', ';', ':']) {
+                result.pop();
+                result.push(punctuation);
+            } else if !result.ends_with(['.', '!', '?']) {
+                result.push(punctuation);
+            }
+        }
+    }
+}
+
+fn apply_positional_spelling(
+    result: &mut String,
+    target: &str,
+    raw: &str,
+    command: regex::Match<'_>,
+    corrections: &mut Vec<(String, String)>,
+    correction_positions: &mut Vec<usize>,
+    prose: bool,
+) -> Option<usize> {
+    let (replacement, followed_by_scratch) = split_trailing_scratch(target);
+    if has_unfinished_scratch_suffix(target) {
+        return None;
+    }
+    let (word_start, word_end, old_word) = last_word_span(result)?;
+    let spelling::SpelledTarget::Resolved(new_word) = spelling::resolve(&old_word, replacement)
+    else {
+        return None;
+    };
+    let before_replace = result.clone();
+    result.replace_range(word_start..word_end, &new_word);
+    if followed_by_scratch {
+        let (removed, next_end) = apply_scratch(
+            result,
+            corrections,
+            correction_positions,
+            raw,
+            command,
+            prose,
+        );
+        if !removed {
+            *result = before_replace;
+            return None;
+        }
+        return Some(next_end.unwrap_or(command.end()));
+    }
+    apply_command_terminator(result, command.as_str(), prose);
+    Some(command.end())
+}
+
+fn last_word_span(text: &str) -> Option<(usize, usize, String)> {
+    let end = text
+        .trim_end()
+        .trim_end_matches([',', '.', '!', '?', ';', ':'])
+        .len();
+    let mut start = end;
+    while start > 0 {
+        let ch = text[..start].chars().next_back()?;
+        if !ch.is_alphanumeric() && ch != '_' {
+            break;
+        }
+        start -= ch.len_utf8();
+    }
+    if start == end || is_protected_literal_or_comment(text, start) {
+        return None;
+    }
+    if text[..start]
+        .chars()
+        .next_back()
+        .is_some_and(|ch| !ch.is_whitespace())
+    {
+        return None;
+    }
+    let word = text.get(start..end)?;
+    if !word.chars().all(char::is_alphabetic) {
+        return None;
+    }
+    Some((start, end, word.to_string()))
 }
 
 fn split_trailing_scratch(value: &str) -> (&str, bool) {
@@ -1031,6 +1143,76 @@ mod tests {
             plain("The note says ‘replace Sarah with spelled S-A-R-A.’ Call Sarah."),
             "The note says ‘replace Sarah with spelled S-A-R-A.’ Call Sarah."
         );
+    }
+
+    #[test]
+    fn positional_spelling_replaces_only_a_safe_final_word_without_learning() {
+        assert_eq!(
+            plain("Call Sarah. Replace last word with spelled S A R A."),
+            "Call Sara."
+        );
+        assert_eq!(
+            plain("Call John, replace the last word with letters Juliet Oscar November."),
+            "Call Jon."
+        );
+        assert_eq!(
+            plain("Call Sarah replace last word with spelled S A R A"),
+            "Call Sara"
+        );
+        assert_eq!(
+            plain("The phrase last word appears. Replace last word with final."),
+            "The phrase final appears."
+        );
+        assert_eq!(
+            plain("The last word matters. Replace the last word with tone."),
+            "tone matters."
+        );
+        assert_eq!(
+            plain("Call Sam. Replace Sam with Sarah. Replace last word with spelled S A R A."),
+            "Call Sara."
+        );
+        assert!(extract_corrections(
+            "Call Sam. Replace Sam with Sarah. Replace last word with spelled S A R A."
+        )
+        .is_empty());
+        assert!(extract_corrections(
+            "Call Sarah. Replace last word with letters Juliet Oscar November."
+        )
+        .is_empty());
+
+        for text in [
+            "Call Sarah. Replace last word with spelled S-A-R-.",
+            "Call Jean-Paul. Replace last word with spelled S A R A.",
+            "Email @Sarah. Replace last word with spelled S A R A.",
+            "The note says ‘replace last word with spelled S A R A.’ Call Sarah.",
+            "I said replace the last word with spelled SARA.",
+            "Call foo_bar. Replace last word with spelled S A R A.",
+            "Call #Sarah. Replace last word with spelled S A R A.",
+            "Call Cafe\u{301}. Replace last word with spelled S A R A.",
+        ] {
+            assert_eq!(plain(text), text);
+            assert!(extract_corrections(text).is_empty());
+        }
+
+        let terminal = AppContext {
+            bundle_id: "com.apple.Terminal".into(),
+            window_title: String::new(),
+        };
+        let text = "Call Sarah. Replace last word with spelled S A R A.";
+        assert_eq!(
+            TextEngine::default()
+                .process(text, CleanupLevel::None, &terminal)
+                .text,
+            text
+        );
+        assert_eq!(
+            plain("Keep this. Call Sarah, replace last word with spelled S A R A, scratch that. Send it later."),
+            "Keep this. Send it later."
+        );
+        assert!(extract_corrections(
+            "Keep this. Call Sarah, replace last word with spelled S A R A, scratch that."
+        )
+        .is_empty());
     }
 
     #[test]

@@ -63,6 +63,10 @@ LOCAL EDITS
   with the intended edit before reporting a suspected command failure.
 
 REVIEW A CORRECTION
+• In a disposable document, say “Please call Sarah. Replace the last word
+  with spelled S A R A.” Expect “Please call Sara.” Try “Email John, replace
+  last word with letters Juliet Oscar November.” Expect “Email Jon.”
+  These edits should never create dictionary suggestions.
 • Use a disposable TextEdit document. In three separate dictations say
   “Call Sarah. Replace Sarah with spelled S A R A.” Check for “Call Sara.”
   Each dictation must have a verified insertion to count.
