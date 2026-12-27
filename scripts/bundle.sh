@@ -36,7 +36,11 @@ staged="$staging_root/MicDrop.app"
 mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources"
 cp "$repo_root/target/release/micdrop" "$staged/Contents/MacOS/micdrop"
 cp "$repo_root/resources/Info.plist" "$staged/Contents/Info.plist"
-"$repo_root/scripts/build-icon.sh" "$staged/Contents/Resources/MicDrop.icns"
+if [ "${MICDROP_SKIP_ICON:-0}" = 1 ]; then
+    printf 'Skipping icon rasterization for this build.\n' >&2
+else
+    "$repo_root/scripts/build-icon.sh" "$staged/Contents/Resources/MicDrop.icns"
+fi
 printf 'APPL????' > "$staged/Contents/PkgInfo"
 codesign --force --deep --sign "$signing_identity" "$staged"
 codesign --verify --deep --strict --verbose=2 "$staged"

@@ -45,7 +45,7 @@ See the [design guide](design/README.md) for artwork, motion settings and native
 
 The [Releases page](https://github.com/DhrvM/MicDrop/releases) contains self-contained Apple Silicon DMGs built from `main` release tags. Drag `MicDrop.app` to Applications, open it, and grant Microphone and Accessibility permissions. The release includes the verified Parakeet model, so no model download or Rust installation is required. Choose **Key > Set OpenAI API key** only for optional text cleanup. Speech recognition remains local and microphone audio is not sent to OpenAI.
 
-Initial public releases are ad-hoc signed. macOS may show an unidentified developer warning. Verify the `.sha256` file, move the app to Applications, open it once, then use **System Settings > Privacy & Security > Open Anyway** if macOS blocks it.
+Initial public releases are ad-hoc signed. macOS may show an unidentified developer warning. Verify the `.sha256` file, move the app to Applications, open it once, then use **System Settings > Privacy & Security > Open Anyway** if macOS blocks it. If a runner cannot rasterize the optional app icon, the release remains functional and the source artwork is unchanged.
 
 ## Configuration and commands
 

@@ -6,20 +6,25 @@ cd "$repo_root"
 : "${MICDROP_VERSION:=0.1.0}"
 model_dir="${MICDROP_MODEL_DIR:-$repo_root/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8}"
 [[ -d "$model_dir" ]] || { printf 'Missing model directory: %s\nRun scripts/download-models.sh parakeet first.\n' "$model_dir" >&2; exit 1; }
-MICDROP_SIGNING_IDENTITY="${MICDROP_SIGNING_IDENTITY:--}" ./scripts/bundle.sh
-app="$repo_root/dist/MicDrop.app"
-resource_model="$app/Contents/Resources/MicDropModel"
-rm -rf -- "$resource_model"
-cp -R "$model_dir" "$resource_model"
+./scripts/cargo.sh build --release --bin micdrop
+work="$(mktemp -d "$repo_root/dist/.release.XXXXXX")"
+trap 'rm -rf -- "$work"' EXIT
+image="$work/image"
+mkdir -p "$image/MicDrop.app/Contents/MacOS" "$image/MicDrop.app/Contents/Resources/MicDropModel"
+app="$image/MicDrop.app"
+cp target/release/micdrop "$app/Contents/MacOS/micdrop"
+cp resources/Info.plist "$app/Contents/Info.plist"
+if [ -f "$repo_root/dist/MicDrop.app/Contents/Resources/MicDrop.icns" ]; then
+    cp "$repo_root/dist/MicDrop.app/Contents/Resources/MicDrop.icns" "$app/Contents/Resources/MicDrop.icns"
+else
+    plutil -remove CFBundleIconFile "$app/Contents/Info.plist" 2>/dev/null || true
+fi
+cp -R "$model_dir"/. "$app/Contents/Resources/MicDropModel/"
+printf 'APPL????' > "$app/Contents/PkgInfo"
 plutil -replace CFBundleShortVersionString -string "$MICDROP_VERSION" "$app/Contents/Info.plist"
 plutil -replace CFBundleVersion -string "${GITHUB_RUN_NUMBER:-1}" "$app/Contents/Info.plist"
 codesign --force --deep --sign "${MICDROP_SIGNING_IDENTITY:--}" "$app"
 codesign --verify --deep --strict "$app"
-work="$(mktemp -d "$repo_root/dist/.release.XXXXXX")"
-trap 'rm -rf -- "$work"' EXIT
-image="$work/image"
-mkdir -p "$image"
-cp -R "$app" "$image/MicDrop.app"
 ln -s /Applications "$image/Applications"
 cp LICENSE "$image/LICENSE.txt"
 cat > "$image/Getting Started.txt" <<EOF
