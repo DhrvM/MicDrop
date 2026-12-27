@@ -10,6 +10,7 @@ mod grammar;
 mod spelling;
 
 pub(crate) use autocorrect::is_explicit_clock_context;
+pub use autocorrect::{confirms_clock_review, needs_clock_review};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]

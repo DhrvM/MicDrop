@@ -146,6 +146,123 @@ fn correct_final_time_backtrack(text: &str) -> String {
     format!("{prefix}{}{trailing_punctuation}", normalized_target)
 }
 
+/// Whether this final scheduling clock correction merits an audio review pass.
+/// The gate only catches the two known ASR forms and keeps ordinary prose out.
+pub fn needs_clock_review(text: &str) -> bool {
+    let Some((prefix, old, cue, target)) = clock_review_parts(text, false) else {
+        return false;
+    };
+    let sentence_prefix = prefix.rsplit(['.', '!', '?']).next().unwrap_or(prefix);
+    if !prefix.ends_with(char::is_whitespace)
+        || !is_explicit_clock_context(prefix)
+        || has_mentioned_clock_context(sentence_prefix)
+        || is_protected_literal_or_comment(text, prefix.len())
+        || parse_explicit_clock(old).is_none()
+    {
+        return false;
+    }
+    (cue.eq_ignore_ascii_case("Actu") && parse_explicit_clock(target).is_some())
+        || invalid_minute_clock(target).is_some()
+}
+
+/// Accept a second-pass result only when it changes the cue to `actually` and
+/// preserves the scheduling phrase and both clock meanings.
+pub fn confirms_clock_review(original: &str, candidate: &str) -> bool {
+    let Some((prefix, old, _cue, target)) = clock_review_parts(original, false) else {
+        return false;
+    };
+    if !needs_clock_review(original) {
+        return false;
+    }
+    let Some((candidate_prefix, candidate_old, candidate_cue, candidate_target)) =
+        clock_review_parts(candidate, true)
+    else {
+        return false;
+    };
+    if prefix != candidate_prefix
+        || !candidate_cue.eq_ignore_ascii_case("actually")
+        || is_protected_literal_or_comment(candidate, candidate_prefix.len())
+    {
+        return false;
+    }
+    let Some(old_clock) = parse_explicit_clock(old) else {
+        return false;
+    };
+    if parse_explicit_clock(candidate_old).as_deref() != Some(old_clock.as_str()) {
+        return false;
+    }
+    let Some(candidate_clock) = parse_explicit_clock(candidate_target) else {
+        return false;
+    };
+    if let Some(original_target) = parse_explicit_clock(target) {
+        if original_target != candidate_clock {
+            return false;
+        }
+    } else {
+        let Some((minute, meridiem)) = invalid_minute_clock(target) else {
+            return false;
+        };
+        let Some((_, target_minute, target_meridiem)) = parse_time(&candidate_clock) else {
+            return false;
+        };
+        if minute != target_minute || Some(meridiem) != target_meridiem {
+            return false;
+        }
+    }
+    true
+}
+
+fn clock_review_parts(text: &str, corrected: bool) -> Option<(&str, &str, &str, &str)> {
+    static REGEX: OnceLock<Regex> = OnceLock::new();
+    let regex = REGEX.get_or_init(|| {
+        let time = r"(?:\d{1,2}(?:(?::|[.])\d{2}|[ \t]+\d{2})?|\d{3,4}|(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?)[ \t]*[ap]\.?[ \t]*m";
+        Regex::new(&format!(r"(?i)^(.*?)(\b{time})(?:[.!?]+[ \t]+|[.!?]*,[ \t]*|[ \t]+)(Actu(?:al)?|actually)(?:[,;:]?[ \t]+)({time})([.!?]?)$")).unwrap()
+    });
+    let captures = regex.captures(text)?;
+    let trailing = captures.get(5)?.as_str();
+    let separator = &text[captures.get(2)?.end()..captures.get(3)?.start()];
+    if trailing == "?" || separator.contains('?') {
+        return None;
+    }
+    let cue = captures.get(3)?.as_str();
+    if corrected != cue.eq_ignore_ascii_case("actually") {
+        return None;
+    }
+    Some((
+        captures.get(1)?.as_str(),
+        captures.get(2)?.as_str(),
+        cue,
+        captures.get(4)?.as_str(),
+    ))
+}
+
+fn invalid_minute_clock(value: &str) -> Option<(u8, char)> {
+    static REGEX: OnceLock<Regex> = OnceLock::new();
+    let regex = REGEX.get_or_init(|| {
+        Regex::new(r"(?i)^([0-9]{1,2}|(?:thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?)[ \t]*([ap])\.?[ \t]*m\.?$").unwrap()
+    });
+    let captures = regex.captures(value.trim())?;
+    let phrase = captures
+        .get(1)?
+        .as_str()
+        .to_ascii_lowercase()
+        .replace('-', " ");
+    let minute = phrase.parse::<u8>().ok().or_else(|| {
+        let words: Vec<_> = phrase.split_whitespace().collect();
+        if words.len() == 1 {
+            spoken_number(words[0])
+        } else {
+            spoken_minute(&words)
+        }
+    })?;
+    let meridiem = if captures.get(2)?.as_str().eq_ignore_ascii_case("a") {
+        'a'
+    } else {
+        'p'
+    };
+    (13..=59).contains(&minute).then_some((minute, meridiem))
+}
+
 fn has_mentioned_clock_context(prefix: &str) -> bool {
     prefix.split_whitespace().any(is_mentioned_correction)
 }
@@ -865,6 +982,90 @@ fn is_likely_false_start(phrase: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn clock_review_gate_requires_anchored_guarded_scheduling_correction() {
+        for raw in [
+            "Book it for 620 a.m. Actu 745 p.m.",
+            "Schedule a meeting for 3:30 PM. Actual 15 pm.",
+            "Reschedule our call for 2:30 PM. Actual fifteen pm.",
+        ] {
+            assert!(needs_clock_review(raw), "{raw:?}");
+        }
+        for raw in [
+            "Schedule a meeting for 3:30 PM. Actual 4:15 PM.",
+            "The phrase schedule a meeting for 3:30 PM. Actual 15 pm.",
+            "Schedule a meeting for 3:30 PM? Actual 15 pm.",
+            "Schedule a meeting for 3:30 PM. Actual 15 pm tomorrow.",
+            "Schedule a meeting for 3:30 PM. Actually 15 pm.",
+            "Schedule a meeting for 3:30 PM. Actual fifteen.",
+            "Schedule a meeting for 3:30 PM. Actual 99 pm.",
+            "Schedule a meeting for 3:30 PM. Actual 26:72 PM.",
+            "Schedule a meeting for 3:30 PM. Actual 013 pm.",
+            "Schedule a meeting for 3:30 PM. Actual 0.15 PM.",
+            "Schedule a meeting for 3:30 PM. Actu 26:72 PM.",
+        ] {
+            assert!(!needs_clock_review(raw), "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn clock_review_confirmation_preserves_prefix_and_clock_values() {
+        for (original, candidate) in [
+            (
+                "Book it for 620 a.m. Actu 745 p.m.",
+                "Book it for 620 a.m. actually 7:45 PM.",
+            ),
+            (
+                "Schedule a meeting for 3:30 PM. Actual 15 pm.",
+                "Schedule a meeting for 3:30 PM. actually 5:15 PM.",
+            ),
+            (
+                "Reschedule our call for 2:30 PM. Actual fifteen pm.",
+                "Reschedule our call for 2:30 PM. actually 5:15 PM.",
+            ),
+        ] {
+            assert!(
+                confirms_clock_review(original, candidate),
+                "{original:?} => {candidate:?}"
+            );
+        }
+        for (original, candidate) in [
+            (
+                "Schedule a meeting for 3:30 PM. Actual 15 pm.",
+                "Schedule a meeting for 3:30 PM. actually 5:16 PM.",
+            ),
+            (
+                "Schedule a meeting for 3:30 PM. Actual 15 pm.",
+                "Schedule a meeting for 3:30 AM. actually 5:15 PM.",
+            ),
+            (
+                "Schedule a meeting for 3:30 PM. Actual 15 pm.",
+                "Book it for 3:30 PM. actually 5:15 PM.",
+            ),
+            (
+                "Schedule a meeting for 3:30 PM? Actual 15 pm.",
+                "Schedule a meeting for 3:30 PM? actually 5:15 PM.",
+            ),
+            (
+                "Schedule a meeting for 3:30 PM. Actual 15 pm.",
+                "Schedule a meeting for 3:30 PM. actually 4:16 PM.",
+            ),
+            (
+                "Schedule a meeting for 3:30 PM. Actual 15 pm.",
+                "Schedule a meeting for 3:30 PM. actually 5:15 AM.",
+            ),
+            (
+                "Schedule a meeting for 3:30 PM. Actually 15 pm.",
+                "Schedule a meeting for 3:30 PM. actually 5:15 PM.",
+            ),
+        ] {
+            assert!(
+                !confirms_clock_review(original, candidate),
+                "{original:?} => {candidate:?}"
+            );
+        }
+    }
 
     #[test]
     fn revises_only_the_preceding_word_and_preserves_the_clause() {

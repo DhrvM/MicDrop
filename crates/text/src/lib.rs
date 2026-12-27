@@ -6,7 +6,8 @@ mod transform;
 pub use preview::hold_edit_preview;
 pub use store::{Snippet, Store, VocabularyEntry};
 pub use transform::{
-    extract_corrections, AppContext, CleanupLevel, DraftBuffer, ProcessedText, TextEngine, Tone,
+    confirms_clock_review, extract_corrections, needs_clock_review, AppContext, CleanupLevel,
+    DraftBuffer, ProcessedText, TextEngine, Tone,
 };
 
 #[derive(Debug, thiserror::Error)]
