@@ -69,6 +69,7 @@ static void assertActions(const int *expected, int count) {
 }
 
 static void clearActions(void) { events = 0; }
+static const int holdPair[] = {7, 8};
 
 static void unregisterDelegate(TestDelegate *delegate) {
     if (delegate.hotkey) {
@@ -109,6 +110,190 @@ int main(void) {
         [p refresh];
         snapshotSetup(p, @"ready");
         assert(p.ready && !p.micButton.enabled && !p.axButton.enabled);
+
+        // An explicit saved choice stays preferred when another process owns it.
+        // Find Shortcut may temporarily register an alternative without changing
+        // the saved preference or taking ownership of the other process's key.
+        NSString *retrySuite = [suite stringByAppendingString:@".retry"];
+        NSUserDefaults *retryDefaults = [[NSUserDefaults alloc] initWithSuiteName:retrySuite];
+        [retryDefaults removePersistentDomainForName:retrySuite];
+
+        NSInteger retryPreferred = -1;
+        EventHotKeyRef preferredBlocker = NULL;
+        NSInteger retryAlternatives[] = {2, 3, 1, 0};
+        for (NSUInteger index = 0; index < sizeof(retryAlternatives) / sizeof(retryAlternatives[0]); index++) {
+            NSInteger preferred = retryAlternatives[index];
+            EventHotKeyRef candidateBlocker = NULL;
+            OSStatus blockerStatus = RegisterEventHotKey(mdShortcutKeyCode(preferred),
+                mdShortcutModifiers(preferred), (EventHotKeyID){'Blk0', (UInt32)(101 + index)},
+                GetApplicationEventTarget(), kEventHotKeyExclusive, &candidateBlocker);
+            if (blockerStatus != noErr || !candidateBlocker) continue;
+            BOOL alternativeAvailable = NO;
+            for (NSUInteger other = 0; other < sizeof(retryAlternatives) / sizeof(retryAlternatives[0]); other++) {
+                NSInteger alternative = retryAlternatives[other];
+                if (alternative == preferred) continue;
+                EventHotKeyRef probe = NULL;
+                OSStatus probeStatus = RegisterEventHotKey(mdShortcutKeyCode(alternative),
+                    mdShortcutModifiers(alternative), (EventHotKeyID){'Prb0', (UInt32)(201 + other)},
+                    GetApplicationEventTarget(), kEventHotKeyExclusive, &probe);
+                if (probeStatus == noErr && probe) {
+                    UnregisterEventHotKey(probe);
+                    alternativeAvailable = YES;
+                    break;
+                }
+            }
+            if (alternativeAvailable) {
+                retryPreferred = preferred;
+                preferredBlocker = candidateBlocker;
+                break;
+            }
+            UnregisterEventHotKey(candidateBlocker);
+        }
+        assert(retryPreferred >= 0 && preferredBlocker);
+        [retryDefaults setInteger:retryPreferred forKey:@"MicDropShortcutPreset"];
+        [retryDefaults setBool:YES forKey:@"MicDropShortcutPresetExplicit"];
+        TestDelegate *retry = [TestDelegate new];
+        retry.action = note;
+        retry.display = -1;
+        retry.shortcutDefaults = retryDefaults;
+        retry.shortcutPreset = retryPreferred;
+        retry.shortcutPresetExplicit = YES;
+        retry.shortcutMode = 0;
+        retry.setup = [FakePermissions new];
+        [retry showSetup:nil];
+        [retry registerShortcut:nil];
+        assert(!retry.hotkey && retry.shortcutPreset == retryPreferred && retry.shortcutPresetExplicit);
+        assert([retryDefaults integerForKey:@"MicDropShortcutPreset"] == retryPreferred);
+        snapshotSetup(retry.setup, @"shortcut-unavailable");
+        [retry registerShortcut:retry.setup.retryButton];
+        assert(retry.hotkey && retry.activeShortcutPreset != retryPreferred);
+        assert(retry.shortcutPreset == retryPreferred && retry.shortcutPresetExplicit);
+        assert([retryDefaults integerForKey:@"MicDropShortcutPreset"] == retryPreferred);
+        assert([retryDefaults boolForKey:@"MicDropShortcutPresetExplicit"]);
+        assert(retry.setup.shortcutPicker.indexOfSelectedItem == retry.activeShortcutPreset);
+        snapshotSetup(retry.setup, @"shortcut-temporary");
+        EventHotKeyRef stolenPreferred = NULL;
+        assert(RegisterEventHotKey(mdShortcutKeyCode(retryPreferred), mdShortcutModifiers(retryPreferred),
+            (EventHotKeyID){'Chk0', 102}, GetApplicationEventTarget(),
+            kEventHotKeyExclusive, &stolenPreferred) != noErr);
+        assert(!stolenPreferred); // The original owner still holds the preferred shortcut.
+        unregisterDelegate(retry);
+        UnregisterEventHotKey(preferredBlocker);
+        TestDelegate *retryRelaunch = [TestDelegate new];
+        retryRelaunch.action = note;
+        retryRelaunch.display = -1;
+        retryRelaunch.shortcutDefaults = retryDefaults;
+        retryRelaunch.shortcutPreset = [retryDefaults integerForKey:@"MicDropShortcutPreset"];
+        retryRelaunch.shortcutPresetExplicit = [retryDefaults boolForKey:@"MicDropShortcutPresetExplicit"];
+        retryRelaunch.setup = [FakePermissions new];
+        [retryRelaunch registerShortcut:nil];
+        assert(retryRelaunch.hotkey && retryRelaunch.activeShortcutPreset == retryPreferred);
+        assert(retryRelaunch.shortcutPreset == retryPreferred && retryRelaunch.shortcutPresetExplicit);
+        assert(!retryRelaunch.awaitingShortcutTest &&
+            [retryRelaunch.setup.retryButton.title isEqualToString:@"Test Shortcut"]);
+        unregisterDelegate(retryRelaunch);
+        [retryDefaults removePersistentDomainForName:retrySuite];
+
+        EventHotKeyRef allBusy[4] = {NULL, NULL, NULL, NULL};
+        for (NSInteger candidate = 0; candidate < 4; candidate++) {
+            (void)RegisterEventHotKey(mdShortcutKeyCode(candidate), mdShortcutModifiers(candidate),
+                (EventHotKeyID){'AllB', (UInt32)(301 + candidate)}, GetApplicationEventTarget(),
+                kEventHotKeyExclusive, &allBusy[candidate]);
+        }
+        TestDelegate *allBusyDelegate = [TestDelegate new];
+        allBusyDelegate.shortcutDefaults = retryDefaults;
+        allBusyDelegate.shortcutPreset = retryPreferred;
+        allBusyDelegate.shortcutPresetExplicit = YES;
+        allBusyDelegate.setup = [FakePermissions new];
+        [allBusyDelegate registerShortcut:nil];
+        assert(!allBusyDelegate.hotkey);
+        [allBusyDelegate registerShortcut:allBusyDelegate.setup.retryButton];
+        assert(!allBusyDelegate.hotkey && [allBusyDelegate.setup.retryButton.title isEqualToString:@"Find Shortcut"]);
+        unregisterDelegate(allBusyDelegate);
+        for (NSInteger candidate = 0; candidate < 4; candidate++)
+            if (allBusy[candidate]) UnregisterEventHotKey(allBusy[candidate]);
+
+        // Default startup only tries Space variants. When both are occupied it
+        // stays inactive until Find Shortcut is clicked, then can use free D.
+        EventHotKeyRef spaceBlockers[2] = {NULL, NULL};
+        for (NSInteger candidate = 0; candidate < 2; candidate++) {
+            (void)RegisterEventHotKey(mdShortcutKeyCode(candidate), mdShortcutModifiers(candidate),
+                (EventHotKeyID){'SpcB', (UInt32)(401 + candidate)}, GetApplicationEventTarget(),
+                kEventHotKeyExclusive, &spaceBlockers[candidate]);
+        }
+        EventHotKeyRef dProbe = NULL;
+        OSStatus dProbeStatus = RegisterEventHotKey(mdShortcutKeyCode(2), mdShortcutModifiers(2),
+            (EventHotKeyID){'DPrb', 403}, GetApplicationEventTarget(), kEventHotKeyExclusive, &dProbe);
+        if (dProbeStatus == noErr && dProbe) {
+            UnregisterEventHotKey(dProbe);
+            NSString *defaultSuite = [suite stringByAppendingString:@".default-startup"];
+            NSUserDefaults *defaultDefaults = [[NSUserDefaults alloc] initWithSuiteName:defaultSuite];
+            [defaultDefaults removePersistentDomainForName:defaultSuite];
+            TestDelegate *defaultStartup = [TestDelegate new];
+            defaultStartup.shortcutDefaults = defaultDefaults;
+            defaultStartup.shortcutPreset = 0;
+            defaultStartup.shortcutPresetExplicit = NO;
+            defaultStartup.setup = [FakePermissions new];
+            [defaultStartup registerShortcut:nil];
+            assert(!defaultStartup.hotkey && !defaultStartup.awaitingShortcutTest);
+            assert(defaultStartup.shortcutPreset == 0 && !defaultStartup.shortcutPresetExplicit);
+            assert([defaultDefaults objectForKey:@"MicDropShortcutPreset"] == nil);
+            [defaultStartup registerShortcut:defaultStartup.setup.retryButton];
+            assert(defaultStartup.hotkey && defaultStartup.activeShortcutPreset == 2);
+            assert(defaultStartup.shortcutPreset == 0 && !defaultStartup.shortcutPresetExplicit);
+            assert([defaultDefaults objectForKey:@"MicDropShortcutPreset"] == nil);
+            assert(defaultStartup.awaitingShortcutTest &&
+                defaultStartup.setup.shortcutPicker.indexOfSelectedItem == defaultStartup.activeShortcutPreset);
+            snapshotSetup(defaultStartup.setup, @"shortcut-default-temporary");
+            unregisterDelegate(defaultStartup);
+            [defaultDefaults removePersistentDomainForName:defaultSuite];
+        }
+        for (NSInteger candidate = 0; candidate < 2; candidate++)
+            if (spaceBlockers[candidate]) UnregisterEventHotKey(spaceBlockers[candidate]);
+
+        // Find Shortcut consumes a press while the setup window is visible.
+        [NSNotificationCenter.defaultCenter addObserver:d selector:@selector(setupWindowWillClose:)
+            name:NSWindowWillCloseNotification object:p.window];
+        [d registerShortcut:d.setup.retryButton];
+        [d showSetup:nil];
+        clearActions();
+        sendShortcut(kEventHotKeyPressed, d.hotkeyEventID);
+        sendShortcut(kEventHotKeyReleased, d.hotkeyEventID);
+        assert(events == 0 && [p.keyStatus.stringValue containsString:@"release detected"]);
+
+        // Closing before a test press cancels the arm, so the next ordinary
+        // shortcut still works. Closing after the press keeps its release eaten.
+        [d registerShortcut:d.setup.retryButton];
+        [d showSetup:nil];
+        [p.window close];
+        clearActions();
+        sendShortcut(kEventHotKeyPressed, d.hotkeyEventID);
+        sendShortcut(kEventHotKeyReleased, d.hotkeyEventID);
+        assertActions(holdPair, 2);
+
+        FakePermissions *closeSetup = [FakePermissions new];
+        d.setup = closeSetup;
+        [NSNotificationCenter.defaultCenter addObserver:d selector:@selector(setupWindowWillClose:)
+            name:NSWindowWillCloseNotification object:closeSetup.window];
+        [d registerShortcut:closeSetup.retryButton];
+        [d showSetup:nil];
+        clearActions();
+        sendShortcut(kEventHotKeyPressed, d.hotkeyEventID);
+        assert(d.hotkeyDown && d.testingKey);
+        [closeSetup.window close];
+        sendShortcut(kEventHotKeyReleased, d.hotkeyEventID);
+        assert(events == 0 && !d.hotkeyDown && !d.testingKey);
+        sendShortcut(kEventHotKeyPressed, d.hotkeyEventID);
+        sendShortcut(kEventHotKeyReleased, d.hotkeyEventID);
+        assertActions(holdPair, 2); // A later normal action still reaches the app.
+        [NSNotificationCenter.defaultCenter removeObserver:d name:NSWindowWillCloseNotification object:closeSetup.window];
+        FakePermissions *freshSetup = [FakePermissions new];
+        d.setup = freshSetup;
+        p = freshSetup;
+        [NSNotificationCenter.defaultCenter addObserver:d selector:@selector(setupWindowWillClose:)
+            name:NSWindowWillCloseNotification object:freshSetup.window];
+        clearActions();
+
         [d registerShortcut:nil];
         assert(d.hotkeyHandler);
         if (!d.hotkey) {
@@ -183,7 +368,6 @@ int main(void) {
         snapshotSetup(d.setup, @"shortcut-collision");
         sendShortcut(kEventHotKeyPressed, workingID);
         sendShortcut(kEventHotKeyReleased, workingID);
-        const int holdPair[] = {7, 8};
         assertActions(holdPair, 2);
         if (blocker) UnregisterEventHotKey(blocker);
 
