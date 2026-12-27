@@ -33,6 +33,10 @@ STRESS CHECKS
   check for duplicate delivery. Repeat in Notes, a browser and your editor.
 
 LOCAL EDITS
+• Say “Start bullet list pack socks next bullet bring water end list.”
+  Check for two bullets. Repeat with a pause after each command. Say
+  “The guide says start bullet list before adding items.” That sentence
+  should stay intact.
 • With dictation idle, choose Local Cleanup in the menu bar. Start with
   Medium. Switch to High and say “Um, could you check the report?”
   Look for a capital C after the hesitation disappears. Try “She have
@@ -103,5 +107,7 @@ apps before release and check that neither field was changed.
 
 MicDrop keeps the draft in its panel until release. It uses the clipboard
 for one targeted paste and tries to restore it unless you copied something
-else. If you see “Check the original field”, look there first. If the text
-is missing, click Copy, focus the draft and press ⌘V. History keeps a copy.
+else. If you see “Check the cursor”, the text matched. Click where you want
+to keep typing. If the draft looks unchanged, check for a delayed paste.
+If the words are missing, click Copy, focus the draft and press ⌘V. For a
+partial paste, open History and copy only the missing words.

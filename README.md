@@ -25,6 +25,8 @@ In fields exposing a readable value and editable Accessibility text/selection, l
 
 Use **Dictionary** or **Snippets** in the menu bar to manage entries. Say “insert snippet” followed by its name. Open **Dictation History** to read and copy saved text without triggering another insertion.
 
+In the ChatGPT and Codex desktop apps, finish speaking and release the shortcut before looking for text. MicDrop requests one paste and checks the draft and cursor when the app exposes them. It never presses Return. If the notch asks you to check the draft, look for your text before pasting again. For a missing draft, click **Copy**, click back in the intended field and press **⌘V**. If only part is missing, use **Dictation History** to select that part.
+
 If the input changes or stops delivering audio for more than three seconds, capture stops. Check the input, then use Retry for the captured portion if offered. Start a fresh dictation to use the new default microphone.
 
 ### Design preview
@@ -89,6 +91,7 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | `Email John, replace last word with letters Juliet Oscar November.` | `Email Jon.` |
 | `Call John. Replace John with letters Juliet Oscar November.` | `Call Jon.` |
 | `start numbered list ship it next point test it end list` | Two numbered lines |
+| `start bullet list pack socks next bullet bring water end list` | Two lines beginning with • |
 | `insert snippet signature` | Verbatim saved snippet |
 | `camel case request user end name` | `requestUser` in code/terminal apps |
 | `snake case request user end name` | `request_user` in code/terminal apps |

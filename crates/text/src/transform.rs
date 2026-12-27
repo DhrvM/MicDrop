@@ -173,6 +173,9 @@ impl TextEngine {
         let mut text = replay_commands(raw, !context.preserves_whitespace()).0;
         text = formatting::format_spoken_punctuation(&text, !context.preserves_whitespace());
         text = format_numbered_list(&text);
+        if !context.preserves_whitespace() {
+            text = format_bullet_list(&text);
+        }
         if level == CleanupLevel::High && !context.preserves_whitespace() {
             text = grammar::pronoun_agreement(&text);
         }
@@ -586,7 +589,7 @@ fn is_command_discussion(text: &str, byte_index: usize) -> bool {
     let pattern = DISCUSSION.get_or_init(|| {
         Regex::new(
             r"(?ix)\b(?:
-                (?:say|says|said|saying|type|typed|read|reads|write|writes|wrote|literally|
+                    (?:say|says|said|saying|type|typed|read|reads|write|writes|wrote|literally|
                     quote[ds]?|discuss(?:es|ed|ing)?|phrase|words?|command|instruction|sentence|
                     caption|contains?|mention(?:ed|s)?|called|labelled|named)
                     (?:\s+(?:the|these|those|to|that|please|just|literally|words?|phrase|command)){0,3}
@@ -600,7 +603,7 @@ fn is_command_discussion(text: &str, byte_index: usize) -> bool {
     }
     static EXPLANATION: OnceLock<Regex> = OnceLock::new();
     EXPLANATION.get_or_init(|| Regex::new(
-        r"(?i)^(?:scratch that|start numbered list|end list|next point)\s+(?:is|was|means|appears|refers|sounds|should be|used to be)\b"
+                r"(?i)^(?:scratch that|start numbered list|start(?: a)? bullet(?:ed)? list|end list|next point|next bullet)\s+(?:is|was|means|appears|refers|sounds|should be|used to be|should mention|comes next)\b"
     ).unwrap()).is_match(&text[byte_index..])
 }
 
@@ -718,6 +721,185 @@ fn list_commands() -> &'static Regex {
     REGEX.get_or_init(|| {
         Regex::new(r"(?i)\b(start numbered list|next point|end list|and list)\b[,:; ]*").unwrap()
     })
+}
+
+fn bullet_list_commands() -> &'static Regex {
+    static REGEX: OnceLock<Regex> = OnceLock::new();
+    REGEX.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(start(?: a)? bullet(?:ed)? list|next point|next bullet|end list|and list)\b[,:;.!? \t]*",
+        )
+        .unwrap()
+    })
+}
+
+fn format_bullet_list(text: &str) -> String {
+    let mut result = String::new();
+    let mut end = 0;
+    let mut active = false;
+    let mut item_start = 0;
+    let mut marker_start = 0;
+    let mut marker_added_newline = false;
+    let mut completed_items = 0;
+
+    for captures in bullet_list_commands().captures_iter(text) {
+        let command = captures.get(0).unwrap();
+        result.push_str(&text[end..command.start()]);
+        let spoken = captures[1].to_ascii_lowercase();
+        let active_text = active && !result[item_start..].trim().is_empty();
+        let active_list_item = active
+            && matches!(
+                result[item_start..].trim().to_ascii_lowercase().as_str(),
+                "read" | "write" | "type"
+            );
+        let ordinary_bullet_mention =
+            spoken == "next bullet" && is_next_bullet_mention(text, command.start(), command.end());
+        let terminal_and_list = spoken == "and list"
+            && active
+            && completed_items > 0
+            && active_text
+            && text[command.end()..]
+                .trim()
+                .trim_end_matches(['.', '!', '?', ',', ';', ':'])
+                .is_empty();
+        if is_protected_literal_or_comment(text, command.start())
+            || ordinary_bullet_mention
+            || is_bullet_start_discussion(text, command.start(), &spoken)
+            || (is_command_discussion(text, command.start()) && !active_list_item)
+        {
+            result.push_str(command.as_str());
+        } else if spoken.starts_with("start ") {
+            if !active {
+                trim_spaces_end(&mut result);
+                if result.ends_with("\n.") && has_numbered_list_item(&result) {
+                    result.pop();
+                }
+                marker_start = result.len();
+                marker_added_newline = !result.is_empty() && !result.ends_with('\n');
+                if marker_added_newline {
+                    result.push('\n');
+                }
+                result.push_str("• ");
+                item_start = result.len();
+                active = true;
+            } else {
+                result.push_str(command.as_str());
+            }
+        } else if spoken == "next point" || spoken == "next bullet" {
+            if active && active_text {
+                trim_spaces_end(&mut result);
+                if result.ends_with(',') {
+                    result.pop();
+                }
+                completed_items += 1;
+                result.push('\n');
+                marker_start = result.len();
+                marker_added_newline = true;
+                result.push_str("• ");
+                item_start = result.len();
+            } else if !active {
+                result.push_str(command.as_str());
+            }
+        } else if spoken == "end list" || terminal_and_list {
+            if active {
+                let has_item = !result[item_start..].trim().is_empty();
+                trim_spaces_end(&mut result);
+                if has_item && result.ends_with(',') {
+                    result.pop();
+                }
+                if !has_item {
+                    result.truncate(marker_start);
+                    if completed_items == 0 && marker_added_newline && result.ends_with('\n') {
+                        result.pop();
+                    }
+                    if !text[command.end()..].trim().is_empty()
+                        && !text[command.end()..].starts_with('\n')
+                        && !result.is_empty()
+                        && !result.ends_with('\n')
+                    {
+                        result.push(' ');
+                    }
+                } else if !text[command.end()..].starts_with('\n') {
+                    result.push('\n');
+                }
+                active = false;
+            } else {
+                result.push_str(command.as_str());
+            }
+        } else {
+            result.push_str(command.as_str());
+        }
+        end = command.end();
+    }
+    result.push_str(&text[end..]);
+    if active && result[item_start..].trim().is_empty() {
+        result.truncate(marker_start);
+        if completed_items == 0 && marker_added_newline && result.ends_with('\n') {
+            result.pop();
+        }
+    }
+    result
+}
+
+fn is_next_bullet_mention(text: &str, start: usize, end: usize) -> bool {
+    let prefix = text[..start]
+        .trim_end_matches(char::is_whitespace)
+        .trim_end_matches([',', ';', ':']);
+    let sentence_start = prefix
+        .rfind(['.', '!', '?', '\n'])
+        .map_or(0, |index| index + 1);
+    let prior = prefix[sentence_start..]
+        .split_whitespace()
+        .last()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let following = text[end..].trim_start().to_ascii_lowercase();
+    matches!(prior.as_str(), "the" | "a" | "an" | "this" | "that")
+        || [
+            "is ",
+            "is.",
+            "was ",
+            "was.",
+            "should ",
+            "could ",
+            "would ",
+            "will ",
+            "can ",
+            "might ",
+            "must ",
+            "means ",
+            "refers to ",
+            "comes next",
+            "point ",
+        ]
+        .iter()
+        .any(|continuation| following.starts_with(continuation))
+}
+
+fn is_bullet_start_discussion(text: &str, start: usize, spoken: &str) -> bool {
+    if !spoken.starts_with("start ") {
+        return false;
+    }
+    let prefix = text[..start].trim_end_matches(char::is_whitespace);
+    let sentence_start = prefix
+        .rfind(['.', '!', '?', '\n'])
+        .map_or(0, |index| index + 1);
+    matches!(
+        prefix[sentence_start..]
+            .split_whitespace()
+            .last()
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "use" | "uses" | "used"
+    )
+}
+
+fn has_numbered_list_item(text: &str) -> bool {
+    static NUMBERED_ITEM: OnceLock<Regex> = OnceLock::new();
+    NUMBERED_ITEM
+        .get_or_init(|| Regex::new(r"(?m)^\d+\. ").unwrap())
+        .is_match(text)
 }
 
 fn format_numbered_list(text: &str) -> String {
@@ -1284,6 +1466,82 @@ mod tests {
         assert_eq!(
             plain("Tasks start numbered list alpha. The note says ‘next point’ is literal."),
             "Tasks\n1. alpha. The note says ‘next point’ is literal."
+        );
+    }
+
+    #[test]
+    fn bullet_lists_support_spoken_starts_next_items_and_clean_ends() {
+        assert_eq!(
+            plain(
+                "Tasks. Start bullet list. Review plan, next point, send update, end list. Thanks."
+            ),
+            "Tasks.\n• Review plan\n• send update\nThanks."
+        );
+        assert_eq!(
+            plain("Groceries, start bulleted list buy eggs next bullet buy milk next bullet get bread end list. Done."),
+            "Groceries,\n• buy eggs\n• buy milk\n• get bread\nDone."
+        );
+        assert_eq!(
+            plain(
+                "Start a bullet list. Email team. Next point. Check build. End list. Next steps."
+            ),
+            "• Email team.\n• Check build.\nNext steps."
+        );
+        assert_eq!(
+            plain("Tasks. Start bullet list one next point two and list."),
+            "Tasks.\n• one\n• two\n"
+        );
+        assert_eq!(
+            plain("Start bullet list. Pack socks. Next bullet. Bring water. End list. Thanks."),
+            "• Pack socks.\n• Bring water.\nThanks."
+        );
+        assert_eq!(
+            plain("Tasks. Start numbered list ship next point test end list. Start bullet list done next bullet later end list."),
+            "Tasks.\n1. ship\n2. test\n• done\n• later\n"
+        );
+        assert_eq!(
+            plain("Start bullet list buy milk next bullet buy eggs end list. Start numbered list cook next point serve end list."),
+            "• buy milk\n• buy eggs\n1. cook\n2. serve\n"
+        );
+    }
+
+    #[test]
+    fn bullet_lists_drop_empty_items_and_preserve_mentions_and_context() {
+        assert_eq!(
+            plain("Intro. Start bullet list. End list. Thanks."),
+            "Intro. Thanks."
+        );
+        assert_eq!(
+            plain("Start bullet list. Next bullet. Next point. End list. Done."),
+            "Done."
+        );
+        let reported = "The note says start bullet list then next point then end list.";
+        assert_eq!(plain(reported), reported);
+        let quoted = "The note says ‘start bullet list first next bullet second end list.’";
+        assert_eq!(plain(quoted), quoted);
+        assert_eq!(
+            plain("Start bullet list. First item. The next bullet is important. End list."),
+            "• First item. The next bullet is important.\n"
+        );
+        assert_eq!(
+            plain("Use start bullet list to format notes."),
+            "Use start bullet list to format notes."
+        );
+        assert_eq!(
+            plain("This is what I used. Scratch that. Send this."),
+            "Send this."
+        );
+
+        let code = AppContext {
+            bundle_id: "com.apple.Terminal".into(),
+            window_title: String::new(),
+        };
+        let source = "Start bullet list first next bullet second end list.";
+        assert_eq!(
+            TextEngine::default()
+                .process(source, CleanupLevel::None, &code)
+                .text,
+            source
         );
     }
 
