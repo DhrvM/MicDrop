@@ -1,5 +1,5 @@
 use super::{is_protected_literal_or_comment, CleanupLevel};
-use regex::{Captures, Regex};
+use regex::Regex;
 use std::sync::OnceLock;
 
 /// Apply high confidence repairs to local spoken backtracks and repetitions.
@@ -9,30 +9,58 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
         return text.to_owned();
     }
 
-    let mut result = backtrack_regex()
-        .replace_all(text, |captures: &Captures| {
+    let mut result = text.to_owned();
+    for _ in 0..8 {
+        let mut edits = Vec::new();
+        for captures in backtrack_regex().captures_iter(&result) {
             let whole = captures.get(0).unwrap();
             let prefix = &captures[1];
+            let old = &captures[2];
+            let cue = &captures[3];
+            let spacing = &captures[4];
+            let target = &captures[5];
             let start = whole.start() + prefix.len();
-            let replacement = if captures[2].starts_with('$') && !captures[4].starts_with('$') {
-                format!("${}", &captures[4])
-            } else {
-                captures[4].to_owned()
-            };
-            if is_protected_literal_or_comment(text, start)
-                || prefix.trim_end().ends_with('@')
-                || is_mentioned_correction(prefix)
-                || is_partial_numeric_token(prefix, &captures[2])
-                || (captures[3].is_empty() && !captures[4].starts_with('$'))
-                || has_replacement_continuation(text, whole.end(), &replacement)
-                || !same_correction_kind(&captures[2], &captures[4])
-            {
-                whole.as_str().to_owned()
-            } else {
-                format!("{}{}", prefix, replacement)
+            if level == CleanupLevel::Light && is_new_cue(cue) {
+                continue;
             }
-        })
-        .into_owned();
+            let replacement_core = if old.starts_with('$') && !target.starts_with('$') {
+                format!("${target}")
+            } else {
+                target.to_owned()
+            };
+            if is_protected_literal_or_comment(&result, start)
+                || is_mentioned_correction(&result[..start])
+                || is_partial_numeric_token(&result[..start], old)
+                || is_embedded_token_prefix(&result[..start])
+                || (spacing.is_empty() && !target.starts_with('$'))
+                || has_replacement_continuation(&result, whole.end(), &replacement_core)
+                || !same_correction_kind(old, target, &result[..start])
+                || (is_make_that(cue)
+                    && is_name_correction(old, target)
+                    && !is_weekday(old.trim().strip_prefix('$').unwrap_or(old.trim()))
+                    && !is_month(old.trim().strip_prefix('$').unwrap_or(old.trim()))
+                    && !is_contact_context(&result[..start]))
+                || (is_make_that(cue)
+                    && is_month(old)
+                    && last_context_word(&result[..start]) == "in")
+            {
+                continue;
+            }
+            let replacement =
+                if old.starts_with('$') && result[..start].ends_with(char::is_alphanumeric) {
+                    format!(" {replacement_core}")
+                } else {
+                    replacement_core
+                };
+            edits.push((start, whole.end(), replacement));
+        }
+        if edits.is_empty() {
+            break;
+        }
+        for (start, end, replacement) in edits.into_iter().rev() {
+            result.replace_range(start..end, &replacement);
+        }
+    }
 
     if matches!(level, CleanupLevel::Medium | CleanupLevel::High) {
         result = remove_false_starts(&result);
@@ -41,27 +69,39 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
 }
 
 fn has_replacement_continuation(text: &str, end: usize, replacement: &str) -> bool {
-    let mut suffix = text[end..].chars();
-    let Some(next) = suffix.next() else {
+    let suffix = &text[end..];
+    let Some(next) = suffix.chars().next() else {
         return false;
     };
+    let after_next = &suffix[next.len_utf8()..];
     next.is_alphanumeric()
+        || matches!(next, '@' | '_' | '/' | '-')
+        || (next == '.' && after_next.chars().next().is_some_and(char::is_alphabetic))
         || (replacement
             .strip_prefix('$')
             .unwrap_or(replacement)
             .chars()
             .all(|ch| ch.is_ascii_digit() || matches!(ch, ':' | '.' | ','))
             && matches!(next, ':' | '.' | ',')
-            && suffix.next().is_some_and(|ch| ch.is_ascii_digit()))
+            && after_next
+                .chars()
+                .next()
+                .is_some_and(|ch| ch.is_ascii_digit()))
 }
 
 fn is_partial_numeric_token(prefix: &str, old: &str) -> bool {
     old.chars()
         .all(|ch| ch.is_ascii_digit() || matches!(ch, ':' | '.' | ','))
-        && prefix
-            .chars()
-            .next_back()
-            .is_some_and(|ch| ch.is_ascii_digit() || matches!(ch, ':' | '.' | ','))
+        && prefix.chars().next_back().is_some_and(|ch| {
+            ch.is_alphanumeric() || matches!(ch, ':' | '.' | ',' | '-' | '_' | '#')
+        })
+}
+
+fn is_embedded_token_prefix(prefix: &str) -> bool {
+    prefix
+        .chars()
+        .next_back()
+        .is_some_and(|ch| matches!(ch, '/' | '_' | '@' | '#' | '.'))
 }
 
 fn remove_false_starts(text: &str) -> String {
@@ -135,7 +175,7 @@ fn backtrack_regex() -> &'static Regex {
     REGEX.get_or_init(|| {
         // Capture one immediately preceding word or numeric token. Keep the
         // prefix and all text after the replacement token intact.
-        Regex::new(r"(?i)(.*?)((?:\b[A-Z][\p{L}\p{M}'’-]*|\b\d+(?:[.,]\d+|:\d{2})?|\$\d+(?:[.,]\d+|:\d{2})?))\b(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)\bno\b(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)\bi[ \t]+\bmean\b([ \t]*)(\$\d+(?:[.,]\d+|:\d{2})?|\d+(?:[.,]\d+|:\d{2})?|[\p{L}][\p{L}\p{M}'’-]*)").unwrap()
+        Regex::new(r"(?i)(.*?)((?:\$\d+(?:[.,]\d+|:\d{2})?|\d+(?:[.,]\d+|:\d{2})?|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b|\b[A-Z][\p{L}\p{M}'’-]*))((?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)(?:no|sorry)(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)i[ \t]+mean|(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)(?:actually(?:[,;:][ \t]*)?[ \t]+)?make[ \t]+that)([ \t]*)(\$\d+(?:[.,]\d+|:\d{2})?|\d+(?:[.,]\d+|:\d{2})?|\b(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen)\b|[\p{L}][\p{L}\p{M}'’-]*)").unwrap()
     })
 }
 
@@ -150,6 +190,7 @@ fn is_mentioned_correction(prefix: &str) -> bool {
     matches!(
         previous.as_str(),
         "phrase"
+            | "say"
             | "says"
             | "said"
             | "saying"
@@ -167,28 +208,172 @@ fn is_mentioned_correction(prefix: &str) -> bool {
     )
 }
 
-fn same_correction_kind(old: &str, new: &str) -> bool {
-    let old = old.trim().strip_prefix('$').unwrap_or(old.trim());
-    let new = new.trim().strip_prefix('$').unwrap_or(new.trim());
-    if is_date_or_month(old) && is_date_or_month(new) {
+fn same_correction_kind(old: &str, new: &str, prefix: &str) -> bool {
+    let old_raw = old.trim();
+    let new_raw = new.trim();
+    let old_currency = old_raw.starts_with('$');
+    let new_currency = new_raw.starts_with('$');
+    let old = old_raw.strip_prefix('$').unwrap_or(old_raw);
+    let new = new_raw.strip_prefix('$').unwrap_or(new_raw);
+    if (is_weekday(old) && is_weekday(new)) || (is_month(old) && is_month(new)) {
         return true;
     }
-    if old
-        .chars()
-        .all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | ','))
-        && new
-            .chars()
-            .all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | ','))
+    if is_weekday(old) || is_month(old) || is_weekday(new) || is_month(new) {
+        return false;
+    }
+    let old_numeric = numeric_kind(old);
+    let new_numeric = numeric_kind(new);
+    if let (Some(old_kind), Some(new_kind)) = (old_numeric, new_numeric) {
+        if old_kind != NumberKind::Time && new_kind != NumberKind::Time {
+            return true;
+        }
+        return !old_currency
+            && !new_currency
+            && (old_kind == new_kind
+                || (is_time_context(prefix)
+                    && matches!(
+                        (old_kind, new_kind),
+                        (NumberKind::Integer, NumberKind::Time)
+                            | (NumberKind::Time, NumberKind::Integer)
+                    )));
+    }
+    if !old_currency
+        && !new_currency
+        && ((old.chars().all(|ch| ch.is_ascii_digit()) && is_small_number_word(new))
+            || (new.chars().all(|ch| ch.is_ascii_digit()) && is_small_number_word(old)))
     {
         return true;
     }
     // Proper names can be corrected to another capitalized name. Requiring
     // capitalization on both sides avoids turning ordinary prose into guesses.
-    old.chars().next().is_some_and(char::is_uppercase)
-        && new.chars().next().is_some_and(char::is_uppercase)
+    is_name_correction(old, new)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumberKind {
+    Integer,
+    Decimal,
+    Thousands,
+    Time,
+}
+
+fn numeric_kind(value: &str) -> Option<NumberKind> {
+    if value.is_empty()
+        || !value
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, ':' | '.' | ','))
+    {
+        return None;
+    }
+    if value.contains(':') {
+        Some(NumberKind::Time)
+    } else if value.contains('.') {
+        Some(NumberKind::Decimal)
+    } else if value.contains(',') {
+        if value.split_once(',').is_some_and(|(head, tail)| {
+            (1..=3).contains(&head.len())
+                && head.chars().all(|ch| ch.is_ascii_digit())
+                && tail
+                    .split(',')
+                    .all(|group| group.len() == 3 && group.chars().all(|ch| ch.is_ascii_digit()))
+        }) {
+            Some(NumberKind::Thousands)
+        } else {
+            Some(NumberKind::Decimal)
+        }
+    } else {
+        Some(NumberKind::Integer)
+    }
+}
+
+fn is_name_correction(old: &str, new: &str) -> bool {
+    is_plain_capitalized_name(old)
+        && is_plain_capitalized_name(new)
         && !is_single_pronoun(old)
         && !is_single_pronoun(new)
         && new.split_whitespace().count() <= 3
+}
+
+fn is_plain_capitalized_name(word: &str) -> bool {
+    !word.is_empty()
+        && word.chars().count() <= 40
+        && word.split(['-', '\'', '’']).all(|part| {
+            let mut chars = part.chars();
+            chars.next().is_some_and(char::is_uppercase)
+                && chars.all(char::is_lowercase)
+                && part.chars().count() <= 20
+        })
+        && !word
+            .chars()
+            .any(|ch| ch.is_numeric() || matches!(ch, '_' | '/' | '@' | '.'))
+}
+
+fn is_time_context(prefix: &str) -> bool {
+    matches!(
+        last_context_word(prefix).as_str(),
+        "at" | "around" | "by" | "until" | "before" | "after"
+    )
+}
+
+fn is_small_number_word(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "one"
+            | "two"
+            | "three"
+            | "four"
+            | "five"
+            | "six"
+            | "seven"
+            | "eight"
+            | "nine"
+            | "ten"
+            | "eleven"
+            | "twelve"
+            | "thirteen"
+            | "fourteen"
+            | "fifteen"
+            | "sixteen"
+            | "seventeen"
+            | "eighteen"
+            | "nineteen"
+    )
+}
+
+fn is_make_that(cue: &str) -> bool {
+    cue.to_ascii_lowercase().contains("make")
+}
+
+fn is_new_cue(cue: &str) -> bool {
+    let cue = cue.to_ascii_lowercase();
+    cue.contains("sorry") || cue.contains("make")
+}
+
+fn last_context_word(prefix: &str) -> String {
+    prefix
+        .split_whitespace()
+        .last()
+        .unwrap_or("")
+        .trim_matches(|ch: char| !ch.is_alphanumeric())
+        .to_ascii_lowercase()
+}
+
+fn is_contact_context(prefix: &str) -> bool {
+    let words: Vec<_> = prefix
+        .split_whitespace()
+        .rev()
+        .take(3)
+        .map(|word| {
+            word.trim_matches(|ch: char| !ch.is_alphanumeric())
+                .to_ascii_lowercase()
+        })
+        .collect();
+    words.iter().any(|word| {
+        matches!(
+            word.as_str(),
+            "call" | "email" | "contact" | "text" | "message"
+        )
+    })
 }
 
 fn is_single_pronoun(word: &str) -> bool {
@@ -212,17 +397,17 @@ fn is_single_pronoun(word: &str) -> bool {
     )
 }
 
-fn is_date_or_month(word: &str) -> bool {
+fn is_weekday(word: &str) -> bool {
     matches!(
         word.to_ascii_lowercase().as_str(),
-        "monday"
-            | "tuesday"
-            | "wednesday"
-            | "thursday"
-            | "friday"
-            | "saturday"
-            | "sunday"
-            | "january"
+        "monday" | "tuesday" | "wednesday" | "thursday" | "friday" | "saturday" | "sunday"
+    )
+}
+
+fn is_month(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "january"
             | "february"
             | "march"
             | "april"
@@ -347,6 +532,12 @@ mod tests {
                 "We need to meet on Monday. No, I mean Tuesday.",
                 "We need to meet on Tuesday.",
             ),
+            ("It is $15.25, no, I mean $20.75.", "It is $20.75."),
+            ("Pay $15, no, I mean $20.75.", "Pay $20.75."),
+            ("Pay $15.75, no, I mean $20.", "Pay $20."),
+            ("Pay $1,000, no I mean $2,000.", "Pay $2,000."),
+            ("Meet at 10, no I mean 10:30.", "Meet at 10:30."),
+            ("Call Anne-Marie, no I mean Mary-Jane.", "Call Mary-Jane."),
             (
                 "Call Emma. No, I mean Alice tomorrow.",
                 "Call Alice tomorrow.",
@@ -357,6 +548,80 @@ mod tests {
         ];
         for (raw, expected) in cases {
             assert_eq!(autocorrect(raw, CleanupLevel::Medium), expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn handles_chained_sorry_and_make_that_corrections() {
+        let cases = [
+            (
+                "The flight is Friday, no, I mean Saturday, no, I mean Sunday.",
+                "The flight is Sunday.",
+            ),
+            (
+                "Meet on Tuesday, sorry, I mean Wednesday.",
+                "Meet on Wednesday.",
+            ),
+            ("It costs $20, make that $30.", "It costs $30."),
+            ("It costs$20, make that$30.", "It costs $30."),
+            (
+                "Meet Tuesday. Actually, make that Wednesday.",
+                "Meet Wednesday.",
+            ),
+            ("Call Alex, actually make that Jordan.", "Call Jordan."),
+            ("Meet Monday, make that Tuesday.", "Meet Tuesday."),
+            (
+                "We need 10, make that twelve chairs.",
+                "We need twelve chairs.",
+            ),
+            ("Call Alex, make that Jordan.", "Call Jordan."),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(autocorrect(raw, CleanupLevel::Medium), expected, "{raw:?}");
+        }
+        assert_eq!(
+            autocorrect(
+                &["Meet Tuesday, no I mean Wednesday."; 10].join(" "),
+                CleanupLevel::Medium
+            ),
+            ["Meet Wednesday."; 10].join(" ")
+        );
+    }
+
+    #[test]
+    fn make_that_rejects_mixed_mentions_urls_codes_and_ordinary_prose() {
+        for text in [
+            "Call Alex, make that Jordan@example.org.",
+            "Go to https://foo.dev/Friday, make that Saturday.",
+            "Use build-15, make that 17.",
+            "I love Paris, make that Parisian dish.",
+            "The docs say Monday, make that Tuesday.",
+            "In June, make that July report public.",
+            "Visit foo.Friday, make that Sunday.",
+            "Ship on Friday, make that July.",
+            "View PR123, make that 456.",
+            "Use #123, make that 456.",
+            "Use 0x10, make that 20.",
+            "Meet 12:30, make that $15.",
+            "Use $10, make that 12:30.",
+            "‘It costs 20, make that 30.’",
+            "The phrase 20, make that 30 is in the example.",
+            "I am sorry, I mean I should call Alex.",
+        ] {
+            assert_eq!(autocorrect(text, CleanupLevel::High), text, "{text:?}");
+        }
+        assert_eq!(
+            autocorrect(
+                "Use 10. Actually make that twelve items.",
+                CleanupLevel::Medium
+            ),
+            "Use twelve items."
+        );
+        for raw in [
+            "Meet Tuesday, sorry, I mean Wednesday.",
+            "It costs $20, make that $30.",
+        ] {
+            assert_eq!(autocorrect(raw, CleanupLevel::Light), raw);
         }
     }
 

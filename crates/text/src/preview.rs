@@ -13,7 +13,10 @@ fn possible_edit() -> &'static Regex {
 fn possible_correction() -> &'static Regex {
     static CORRECTION: OnceLock<Regex> = OnceLock::new();
     CORRECTION.get_or_init(|| {
-        Regex::new(r"(?i)\bno\b(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)\bi[ \t]+\bmean\b").unwrap()
+        Regex::new(
+            r"(?i)(?:\b(?:no|sorry)\b(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)\bi[ \t]+\bmean\b|\b(?:actually(?:[,;:][ \t]*)?[ \t]+)?make[ \t]+that\b)",
+        )
+        .unwrap()
     })
 }
 
@@ -96,5 +99,28 @@ mod tests {
         assert!(!hold_edit_preview(quoted, quoted.len()));
         let punctuation_only = "No, I mean...";
         assert!(hold_edit_preview(punctuation_only, punctuation_only.len()));
+    }
+
+    #[test]
+    fn holds_provisional_sorry_and_make_that_corrections() {
+        for provisional in [
+            "Meet on Tuesday. Sorry, I mean",
+            "It costs $20, make that",
+            "It costs$20. Actually make that",
+        ] {
+            assert!(
+                hold_edit_preview(provisional, provisional.len()),
+                "{provisional:?}"
+            );
+        }
+        let finalized = "Meet on Tuesday. Sorry, I mean Wednesday.";
+        assert!(!hold_edit_preview(finalized, finalized.len()));
+        let finalized_currency = "It costs$20. Make that$30.";
+        assert!(!hold_edit_preview(
+            finalized_currency,
+            finalized_currency.len()
+        ));
+        let prose = "Please make that sauce for dinner.";
+        assert!(!hold_edit_preview(prose, prose.len()));
     }
 }

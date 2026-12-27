@@ -39,12 +39,19 @@ LOCAL EDITS
   should stay intact.
 • With dictation idle, choose Local Cleanup in the menu bar. Start with
   Medium. Switch to High and say “Um, could you check the report?”
-  Look for a capital C after the hesitation disappears. Try “She have
-  two meetings.” High should produce “She has two meetings.”
+  Look for a capital C after the hesitation disappears. Try “Um, she have
+  two meetings.” High should produce “She has two meetings.” Then try
+  “We, we has time.” Check for “We have time.”
 • Confirm that the cleanup setting stays fixed during recording. Quit and
   relaunch to check that your choice survived. Restore your preferred level.
 • In TextEdit, try “Meet on Tuesday, no, I mean Wednesday.” Check that
   “Meet on” survives and only Wednesday remains.
+• With Medium or High, say “The meeting is Monday, no, I mean Wednesday,
+  no, I mean Friday.” Expect “The meeting is Friday.” Pause after the first
+  correction and check the final draft again.
+• Try “Meet on Tuesday, sorry, I mean Wednesday.” Then try “We need 10,
+  make that 12 chairs.” Check the new date and quantity. Say “We can make
+  that decision in June.” The whole sentence should stay intact.
 • Pause after “Call Emma.” Then say “No, I mean Alice tomorrow.”
   Check for “Call Alice tomorrow.” Try a dollar amount and check the digits.
 • Compare “Um. We should go.” with “The word um is a filler.”

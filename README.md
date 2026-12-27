@@ -74,8 +74,8 @@ Choose **Local Cleanup** from the menu bar while MicDrop is idle. Your choice ap
 | --- | --- |
 | None | Keeps fillers and repetitions. Explicit commands still work. |
 | Light | Removes common hesitations and handles short “no, I mean” corrections. |
-| Medium | Also removes repeated starts such as “we should we should go”. |
-| High | Also checks English sentence capitalization and a small set of subject–verb agreement errors. |
+| Medium | Also removes repeated starts and handles short corrections with “sorry, I mean” and “make that”. |
+| High | Also checks English sentence capitalization and subject–verb agreement after removing hesitations and repeated starts. |
 
 The corresponding config values are `none`, `light`, `medium` and `high`. Restart after editing the config file directly. Dictionary and snippet changes apply on the next dictation. Hotword changes reload the speech model once. Set `whisper_mode = true` for bounded automatic gain control. The legacy `--remote` flag has no effect. Use `micdrop key clear` to remove a credential from an earlier build.
 
@@ -85,6 +85,9 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | --- | --- |
 | `Meet Tuesday. scratch that Meet Wednesday.` | `Meet Wednesday.` |
 | `Meet on Tuesday, no, I mean Wednesday.` | `Meet on Wednesday.` |
+| `Meet Friday, no, I mean Saturday, no, I mean Sunday.` | `Meet Sunday.` |
+| `Call Alex, actually make that Jordan.` | `Call Jordan.` in Medium or High |
+| `It costs $20, make that $30.` | `It costs $30.` in Medium or High |
 | `Meet Tuesday. replace Tuesday with Wednesday.` | `Meet Wednesday.` |
 | `Call Sarah. Replace Sarah with spelled S A R A.` | `Call Sara.` |
 | `Call Sarah. Replace the last word with spelled S A R A.` | `Call Sara.` |
