@@ -79,7 +79,7 @@ Choose **Local Cleanup** from the menu bar while MicDrop is idle. Your choice ap
 | None | Keeps fillers and repetitions. Explicit commands still work. |
 | Light | Removes common hesitations and handles short “no, I mean” corrections. |
 | Medium | Also removes repeated starts and handles short corrections with “sorry, I mean” and “make that”. |
-| High | Also checks English sentence capitalization and subject–verb agreement after removing hesitations and repeated starts. |
+| High | Also checks English capitalization and subject–verb agreement, recognizes final “actually” time corrections and recovers some phonetic spellings. |
 
 The corresponding config values are `none`, `light`, `medium` and `high`. Restart after editing the config file directly. Dictionary and snippet changes apply on the next dictation. Hotword changes reload the speech model once. Set `whisper_mode = true` for bounded automatic gain control. The legacy `--remote` flag has no effect. Use `micdrop key clear` to remove a credential from an earlier build.
 
@@ -91,6 +91,7 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | `Meet on Tuesday, no, I mean Wednesday.` | `Meet on Wednesday.` |
 | `Meet Friday, no, I mean Saturday, no, I mean Sunday.` | `Meet Sunday.` |
 | `Call Alex, actually make that Jordan.` | `Call Jordan.` in Medium or High |
+| `Meet at 3:30 PM. Actually 4:15 PM.` | `Meet at 4:15 PM.` in High |
 | `It costs $20, make that $30.` | `It costs $30.` in Medium or High |
 | `Meet Tuesday. replace Tuesday with Wednesday.` | `Meet Wednesday.` |
 | `Call Sarah. Replace Sarah with spelled S A R A.` | `Call Sara.` |
@@ -113,6 +114,10 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 To correct one word, pause after the draft and say “change the last word to” followed by the new word. Keep recording until you finish the edit. The command only works within the current dictation.
 
 If MicDrop misheard a name, say “replace the last word with spelled” and spell it out. You can also say “letters” followed by phonetic alphabet words. MicDrop skips dictionary learning for dictations with positional edits.
+
+In High, “Call Sarah. Replace Sarah with letters Sierra Alpha Romeo Alpha” can still produce “Call Sara.” if the recognizer hears “Sierra” as “C era” or “Zierra”. This requires an exact match for the original word and a close spelling. MicDrop leaves these inferred changes out of dictionary learning.
+
+For a time correction with “actually”, say AM or PM for both times and finish the dictation after the second time. If you have more to say, use “make that” instead.
 
 “Replace Tuesday with Wednesday” edits the current draft. After three matching replacements in separate verified dictations, open **Dictionary Suggestions** in the menu bar. Choose **Dismiss** for a one-off change or **Add to Dictionary** to reuse a spelling in future dictations. New suggestions stay local and have no effect until accepted. Existing entries remain active and can be removed in **Dictionary**.
 

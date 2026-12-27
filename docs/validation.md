@@ -2,6 +2,36 @@
 
 ## Local dictation and commands
 
+### High cleanup in 0.1.16
+
+The paired comparison uses the same 150 Parakeet clips as 0.1.13. The
+0.1.15 executable reproduced all earlier High results from the saved
+transcripts before the comparison. Three High parser expectations changed
+to reflect the intended edits. The audio expectations and Medium fixtures
+are unchanged.
+
+High matched **109/150** audio drafts exactly, up from **106/150**.
+All recognized transcripts were identical between runs. Three final drafts
+improved and none regressed. The spelling group rose from 8/12 to 10/12
+with the corrections to Sara and Stephen. Time and other backtracks rose
+from 28/48 to 29/48 with the change to 4:15 PM. All 100 parser cases and
+five literal checks passed. Strict audio scoring still fails on 41 clips.
+
+To check the time rule separately, Moira, Tessa and Rishi each spoke four
+prompts at 165 words per minute. These clips helped refine the rule.
+
+| Prompt | Outcome in High |
+| --- | --- |
+| Leave at eight AM. Actually nine AM. | 2/3 kept only 9 AM. One transcript said “leave as”. |
+| Call me by two thirty PM. Actually three fifteen PM. | 2/3 kept only 3:15 PM. One transcript used number words throughout. |
+| We close at five PM. Actually six PM is when the doors lock. | 3/3 retained both times. |
+| Meet at seven AM. Actually, bring the notes. | 3/3 preserved the request. |
+
+Replaying two cached English runs through both binaries left all 208 High
+outputs unchanged. The runs include reader and command transcripts from
+both Parakeet and Whisper. These are repeated observations of the same
+prompts. They do not establish accuracy with live microphones.
+
 ### Shortcut checks in 0.1.15
 
 Run `scripts/tests/permissions.sh` in a logged-in Mac session with

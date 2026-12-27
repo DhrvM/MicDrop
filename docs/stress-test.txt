@@ -48,6 +48,9 @@ LOCAL EDITS
   Look for a capital C after the hesitation disappears. Try “Um, she have
   two meetings.” High should produce “She has two meetings.” Then try
   “We, we has time.” Check for “We have time.”
+• In High, say “Meet at three thirty PM. Actually four fifteen PM.”
+  Check that only 4:15 PM remains. Then say “We close at five PM.
+  Actually six PM is when the doors lock.” Both times should remain.
 • Confirm that the cleanup setting stays fixed during recording. Quit and
   relaunch to check that your choice survived. Restore your preferred level.
 • In TextEdit, try “Meet on Tuesday, no, I mean Wednesday.” Check that
