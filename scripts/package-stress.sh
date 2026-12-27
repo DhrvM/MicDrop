@@ -18,8 +18,8 @@ plutil -replace CFBundleIdentifier -string com.bombaylabs.micdrop.stress "$plist
 for key in CFBundleName CFBundleDisplayName; do
     plutil -replace "$key" -string 'MicDrop Stress' "$plist"
 done
-plutil -replace CFBundleShortVersionString -string 0.1.7 "$plist"
-plutil -replace CFBundleVersion -string 8 "$plist"
+plutil -replace CFBundleShortVersionString -string 0.1.8 "$plist"
+plutil -replace CFBundleVersion -string 9 "$plist"
 version=$(plutil -extract CFBundleShortVersionString raw "$plist")
 plutil -lint "$plist"
 scripts/build-icon.sh "$resources/MicDrop.icns"
