@@ -5,7 +5,9 @@ int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
         NSString *axText = @"Before draft after";
-        assert([mdComposerStringFromAttribute(axText, &(NSInteger){MD_COMPOSER_VALUE_UNSET}) isEqual:axText]);
+        NSInteger stringMethod = MD_COMPOSER_VALUE_UNSET;
+        assert([mdComposerStringFromAttribute(axText, &stringMethod) isEqual:axText]);
+        assert(stringMethod == MD_COMPOSER_VALUE_STRING);
         NSAttributedString *richText = [[NSAttributedString alloc] initWithString:@"Styled text 🎙️"];
         NSInteger attributedMethod = MD_COMPOSER_VALUE_UNSET;
         assert([mdComposerStringFromAttribute(richText, &attributedMethod) isEqual:richText.string]);

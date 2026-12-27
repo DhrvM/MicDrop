@@ -23,6 +23,11 @@ static BOOL mdComposerRangeIsValid(NSRange range, NSUInteger length) {
     return range.location <= length && range.length <= length - range.location;
 }
 
+static BOOL mdComposerRangeCoordinatesBounded(NSRange range) {
+    return range.location <= kMDComposerMaximumUTF16Length &&
+        range.length <= kMDComposerMaximumUTF16Length - range.location;
+}
+
 static BOOL mdComposerDecodeAXRange(id value, NSRange *range) {
     if (!value || CFGetTypeID((__bridge CFTypeRef)value) != AXValueGetTypeID()) return NO;
     AXValueRef wrapped = (__bridge AXValueRef)value;
@@ -31,7 +36,7 @@ static BOOL mdComposerDecodeAXRange(id value, NSRange *range) {
         !AXValueGetValue(wrapped, kAXValueCFRangeType, &raw) ||
         raw.location < 0 || raw.length < 0) return NO;
     *range = NSMakeRange((NSUInteger)raw.location, (NSUInteger)raw.length);
-    return YES;
+    return mdComposerRangeCoordinatesBounded(*range);
 }
 
 static BOOL mdComposerDecodeSelectedRanges(id value, NSRange *range) {
