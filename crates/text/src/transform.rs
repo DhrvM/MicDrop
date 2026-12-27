@@ -176,8 +176,11 @@ impl TextEngine {
         if !context.preserves_whitespace() {
             text = format_bullet_list(&text);
         }
-        if level == CleanupLevel::High && !context.preserves_whitespace() {
-            text = grammar::pronoun_agreement(&text);
+        let high_prose_cleaned = level == CleanupLevel::High && !context.preserves_whitespace();
+        if high_prose_cleaned {
+            text = fillers::remove_fillers(&text);
+            text = autocorrect::autocorrect(&text, level);
+            text = grammar::pronoun_agreement(&text, &self.mappings);
         }
         if let Some(pattern) = &self.mapping_pattern {
             text = replace_mappings(&text, pattern, &self.mappings);
@@ -206,8 +209,10 @@ impl TextEngine {
                     .into_owned();
             }
         } else if level != CleanupLevel::None {
-            text = fillers::remove_fillers(&text);
-            text = autocorrect::autocorrect(&text, level);
+            if !high_prose_cleaned {
+                text = fillers::remove_fillers(&text);
+                text = autocorrect::autocorrect(&text, level);
+            }
             if level == CleanupLevel::High {
                 text = grammar::capitalize_sentence_starts(&text, &self.mappings);
             }
@@ -1756,6 +1761,9 @@ mod tests {
         }
         for (raw, expected) in [
             ("She have two meetings.", "She has two meetings."),
+            ("Um, she have two meetings.", "She has two meetings."),
+            ("She, she have two meetings.", "She has two meetings."),
+            ("Um, I are ready.", "I am ready."),
             ("They is waiting.", "They are waiting."),
             ("I are here.", "I am here."),
             (
@@ -1769,6 +1777,32 @@ mod tests {
                 "{raw:?}"
             );
         }
+        for (raw, expected) in [
+            ("Um, she have two meetings.", "she have two meetings."),
+            ("She, she have two meetings.", "She have two meetings."),
+        ] {
+            assert_eq!(
+                engine.process(raw, CleanupLevel::Medium, &app).text,
+                expected,
+                "{raw:?}"
+            );
+        }
+        assert_eq!(
+            engine
+                .process("Um, she have two meetings.", CleanupLevel::None, &app)
+                .text,
+            "Um, she have two meetings."
+        );
+        let terminal = AppContext {
+            bundle_id: "com.apple.Terminal".into(),
+            window_title: String::new(),
+        };
+        assert_eq!(
+            engine
+                .process("Um, she have two meetings.", CleanupLevel::High, &terminal)
+                .text,
+            "Um, she have two meetings."
+        );
     }
 
     #[test]
@@ -1805,6 +1839,52 @@ mod tests {
                 .process("insert snippet sample", CleanupLevel::High, &app)
                 .text,
             "She have two meetings."
+        );
+
+        let dictionary = TextEngine::new(
+            vec![VocabularyEntry {
+                spoken: "launch phrase".into(),
+                written: "She have two meetings".into(),
+            }],
+            vec![],
+        );
+        assert_eq!(
+            dictionary
+                .process("um launch phrase", CleanupLevel::High, &app)
+                .text,
+            "She have two meetings"
+        );
+        assert_eq!(
+            dictionary
+                .process("She have two meetings.", CleanupLevel::High, &app)
+                .text,
+            "She has two meetings."
+        );
+        let spoken_key = TextEngine::new(
+            vec![VocabularyEntry {
+                spoken: "she have".into(),
+                written: "two people have".into(),
+            }],
+            vec![],
+        );
+        assert_eq!(
+            spoken_key
+                .process("she have two meetings.", CleanupLevel::High, &app)
+                .text,
+            "two people have two meetings."
+        );
+        let short_dictionary = TextEngine::new(
+            vec![VocabularyEntry {
+                spoken: "launch phrase".into(),
+                written: "a".into(),
+            }],
+            vec![],
+        );
+        assert_eq!(
+            short_dictionary
+                .process("she have two meetings", CleanupLevel::High, &app)
+                .text,
+            "She has two meetings"
         );
         let code = AppContext {
             bundle_id: "com.microsoft.VSCode".into(),

@@ -6,7 +6,7 @@ use std::sync::OnceLock;
 
 /// Repairs a small set of clear present-tense agreement errors at sentence
 /// starts. This deliberately avoids guessing about tense or sentence meaning.
-pub(super) fn pronoun_agreement(text: &str) -> String {
+pub(super) fn pronoun_agreement(text: &str, mappings: &[VocabularyEntry]) -> String {
     if text.is_empty() || looks_like_source(text) {
         return text.to_owned();
     }
@@ -30,6 +30,9 @@ pub(super) fn pronoun_agreement(text: &str) -> String {
             let Some(replacement) = corrected_verb(pronoun.as_str(), verb.as_str()) else {
                 return whole.as_str().to_owned();
             };
+            if has_spoken_mapping_at(text, pronoun.start(), mappings) {
+                return whole.as_str().to_owned();
+            }
             format!(
                 "{}{}{}{}{}",
                 &captures[1],
@@ -40,6 +43,18 @@ pub(super) fn pronoun_agreement(text: &str) -> String {
             )
         })
         .into_owned()
+}
+
+fn has_spoken_mapping_at(text: &str, start: usize, mappings: &[VocabularyEntry]) -> bool {
+    mappings.iter().any(|entry| {
+        let spoken = entry.spoken.trim();
+        let Some(end) = start.checked_add(spoken.len()) else {
+            return false;
+        };
+        text.get(start..end)
+            .is_some_and(|value| value.eq_ignore_ascii_case(spoken))
+            && super::has_word_boundaries(text, start, end)
+    })
 }
 
 /// Restore common English sentence starters after local cleanup removes a
@@ -258,7 +273,7 @@ mod tests {
                 "She has two meetings. They are waiting.",
             ),
         ] {
-            assert_eq!(pronoun_agreement(input), expected, "{input:?}");
+            assert_eq!(pronoun_agreement(input, &[]), expected, "{input:?}");
         }
     }
 
@@ -274,7 +289,7 @@ mod tests {
             "She has to leave now.",
             "She might have two meetings.",
         ] {
-            assert_eq!(pronoun_agreement(text), text, "{text:?}");
+            assert_eq!(pronoun_agreement(text, &[]), text, "{text:?}");
         }
     }
 
@@ -294,7 +309,7 @@ mod tests {
             "The phrase says. She have two meetings.",
             "She have two meetings is the phrase the speaker used.",
         ] {
-            assert_eq!(pronoun_agreement(text), text, "{text:?}");
+            assert_eq!(pronoun_agreement(text, &[]), text, "{text:?}");
         }
     }
 
