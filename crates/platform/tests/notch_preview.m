@@ -69,6 +69,8 @@ static void pollPreview(void *context) {
             [d chooseCleanup:light];
             assert(*(int *)context == 10);
             update.cleanup_level = 4;
+            update.recording = 0;
+            update.busy = 0;
             md_update_ui(&update);
             int previewDisplay = d.display;
             [d chooseCleanup:light];

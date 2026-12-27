@@ -33,6 +33,12 @@ STRESS CHECKS
   check for duplicate delivery. Repeat in Notes, a browser and your editor.
 
 LOCAL EDITS
+• With dictation idle, choose Local Cleanup in the menu bar. Start with
+  Medium. Switch to High and say “Um, could you check the report?”
+  Look for a capital C after the hesitation disappears. Try “She have
+  two meetings.” High should produce “She has two meetings.”
+• Confirm that the cleanup setting stays fixed during recording. Quit and
+  relaunch to check that your choice survived. Restore your preferred level.
 • In TextEdit, try “Meet on Tuesday, no, I mean Wednesday.” Check that
   “Meet on” survives and only Wednesday remains.
 • Pause after “Call Emma.” Then say “No, I mean Alice tomorrow.”
@@ -43,6 +49,12 @@ LOCAL EDITS
   Then try “very very good” and check that the emphasis survives.
 • Say “Hello insert comma Sam insert period” and check for “Hello, Sam.”
 • Try “First insert new paragraph Second” and check for a blank line.
+• Say “The meeting insert open parenthesis tomorrow insert close parenthesis
+  is confirmed.” Check that only tomorrow is inside parentheses.
+• Say “Keep this. Insert open quote scratch that insert close quote.”
+  Check that both “Keep this” and “scratch that” survive. Repeat with an
+  unfinished quote. The command inside it should never delete the draft.
+• Say “We need a plan insert em dash today.” Look for a single long dash.
 • Say “The trial period ends today.” The word “period” should stay intact.
 • In an empty code editor, say “Pascal case order history end name” and
   “Kebab case order history end name” in separate dictations. Expect
