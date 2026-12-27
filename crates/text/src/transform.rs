@@ -86,6 +86,8 @@ pub struct ProcessedText {
     pub text: String,
     /// A snippet's bytes are deliberate; bypass LLM editing for this result.
     pub snippet_expanded: bool,
+    /// A replace command matched text that was already byte-for-byte identical.
+    pub unchanged_replacement: bool,
 }
 
 /// Carries raw segments, so a later correction can revise earlier segments before
@@ -167,10 +169,12 @@ impl TextEngine {
                 return ProcessedText {
                     text: snippet.body.clone(),
                     snippet_expanded: true,
+                    unchanged_replacement: false,
                 };
             }
         }
-        let mut text = replay_commands(raw, !context.preserves_whitespace()).0;
+        let (mut text, _, unchanged_replacement) =
+            replay_commands(raw, !context.preserves_whitespace());
         text = formatting::format_spoken_punctuation(&text, !context.preserves_whitespace());
         text = format_numbered_list(&text);
         if !context.preserves_whitespace() {
@@ -220,6 +224,7 @@ impl TextEngine {
         ProcessedText {
             text,
             snippet_expanded: false,
+            unchanged_replacement: unchanged_replacement && !context.preserves_whitespace(),
         }
     }
 }
@@ -235,7 +240,7 @@ fn commands() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     REGEX.get_or_init(|| {
         Regex::new(
-            r"(?i)\bscratch that\b[,.!?;: ]*|\breplace\s+([^.!?\n]+?)\s+with\s+([^.!?\n]+)[.!?]?",
+            r"(?i)\bscratch that\b[,.!?;: ]*|(?:\breplace\s+([^.!?\n]+?)\s+with\s+([^.!?\n]+)|\bchange\s+((?:the\s+)?last\s+word)\s+to\s+([^.!?\n]+))[.!?]?",
         )
         .unwrap()
     })
@@ -250,11 +255,12 @@ pub fn extract_corrections(raw: &str) -> Vec<(String, String)> {
     replay_commands(raw, true).1
 }
 
-fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
+fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>, bool) {
     let mut result = String::new();
     let mut corrections = Vec::new();
     let mut correction_positions = Vec::new();
     let mut positional_edit_seen = false;
+    let mut unchanged_replacement = false;
     let mut end = 0;
     for captures in commands().captures_iter(raw) {
         let command = captures.get(0).unwrap();
@@ -262,36 +268,76 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
         if is_protected_literal_or_comment(raw, command.start())
             || is_command_discussion(raw, command.start())
             || (captures.get(1).is_none()
+                && captures.get(3).is_none()
                 && !command.as_str().contains(['.', '!', '?'])
                 && is_literal_scratch_phrase(raw, command.end()))
         {
             result.push_str(command.as_str());
-        } else if let (Some(old), Some(new)) = (captures.get(1), captures.get(2)) {
+        } else if let Some((old, new, is_replace)) = captures
+            .get(1)
+            .zip(captures.get(2))
+            .map(|(old, new)| (old, new, true))
+            .or_else(|| {
+                captures
+                    .get(3)
+                    .zip(captures.get(4))
+                    .map(|(old, new)| (old, new, false))
+            })
+        {
+            if has_dot_embedded_suffix(raw, new.end()) {
+                result.push_str(command.as_str());
+                end = command.end();
+                continue;
+            }
             let (positional_target, _) = split_trailing_scratch(new.as_str());
             let spelling_attempt = !matches!(
                 spelling::resolve("", positional_target),
                 spelling::SpelledTarget::NotSpelling
             );
-            if is_last_word_phrase(old.as_str()) && spelling_attempt {
+            let ordinary_positional = is_last_word_phrase(old.as_str())
+                && is_single_alphabetic_word(positional_target)
+                && !contains_phrase(&result, "last word")
+                && has_clear_boundary_before(raw, command.start());
+            if is_replace
+                && is_last_word_phrase(old.as_str())
+                && !spelling_attempt
+                && !has_clear_boundary_before(raw, command.start())
+            {
+                result.push_str(command.as_str());
+                end = command.end();
+                continue;
+            }
+            if !is_replace && is_last_word_phrase(old.as_str()) && !ordinary_positional {
+                result.push_str(command.as_str());
+                end = command.end();
+                continue;
+            }
+            if is_last_word_phrase(old.as_str()) && (spelling_attempt || ordinary_positional) {
                 if !prose {
                     result.push_str(command.as_str());
                     end = command.end();
                     continue;
                 }
-                let Some(next_end) = apply_positional_spelling(
-                    &mut result,
-                    new.as_str(),
-                    raw,
-                    command,
-                    &mut corrections,
-                    &mut correction_positions,
-                    prose,
-                ) else {
+                let next_end = if spelling_attempt {
+                    apply_positional_spelling(
+                        &mut result,
+                        new.as_str(),
+                        raw,
+                        command,
+                        &mut corrections,
+                        &mut correction_positions,
+                        prose,
+                    )
+                } else {
+                    apply_positional_word(&mut result, new.as_str(), command, raw, prose)
+                };
+                let Some(next_end) = next_end else {
                     result.push_str(command.as_str());
                     end = command.end();
                     continue;
                 };
                 positional_edit_seen = true;
+                unchanged_replacement = false;
                 end = next_end;
                 continue;
             }
@@ -304,7 +350,9 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
             let pattern =
                 Regex::new(&format!("(?i){}", regex::escape(old.as_str().trim()))).unwrap();
             let spelling_resolution = spelling::resolve(old.as_str().trim(), replacement);
-            if !prose && spelling_resolution != spelling::SpelledTarget::NotSpelling {
+            let is_spelling_resolution =
+                spelling_resolution != spelling::SpelledTarget::NotSpelling;
+            if !prose && is_spelling_resolution {
                 result.push_str(command.as_str());
                 end = command.end();
                 continue;
@@ -327,17 +375,27 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
             } else if let Some(found) = pattern
                 .find_iter(&result)
                 .filter(|m| has_word_boundaries(&result, m.start(), m.end()))
+                .filter(|m| !is_dot_embedded_token(&result, m.start(), m.end()))
                 .last()
                 .filter(|m| !is_protected_literal_or_comment(&result, m.start()))
             {
                 let before_replace = followed_by_scratch.then(|| result.clone());
                 let correction_count = corrections.len();
                 let position_count = correction_positions.len();
-                result.replace_range(found.range(), &replacement);
-                let correction = (old.as_str().trim().into(), replacement);
-                if !corrections.contains(&correction) {
-                    corrections.push(correction);
-                    correction_positions.push(result.len());
+                let exact_noop =
+                    prose && is_replace && !is_spelling_resolution && found.as_str() == replacement;
+                if found.as_str() != replacement {
+                    result.replace_range(found.range(), &replacement);
+                    unchanged_replacement = false;
+                    if is_replace {
+                        let correction = (old.as_str().trim().into(), replacement);
+                        if !corrections.contains(&correction) {
+                            corrections.push(correction);
+                            correction_positions.push(result.len());
+                        }
+                    }
+                } else {
+                    unchanged_replacement = exact_noop && !followed_by_scratch;
                 }
                 if followed_by_scratch {
                     let (removed, next_end) = apply_scratch(
@@ -349,6 +407,7 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
                         prose,
                     );
                     if removed {
+                        unchanged_replacement = false;
                         if let Some(next_end) = next_end {
                             end = next_end;
                             continue;
@@ -357,6 +416,7 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
                         result = before_replace.unwrap_or_default();
                         corrections.truncate(correction_count);
                         correction_positions.truncate(position_count);
+                        unchanged_replacement = false;
                         result.push_str(command.as_str());
                     }
                     end = command.end();
@@ -377,9 +437,12 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
             );
             if !removed {
                 result.push_str(command.as_str());
-            } else if let Some(next_end) = next_end {
-                end = next_end;
-                continue;
+            } else {
+                unchanged_replacement = false;
+                if let Some(next_end) = next_end {
+                    end = next_end;
+                    continue;
+                }
             }
         }
         end = command.end();
@@ -388,7 +451,7 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
     if positional_edit_seen {
         corrections.clear();
     }
-    (result, corrections)
+    (result, corrections, unchanged_replacement)
 }
 
 fn is_last_word_phrase(phrase: &str) -> bool {
@@ -396,6 +459,83 @@ fn is_last_word_phrase(phrase: &str) -> bool {
         phrase.trim().to_ascii_lowercase().as_str(),
         "last word" | "the last word"
     )
+}
+
+fn is_single_alphabetic_word(value: &str) -> bool {
+    let value = value.trim();
+    !value.is_empty() && value.chars().all(char::is_alphabetic)
+}
+
+fn contains_phrase(text: &str, phrase: &str) -> bool {
+    let pattern = Regex::new(&format!("(?i){}", regex::escape(phrase.trim()))).unwrap();
+    let found = pattern
+        .find_iter(text)
+        .any(|found| has_word_boundaries(text, found.start(), found.end()));
+    found
+}
+
+fn has_clear_boundary_before(text: &str, byte_index: usize) -> bool {
+    let prefix = text[..byte_index].trim_end();
+    text[..byte_index]
+        .trim_end()
+        .chars()
+        .next_back()
+        .is_some_and(|ch| {
+            matches!(ch, '.' | '!' | '?') || (ch == ',' && prefix.split_whitespace().count() >= 2)
+        })
+}
+
+fn is_dot_embedded_token(text: &str, start: usize, end: usize) -> bool {
+    let before = text[..start].chars().rev().take(2).collect::<Vec<_>>();
+    let after = text[end..].chars().take(2).collect::<Vec<_>>();
+    (before.len() == 2 && before[0] == '.' && before[1].is_alphanumeric())
+        || (after.len() == 2 && after[0] == '.' && after[1].is_alphanumeric())
+}
+
+fn has_dot_embedded_suffix(text: &str, byte_index: usize) -> bool {
+    let suffix = &text[byte_index..];
+    suffix
+        .strip_prefix('.')
+        .and_then(|rest| rest.chars().next())
+        .is_some_and(char::is_alphanumeric)
+}
+
+fn apply_positional_word(
+    result: &mut String,
+    target: &str,
+    command: regex::Match<'_>,
+    raw: &str,
+    prose: bool,
+) -> Option<usize> {
+    let (replacement, followed_by_scratch) = split_trailing_scratch(target);
+    if !is_single_alphabetic_word(replacement) || has_unfinished_scratch_suffix(target) {
+        return None;
+    }
+    let (word_start, word_end, old_word) = last_word_span(result)?;
+    if matches!(old_word.to_ascii_lowercase().as_str(), "am" | "pm") {
+        return None;
+    }
+    let before_replace = followed_by_scratch.then(|| result.clone());
+    result.replace_range(word_start..word_end, replacement.trim());
+    if followed_by_scratch {
+        let mut corrections = Vec::new();
+        let mut positions = Vec::new();
+        let (removed, next_end) = apply_scratch(
+            result,
+            &mut corrections,
+            &mut positions,
+            raw,
+            command,
+            prose,
+        );
+        if !removed {
+            *result = before_replace.unwrap_or_default();
+            return None;
+        }
+        return Some(next_end.unwrap_or(command.end()));
+    }
+    apply_command_terminator(result, command.as_str(), prose);
+    Some(command.end())
 }
 
 fn apply_command_terminator(result: &mut String, command: &str, prose: bool) {
@@ -600,6 +740,7 @@ fn is_command_discussion(text: &str, byte_index: usize) -> bool {
                     (?:\s+(?:the|these|those|to|that|please|just|literally|words?|phrase|command)){0,3}
                 |don['’]t|do\s+not|never|not|cannot|can['’]t|shouldn['’]t|wouldn['’]t
                 |(?:should|could|would|will|might|must|can|please|to|let['’]s)
+                |(?:how\s+do\s+i|(?:can|could|would|should|do)\s+(?:you|i|we|they|he|she))
             )[\s,:;–—-]*$",
         ).unwrap()
     });
@@ -1400,6 +1541,103 @@ mod tests {
             "Keep this. Call Sarah, replace last word with spelled S A R A, scratch that."
         )
         .is_empty());
+    }
+
+    #[test]
+    fn positional_ordinary_replacements_require_an_explicit_boundary_and_keep_literal_precedence() {
+        assert_eq!(
+            plain("Call Tuesday. Replace last word with Friday."),
+            "Call Friday."
+        );
+        assert_eq!(
+            plain("Call Tuesday. Change the last word to Friday."),
+            "Call Friday."
+        );
+        assert_eq!(
+            plain("The bus leaves on Saturday, change the last word to Sunday."),
+            "The bus leaves on Sunday."
+        );
+        assert_eq!(
+            plain("We need a taxi, replace the last word with car."),
+            "We need a car."
+        );
+        assert_eq!(
+            plain("The phrase last word appears. Replace last word with Friday."),
+            "The phrase Friday appears."
+        );
+        assert_eq!(
+            plain("The phrase last word appears. Change last word to final."),
+            "The phrase last word appears. Change last word to final."
+        );
+        for text in [
+            "How do I change the last word to Friday?",
+            "Can you replace the last word with Friday?",
+            "I would change the last word to Friday.",
+            "We can change the last word to Friday.",
+            "Call Tuesday replace last word with Friday.",
+            "Editor, change the last word to Friday.",
+            "What if I replace the last word with Friday?",
+        ] {
+            assert_eq!(plain(text), text);
+            assert!(extract_corrections(text).is_empty());
+        }
+        assert!(extract_corrections("Call Tuesday. Replace last word with Friday.").is_empty());
+        assert_eq!(
+            plain("Call Tuesday. Replace last word with Friday, scratch that."),
+            ""
+        );
+        assert_eq!(
+            plain("Use read.me. Replace read with written."),
+            "Use read.me. Replace read with written."
+        );
+        assert_eq!(
+            plain("Call Jim. Replace the last word with read.me."),
+            "Call Jim. Replace the last word with read.me."
+        );
+        assert_eq!(
+            plain("Meet at 3 PM. Change the last word to Tuesday."),
+            "Meet at 3 PM. Change the last word to Tuesday."
+        );
+    }
+
+    #[test]
+    fn exact_replace_noops_are_reported_without_learning() {
+        let process = |text: &str| {
+            TextEngine::default().process(text, CleanupLevel::Medium, &AppContext::default())
+        };
+        let unchanged = process("Meet Tuesday. Replace Tuesday with Tuesday.");
+        assert_eq!(unchanged.text, "Meet Tuesday.");
+        assert!(unchanged.unchanged_replacement);
+        assert!(extract_corrections("Meet Tuesday. Replace Tuesday with Tuesday.").is_empty());
+
+        let case_change = process("Meet Tuesday. Replace Tuesday with tuesday.");
+        assert_eq!(case_change.text, "Meet tuesday.");
+        assert!(!case_change.unchanged_replacement);
+        assert_eq!(
+            extract_corrections("Meet Tuesday. Replace Tuesday with tuesday."),
+            vec![("Tuesday".into(), "tuesday".into())]
+        );
+
+        let later_edit =
+            process("Meet Tuesday. Replace Tuesday with Tuesday. Replace Tuesday with Wednesday.");
+        assert_eq!(later_edit.text, "Meet Wednesday.");
+        assert!(!later_edit.unchanged_replacement);
+
+        let scratch = process("Meet Tuesday. Replace Tuesday with Tuesday, scratch that.");
+        assert!(!scratch.unchanged_replacement);
+
+        let mentioned = process("The docs say replace Tuesday with Tuesday.");
+        assert!(!mentioned.unchanged_replacement);
+        let terminal = AppContext {
+            bundle_id: "com.apple.Terminal".into(),
+            window_title: String::new(),
+        };
+        let code = TextEngine::default().process(
+            "Meet Tuesday. Replace Tuesday with Tuesday.",
+            CleanupLevel::Medium,
+            &terminal,
+        );
+        assert!(!code.unchanged_replacement);
     }
 
     #[test]

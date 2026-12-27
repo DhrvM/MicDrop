@@ -6,7 +6,10 @@ use std::sync::OnceLock;
 fn possible_edit() -> &'static Regex {
     static EDIT: OnceLock<Regex> = OnceLock::new();
     EDIT.get_or_init(|| {
-        Regex::new(r"(?i)\bscratch\s+that\b|\breplace\s+[^.!?\n]+?\s+with\b").unwrap()
+        Regex::new(
+            r"(?i)\bscratch\s+that\b|\breplace\s+[^.!?\n]+?\s+with\b|\bchange\s+(?:the\s+)?last\s+word\s+to\b",
+        )
+        .unwrap()
     })
 }
 
@@ -230,5 +233,14 @@ mod tests {
         let date = "Move it to March 12, no, I mean April 15.";
         let stable_before_day = date.find(" 15.").unwrap();
         assert!(hold_edit_preview(date, stable_before_day));
+    }
+
+    #[test]
+    fn holds_provisional_change_last_word_command() {
+        for provisional in ["Change last word to", "Change the last word to"] {
+            assert!(hold_edit_preview(provisional, provisional.len()));
+            let finalized = format!("{provisional} spelled Sara.");
+            assert!(!hold_edit_preview(&finalized, finalized.len()));
+        }
     }
 }
