@@ -1,6 +1,6 @@
 # MicDrop
 
-A native macOS dictation app written in Rust, with a small Objective-C bridge to AppKit, Accessibility, Keychain, and ScreenCaptureKit. Local NVIDIA Parakeet v3 handles speech; optional OpenAI cleanup edits text before insertion. No browser, Electron, Python inference server, or cloud speech service.
+MicDrop is a native macOS dictation app built with Rust and AppKit. Speech recognition, spoken commands, and text cleanup run on your Mac. The default model is NVIDIA Parakeet v3.
 
 > **Project status:** active experimental software for macOS. The core dictation, recovery, notch UI, personal vocabulary, snippets, and meeting utilities are implemented. Compatibility across editors and reliable punctuation for conversational speech still need broader device testing.
 
@@ -14,17 +14,16 @@ Requires macOS 13.3+, Xcode Command Line Tools, and Rust (tested with 1.99 on Ap
 
 ```sh
 ./scripts/setup.sh
-./dist/MicDrop.app/Contents/MacOS/micdrop key set
 open ./dist/MicDrop.app
 ```
 
-`key set` reads without echo and stores the key in macOS Keychain. The app also reads `OPENAI_API_KEY` from a project `.env` file when the variable is not already set. The environment takes precedence over `.env`, then Keychain. Restart after changing credentials. Never commit a real key. Rotate any key shared in chat before entering it here.
+Once setup has installed the model, dictation works offline. No API key is required.
 
 Focus an editable field, then **hold Control–Option–Space while speaking and release to finish**. The panel's Start/Stop button toggles hands-free recording. Grant MicDrop **Microphone** and **Accessibility** access when macOS requests them, then hold the shortcut again after the first permission dialog. A subtle animated rainbow halo follows the normal mouse pointer during dictation and finishing. It does not intercept clicks or replace the system cursor.
 
 In fields exposing a readable value and editable Accessibility text/selection, local speech previews appear directly in the field. Final cleanup revises that same dictation range on release. Moving the caret, typing, or changing focus stops automatic updates. Unsupported fields, including terminals, retain the final-insertion workflow and panel preview. The notch panel retains Start/Stop, Copy, Retry, and Cancel; the current UI has no opacity slider. This is a barebones live-text prototype: app compatibility, undo behavior, and rich-text formatting still need device testing.
 
-Use **Dictionary** or **Snippets** in the menu bar to manage entries. Say “insert snippet” followed by its name. Open **Dictation History** to read and copy saved text without triggering another insertion. **Inserted · Local cleanup** means the field accepted the local version after remote cleanup was unavailable. Hover over the notch for the reason.
+Use **Dictionary** or **Snippets** in the menu bar to manage entries. Say “insert snippet” followed by its name. Open **Dictation History** to read and copy saved text without triggering another insertion.
 
 If the input changes or stops delivering audio for more than three seconds, capture stops. Check the input, then use Retry for the captured portion if offered. Start a fresh dictation to use the new default microphone.
 
@@ -43,7 +42,7 @@ See the [design guide](design/README.md) for artwork, motion settings and native
 
 ### Download a release DMG
 
-The [Releases page](https://github.com/DhrvM/MicDrop/releases) contains self-contained Apple Silicon DMGs built from `main` release tags. Drag `MicDrop.app` to Applications, open it, and grant Microphone and Accessibility permissions. The release includes the verified Parakeet model, so no model download or Rust installation is required. Choose **Key > Set OpenAI API key** only for optional text cleanup. Speech recognition remains local and microphone audio is not sent to OpenAI.
+The [Releases page](https://github.com/DhrvM/MicDrop/releases) contains self-contained Apple Silicon DMGs built from `main` release tags. Drag `MicDrop.app` to Applications, open it, and grant Microphone and Accessibility permissions. The release includes the verified Parakeet model, so no model download or Rust installation is required. Check the release notes for older builds, which may include optional cloud cleanup.
 
 Initial public releases are ad-hoc signed. macOS may show an unidentified developer warning. Verify the `.sha256` file, move the app to Applications, open it once, then use **System Settings > Privacy & Security > Open Anyway** if macOS blocks it. If a runner cannot rasterize the optional app icon, the release remains functional and the source artwork is unchanged.
 
@@ -67,9 +66,9 @@ BIN=./dist/MicDrop.app/Contents/MacOS/micdrop
 "$BIN" recover purge <uuid>
 ```
 
-Choose `cleanup = "none"`, `"light"`, `"medium"`, or `"high"`. None makes no cleanup API call. Other levels have distinct prompts and a bounded timeout (default 1,500 ms); failure returns local text. `openai_model` defaults to `gpt-4.1-mini` and is configurable. `whisper_mode = true` enables bounded automatic gain control. Restart to apply settings; dictionary/snippet changes are picked up on the next dictation. Hotword changes reload the speech model once.
+Choose `cleanup = "none"`, `"light"`, `"medium"`, or `"high"`. New profiles use medium. Older profiles keep their existing level. The legacy `--remote` flag has no effect. Use `micdrop key clear` to remove a credential from an earlier build. `whisper_mode = true` enables bounded automatic gain control. Restart to apply settings; dictionary/snippet changes are picked up on the next dictation. Hotword changes reload the speech model once.
 
-Useful spoken commands:
+See [spoken formatting](docs/spoken-formatting.md) for punctuation and line breaks. The following commands also work locally.
 
 | Say | Result |
 | --- | --- |
@@ -81,7 +80,7 @@ Useful spoken commands:
 | `snake case request user end name` | `request_user` in code/terminal apps |
 | `mention file src/main.rs end file` | `@src/main.rs` in Cursor/Windsurf |
 
-Parakeet applies canonical vocabulary as decoder hotwords where supported (up to 512 valid phrases); every dictionary entry also participates in whole-word text replacement. Three matching **explicit** corrections promote a learned mapping. Applied spoken replacement commands count once per original successfully inserted dictation; retries and LLM edits do not. `dictionary learn` records a manual observation. Ordinary typing elsewhere is not monitored.
+Parakeet applies canonical vocabulary as decoder hotwords where supported (up to 512 valid phrases); every dictionary entry also participates in whole-word text replacement. Three matching **explicit** corrections promote a learned mapping. Applied spoken replacement commands count once per original successfully inserted dictation; retries and automatic edits do not. `dictionary learn` records a manual observation. Ordinary typing elsewhere is not monitored.
 
 ## Additional languages
 
@@ -108,7 +107,7 @@ Speaker diarization uses local pyannote segmentation plus 3D-Speaker embeddings.
 
 ## Data and failure behavior
 
-Audio is never sent to OpenAI. Only draft text and a locally chosen style prompt leave the machine; window titles are used locally and omitted from the request. Responses use `store:false` (this is not a claim that all provider retention is disabled). Expanded snippets bypass the LLM. No automatic clipboard replacement occurs during insertion.
+MicDrop processes audio and draft text locally. The app you dictate into may transmit inserted text under its own privacy settings. Some fields require a temporary clipboard paste.
 
 Private recovery directories hold interrupted recordings and transcripts. Successful dictation audio is removed unless `retain_audio = true`; transcript history remains until purged. The WAV header is flushed at least once per second, so an abrupt crash can lose up to the last flush interval. Permissions are 0700 for data directories and 0600 for files; files are not separately encrypted. No telemetry or cloud sync is implemented.
 
@@ -121,7 +120,7 @@ Private recovery directories hold interrupted recordings and transcripts. Succes
 ./scripts/bundle.sh
 ```
 
-The controller owns capture/recovery, a resident STT worker owns the native model, and a separate async worker handles cleanup. VAD endpoints are 360 ms with a 12-second maximum utterance. While speaking, one replaceable partial hypothesis is requested at most every 700 ms. Final utterances never reuse partial text. In the live-text prototype, local previews appear while speaking and remote cleanup runs once after stopping; that final network request can add latency. Recovery records expose actual first-preview and stop-to-insertion timings; see the benchmark command for isolated STT measurements.
+The controller owns capture/recovery, a resident STT worker owns the native model and cleanup runs locally. VAD endpoints are 360 ms with a 12-second maximum utterance. While speaking, one replaceable partial hypothesis is requested at most every 700 ms. Final utterances never reuse partial text. Recovery records expose actual first-preview and stop-to-insertion timings; see the benchmark command for isolated STT measurements.
 
 Model weights and third-party engines retain their own licenses: see [third-party notices](docs/third-party.md).
 
@@ -147,4 +146,4 @@ The project uses the default branch for integrated work. Small changes are easie
 
 ## Privacy and security
 
-MicDrop can process audio locally. Optional cleanup sends draft text to the configured OpenAI endpoint. Audio is not sent to that endpoint. Never commit `.env` files, API keys, recovery recordings, dictionary databases, or model weights. If you discover a security issue, avoid posting credentials or private transcripts in a public issue and contact the maintainer through the GitHub repository's private contact options.
+Dictation runs locally, including cleanup and retry. Never commit `.env` files, API keys, recovery recordings, dictionary databases, or model weights. If you discover a security issue, avoid posting credentials or private transcripts in a public issue and contact the maintainer through the GitHub repository's private contact options.

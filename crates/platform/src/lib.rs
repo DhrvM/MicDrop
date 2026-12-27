@@ -194,12 +194,6 @@ mod unsupported {
     pub fn request_microphone_permission() -> Result<bool> {
         unsupported()
     }
-    pub fn keychain_set_api_key(_: &str) -> Result<()> {
-        unsupported()
-    }
-    pub fn keychain_get_api_key() -> Result<Option<String>> {
-        unsupported()
-    }
     pub fn keychain_delete_api_key() -> Result<()> {
         unsupported()
     }

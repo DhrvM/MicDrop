@@ -1,5 +1,7 @@
 # Validation report
 
+The following dated results cover earlier builds. Remote cleanup and API-key setup have since been removed from dictation.
+
 ## Mac parity pass
 
 The [comparison plan](wispr-flow-parity.md) lists the outstanding paired trials. The Rust workspace passed 88 tests with local loopback allowed. The native panel, insertion predicate, AppKit library and both simulated notch layouts passed. Tests include abrupt process exit after saving live intent, mismatched recovery metadata, duplicate transcript previews, case-insensitive history search, literal multiline snippet storage, shortcut duplicates, sleep cancellation, and simulated microphone faults.
@@ -68,7 +70,6 @@ Reproduce:
 - The user confirmed that the timer starts with Control–Option–Space. The initial Command–Shift–Space shortcut conflicted with Siri; this was changed, then the shortcut was changed from toggle to hold-to-talk in response to testing. Key-release stop and final insertion still need user verification.
 - ScreenCaptureKit plus microphone meeting capture is compiled and its queue/timeline behavior is tested, but real meeting audio, Bluetooth-device latency and long-session drift are not yet validated.
 - Speaker diarization was smoke-tested on a short single-speaker fixture; multi-speaker accuracy and overlapped speech are not benchmarked.
-- OpenAI cleanup uses local mock HTTP tests. No live account request was made with the credential shared in chat; rotate that credential and configure it through `micdrop key set`.
 - Local Ollama summaries/action items require a separate installed model; no local summary model was available for an end-to-end quality test.
 - App is ad-hoc signed for local development, not notarized or tested on Intel Macs/macOS 13.3.
 

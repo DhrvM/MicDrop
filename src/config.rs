@@ -13,7 +13,10 @@ pub struct Config {
     pub microphone: Option<String>,
     pub whisper_mode: bool,
     pub cleanup: String,
+    /// Legacy setting retained so existing config files continue to load.
+    #[serde(skip_serializing)]
     pub openai_model: String,
+    #[serde(skip_serializing)]
     pub cleanup_timeout_ms: u64,
     pub overlay_opacity: f64,
     pub max_recording_seconds: u64,
@@ -61,7 +64,7 @@ impl Default for Config {
             threads: 4,
             microphone: None,
             whisper_mode: false,
-            cleanup: "light".into(),
+            cleanup: "medium".into(),
             openai_model: "gpt-4.1-mini".into(),
             cleanup_timeout_ms: 1500,
             overlay_opacity: 0.92,
@@ -91,103 +94,6 @@ pub fn default_path() -> PathBuf {
     data_dir().join("config.toml")
 }
 
-/// Read one explicitly trusted app/project dotenv path when the key was not
-/// already set. Existing environment variables win. Only OPENAI_API_KEY is
-/// imported; arbitrary dotenv settings must not alter the process.
-pub fn load_project_env() {
-    if stress_model().is_some()
-        || std::env::var_os("MICDROP_SKIP_DOTENV").is_some()
-        || std::env::var_os("OPENAI_API_KEY").is_some()
-    {
-        return;
-    }
-    for path in trusted_env_paths() {
-        let Ok(text) = std::fs::read_to_string(path) else {
-            continue;
-        };
-        if let Some(value) = parse_openai_key(&text) {
-            std::env::set_var("OPENAI_API_KEY", value);
-            break;
-        }
-    }
-}
-
-/// Empty values and the committed placeholder are treated as "no key".
-pub fn configured_api_key(value: &str) -> Option<String> {
-    let trimmed = value.trim();
-    if trimmed.is_empty() || is_placeholder_api_key(trimmed) {
-        None
-    } else {
-        Some(trimmed.to_owned())
-    }
-}
-
-fn is_placeholder_api_key(value: &str) -> bool {
-    matches!(
-        value.to_ascii_lowercase().as_str(),
-        "placeholder"
-            | "sk-placeholder"
-            | "sk-your-key-here"
-            | "sk-replace-me"
-            | "your-key-here"
-            | "changeme"
-    )
-}
-
-fn trusted_env_paths() -> Vec<PathBuf> {
-    let mut candidates = Vec::new();
-    if let Some(path) = std::env::var_os("MICDROP_ENV_FILE") {
-        candidates.push(PathBuf::from(path));
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        candidates.push(cwd.join(".env"));
-    }
-    candidates.push(data_dir().join(".env"));
-    let mut unique = Vec::new();
-    for candidate in candidates {
-        if !unique.contains(&candidate) {
-            unique.push(candidate);
-        }
-    }
-    unique
-}
-
-fn parse_openai_key(text: &str) -> Option<String> {
-    parse_env(text)
-        .into_iter()
-        .find(|(key, _)| key == "OPENAI_API_KEY")
-        .map(|(_, value)| value)
-}
-
-fn parse_env(text: &str) -> Vec<(String, String)> {
-    let mut pairs = Vec::new();
-    for raw in text.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let line = line.strip_prefix("export ").unwrap_or(line);
-        let Some((key, value)) = line.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        if key.is_empty() || key.contains(char::is_whitespace) {
-            continue;
-        }
-        let value = value.trim();
-        let value = if value.len() >= 2
-            && ((value.starts_with('"') && value.ends_with('"'))
-                || (value.starts_with('\'') && value.ends_with('\'')))
-        {
-            &value[1..value.len() - 1]
-        } else {
-            value
-        };
-        pairs.push((key.to_owned(), value.to_owned()));
-    }
-    pairs
-}
-
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
         let value = if path.exists() {
@@ -212,9 +118,6 @@ impl Config {
         }
         if !self.overlay_opacity.is_finite() || !(0.2..=1.0).contains(&self.overlay_opacity) {
             bail!("overlay_opacity must be between 0.2 and 1.0");
-        }
-        if !(100..=30_000).contains(&self.cleanup_timeout_ms) {
-            bail!("cleanup_timeout_ms must be between 100 and 30000");
         }
         if !(1..=14_400).contains(&self.max_recording_seconds) {
             bail!("max_recording_seconds must be between 1 and 14400");
@@ -305,7 +208,7 @@ mod tests {
     #[test]
     fn rejects_invalid_runtime_bounds_and_unknown_keys() {
         let config = Config {
-            cleanup_timeout_ms: 0,
+            threads: 0,
             ..Default::default()
         };
         assert!(config.validate().is_err());
@@ -337,25 +240,20 @@ mod tests {
     }
 
     #[test]
-    fn placeholder_api_key_is_unset_and_env_file_parses() {
-        assert!(configured_api_key("").is_none());
-        assert!(configured_api_key("  sk-placeholder  ").is_none());
-        assert_eq!(
-            configured_api_key("sk-live-example").as_deref(),
-            Some("sk-live-example")
-        );
-        let pairs = parse_env("# comment\nexport OPENAI_API_KEY=\"sk-placeholder\"\nOTHER=value\n");
-        assert_eq!(
-            pairs,
-            vec![
-                ("OPENAI_API_KEY".into(), "sk-placeholder".into()),
-                ("OTHER".into(), "value".into()),
-            ]
-        );
-        assert_eq!(
-            parse_openai_key("OTHER=do-not-import\nOPENAI_API_KEY='sk-example'\n"),
-            Some("sk-example".into())
-        );
+    fn legacy_remote_config_fields_are_accepted_but_unused() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("micdrop-config-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let path = root.join("config.toml");
+        std::fs::write(
+            &path,
+            "cleanup = 'high'\nopenai_model = 'gpt-4.1-mini'\ncleanup_timeout_ms = 9000\n",
+        )?;
+        let config = Config::load(&path)?;
+        assert_eq!(config.cleanup, "high");
+        assert_eq!(config.openai_model, "gpt-4.1-mini");
+        assert_eq!(config.cleanup_timeout_ms, 9000);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

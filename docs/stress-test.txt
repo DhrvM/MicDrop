@@ -15,7 +15,7 @@ INSTALL
 DICTATE
 Hold the shortcut shown in the menu while speaking. Release to finish. Try the
 menu-bar Start and Stop controls for hands-free use. This build includes
-Parakeet v3 and runs local dictation and cleanup without an OpenAI key.
+Parakeet v3 and runs dictation and cleanup entirely on your Mac.
 Use synthetic sentences. Keep sensitive information out of test recordings.
 
 STRESS CHECKS

@@ -143,13 +143,6 @@ pub fn describe(error: &str) -> Notice {
     if e.contains("cancel") {
         return notice("Dictation cancelled", "Your dictation was cancelled.", 0);
     }
-    if e.contains("openai") || e.contains("cleanup") {
-        return notice(
-            "Text cleanup unavailable",
-            "Your local transcript is available in History.",
-            COPY | HISTORY,
-        );
-    }
     if e.contains("delivery") || e.contains("insert") {
         return notice(
             "Check your draft",

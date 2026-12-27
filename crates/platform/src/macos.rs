@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::{anyhow, bail, Context};
+use anyhow::{anyhow, Context};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::{Arc, Mutex};
 
@@ -45,8 +45,6 @@ extern "C" {
     fn md_copy_text(text: *const c_char, error: *mut *mut c_char) -> i32;
     fn md_accessibility_granted(prompt: i32) -> i32;
     fn md_microphone_permission(error: *mut *mut c_char) -> i32;
-    fn md_keychain_set(key: *const c_char, error: *mut *mut c_char) -> i32;
-    fn md_keychain_get(error: *mut *mut c_char) -> *mut c_char;
     fn md_keychain_delete(error: *mut *mut c_char) -> i32;
     fn md_free(value: *mut c_void);
 }
@@ -329,27 +327,6 @@ pub fn request_microphone_permission() -> Result<bool> {
         native_result(0, error)?;
     }
     Ok(result == 1)
-}
-pub fn keychain_set_api_key(key: &str) -> Result<()> {
-    if key.trim().is_empty() {
-        bail!("The API key cannot be empty");
-    }
-    let key = cstring(key)?;
-    let mut error = std::ptr::null_mut();
-    let result = unsafe { md_keychain_set(key.as_ptr(), &mut error) };
-    native_result(result, error)
-}
-pub fn keychain_get_api_key() -> Result<Option<String>> {
-    let mut error = std::ptr::null_mut();
-    let value = unsafe { md_keychain_get(&mut error) };
-    if !error.is_null() {
-        return Err(anyhow!(unsafe { take_string(error) }));
-    }
-    if value.is_null() {
-        Ok(None)
-    } else {
-        Ok(Some(unsafe { take_string(value) }))
-    }
 }
 pub fn keychain_delete_api_key() -> Result<()> {
     let mut error = std::ptr::null_mut();

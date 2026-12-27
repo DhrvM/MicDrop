@@ -518,36 +518,6 @@ static void keychainError(char **error, OSStatus status) {
     NSString *detail = CFBridgingRelease(SecCopyErrorMessageString(status, NULL));
     fail(error, [NSString stringWithFormat:@"Keychain operation failed (%d): %@", (int)status, detail ?: @"unknown error"]);
 }
-int md_keychain_set(const char *key, char **error) {
-    @autoreleasepool {
-        NSData *data = [[NSString stringWithUTF8String:key] dataUsingEncoding:NSUTF8StringEncoding];
-        NSMutableDictionary *query = keyQuery();
-        NSDictionary *update = @{(__bridge id)kSecValueData:data};
-        OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)update);
-        if (status == errSecItemNotFound) {
-            [query addEntriesFromDictionary:update];
-            query[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-            status = SecItemAdd((__bridge CFDictionaryRef)query, NULL);
-        }
-        if (status != errSecSuccess) { keychainError(error, status); return 0; }
-        return 1;
-    }
-}
-char *md_keychain_get(char **error) {
-    @autoreleasepool {
-        NSMutableDictionary *query = keyQuery();
-        query[(__bridge id)kSecReturnData] = @YES;
-        query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
-        CFTypeRef result = NULL;
-        OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
-        if (status == errSecItemNotFound) return NULL;
-        if (status != errSecSuccess) { keychainError(error, status); return NULL; }
-        NSData *data = CFBridgingRelease(result);
-        NSString *key = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        if (!key) { fail(error, @"Stored API key is not valid UTF-8"); return NULL; }
-        return strdup(key.UTF8String);
-    }
-}
 int md_keychain_delete(char **error) {
     @autoreleasepool {
         OSStatus status = SecItemDelete((__bridge CFDictionaryRef)keyQuery());

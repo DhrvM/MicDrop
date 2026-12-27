@@ -85,10 +85,7 @@ System Settings → Privacy & Security to enable text insertion. Development CLI
 runs may inherit the launching terminal's microphone permission; use the bundle
 for the clearest permission identity.
 
-API key helpers use a local generic-password Keychain item under service
-`com.bombaylabs.micdrop.openai`, account `api-key`. The item is marked
-`AfterFirstUnlockThisDeviceOnly`, so it is not a cloud-sync mechanism. Key text is
-never included in native errors or bundle resources.
+`micdrop key clear` removes a credential saved by an earlier build. Dictation does not read Keychain credentials.
 
 ### Signing troubleshooting
 

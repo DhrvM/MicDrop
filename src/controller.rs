@@ -9,9 +9,7 @@ use micdrop_audio::{
     Segmenter, VadConfig,
 };
 use micdrop_platform::{self as platform, TargetSnapshot, UiPhase, UiUpdate, UserAction};
-use micdrop_text::{
-    AppContext, CleanupLevel, EditOutcome, OpenAiConfig, OpenAiEditor, Store, TextEngine,
-};
+use micdrop_text::{AppContext, CleanupLevel, Store, TextEngine};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -46,53 +44,10 @@ pub fn recognizer_options(config: &Config) -> RecognizerOptions {
     }
 }
 
-pub fn api_key() -> Option<String> {
-    if config::stress_model().is_some() {
-        return None;
-    }
-    std::env::var("OPENAI_API_KEY")
-        .ok()
-        .and_then(|value| crate::config::configured_api_key(&value))
-        .or_else(|| {
-            platform::keychain_get_api_key()
-                .ok()
-                .flatten()
-                .and_then(|value| crate::config::configured_api_key(&value))
-        })
-}
-
-pub fn editor(config: &Config) -> Option<OpenAiEditor> {
-    api_key().and_then(|key| {
-        OpenAiEditor::new(
-            key,
-            OpenAiConfig {
-                model: config.openai_model.clone(),
-                timeout_ms: config.cleanup_timeout_ms,
-                ..Default::default()
-            },
-        )
-        .ok()
-    })
-}
-
 pub fn engine(store: &Store) -> Result<TextEngine> {
     Ok(TextEngine::new(store.vocabulary()?, store.snippets()?))
 }
 
-#[derive(Clone)]
-struct EditJob {
-    generation: u64,
-    revision: u64,
-    text: String,
-    protected: bool,
-    context: AppContext,
-}
-struct Edited {
-    generation: u64,
-    revision: u64,
-    outcome: EditOutcome,
-    millis: u64,
-}
 struct Work {
     generation: u64,
     segment_id: u64,
@@ -123,7 +78,8 @@ struct Session {
     raw: String,
     pending: usize,
     revision: u64,
-    edited: Option<Edited>,
+    edited: Option<String>,
+    cleanup_ms: u64,
     started: Instant,
     stopped: bool,
     is_retry: bool,
@@ -174,23 +130,6 @@ fn live_status() -> String {
 
 const SPEAKING_RMS_THRESHOLD: f32 = 0.012;
 const SUCCESS_PHASE_DURATION: Duration = Duration::from_millis(750);
-
-fn cleanup_notice(reason: &str) -> &'static str {
-    match reason {
-        "OpenAI cleanup returned HTTP 401" | "OpenAI cleanup returned HTTP 403" => {
-            "AI cleanup denied. Check your OpenAI key and project access."
-        }
-        "OpenAI cleanup returned HTTP 429" => {
-            "AI cleanup limit reached. Check your quota or try later."
-        }
-        "OpenAI cleanup deadline exceeded" => "AI cleanup timed out. Local edits kept.",
-        "OpenAI cleanup connection failed" => "AI cleanup offline. Check your connection.",
-        "OpenAI key is not configured; used local cleanup" => {
-            "To enable AI cleanup, set your OpenAI key with micdrop key set."
-        }
-        _ => "AI cleanup unavailable. Local edits kept.",
-    }
-}
 
 fn ui_phase(state: &UiUpdate, ready: bool, cleaning: bool, success: Option<UiPhase>) -> UiPhase {
     if state.error.is_some() {
@@ -288,46 +227,6 @@ fn start_stt(
         })
         .expect("create STT worker");
     (work_queue, result_rx)
-}
-
-fn start_editor(
-    config: &Config,
-) -> (
-    tokio::sync::watch::Sender<Option<EditJob>>,
-    Receiver<Edited>,
-) {
-    let remote = editor(config);
-    let cleanup_level = level(config);
-    let (tx, mut rx) = tokio::sync::watch::channel::<Option<EditJob>>(None);
-    let (result_tx, result_rx) = mpsc::channel();
-    std::thread::Builder::new().name("micdrop-cleanup".into()).spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("cleanup runtime");
-        runtime.block_on(async move {
-            while rx.changed().await.is_ok() {
-                loop {
-                    let Some(job) = rx.borrow_and_update().clone() else { break; };
-                    let started = Instant::now();
-                    let future = async {
-                        if job.protected || cleanup_level == CleanupLevel::None || job.text.trim().is_empty() {
-                            EditOutcome { text: job.text.clone(), used_llm: false, fallback_reason: None, elapsed_ms: 0 }
-                        } else if let Some(ref editor) = remote {
-                            editor.cleanup(&job.text, cleanup_level, &job.context).await
-                        } else {
-                            EditOutcome { text: job.text.clone(), used_llm: false, fallback_reason: config::stress_model().is_none().then(|| "OpenAI key is not configured; used local cleanup".into()), elapsed_ms: 0 }
-                        }
-                    };
-                    tokio::select! {
-                        outcome = future => {
-                            let _ = result_tx.send(Edited { generation: job.generation, revision: job.revision, outcome, millis: started.elapsed().as_millis() as u64 });
-                            break;
-                        }
-                        changed = rx.changed() => { if changed.is_err() { return; } }
-                    }
-                }
-            }
-        });
-    }).expect("create cleanup worker");
-    (tx, result_rx)
 }
 
 fn queue_segment(
@@ -474,7 +373,6 @@ fn control(
     let store = Store::open(data.join("dictionary.sqlite"))?;
     let mut text_engine = engine(&store)?;
     let (work_queue, stt_rx) = start_stt(&config, hotwords(&store, &config)?);
-    let (edit_tx, edit_rx) = start_editor(&config);
     let mut state = UiUpdate {
         phase: UiPhase::Loading,
         busy: true,
@@ -542,7 +440,6 @@ fn control(
                     };
                     let _ = stop_session(&mut active, &work_queue);
                     work_queue.stop(active.generation);
-                    let _ = edit_tx.send(None);
                     let mut unsafe_to_retry = active.live == LiveState::Blocked;
                     if active.live == LiveState::Active {
                         if platform::cancel_live_text(&active.target).is_err() {
@@ -680,6 +577,7 @@ fn control(
                             pending: 0,
                             revision: 0,
                             edited: None,
+                            cleanup_ms: 0,
                             started: Instant::now(),
                             stopped: false,
                             is_retry: retry,
@@ -1063,17 +961,6 @@ fn control(
                 }
             }
         }
-        while let Ok(edit) = edit_rx.try_recv() {
-            if let Some(active) = session
-                .as_mut()
-                .filter(|s| s.generation == edit.generation && s.revision == edit.revision)
-            {
-                if active.live != LiveState::Active && active.live != LiveState::Blocked {
-                    state.transcript = Some(edit.outcome.text.clone());
-                }
-                active.edited = Some(edit);
-            }
-        }
         if let Some(error) = failure {
             let mut reported_error = notice::describe(&error);
             if let Some(mut active) = session.take() {
@@ -1103,49 +990,41 @@ fn control(
                 }
             }
             work_queue.stop(generation);
-            let _ = edit_tx.send(None);
             state.error = Some(reported_error);
             state.recording = false;
             state.busy = false;
             state.rms = 0.0;
         }
 
-        // Remote cleanup runs only once, after the audio has stopped. Earlier
-        // revisions are already visible through the local deterministic engine;
-        // this prevents an old LLM reply from erasing a newer live partial.
+        // Finalize the stopped transcript locally after all recognition work has completed.
         if let Some(active) = session
             .as_mut()
             .filter(|s| s.stopped && s.pending == 0 && s.revision > 0 && !s.cleanup_queued)
         {
+            let cleanup_started = Instant::now();
             let processed = text_engine.process(&active.raw, level(&config), &active.context);
+            active.cleanup_ms = cleanup_started.elapsed().as_millis() as u64;
             active.cleanup_queued = true;
-            let _ = edit_tx.send(Some(EditJob {
-                generation: active.generation,
-                revision: active.revision,
-                protected: processed.skip_remote_cleanup(),
-                text: processed.text,
-                context: active.context.clone(),
-            }));
+            if active.live != LiveState::Active && active.live != LiveState::Blocked {
+                state.transcript = Some(processed.text.clone());
+            }
+            active.edited = Some(processed.text);
         }
 
         let finished = session.as_ref().is_some_and(|active| {
             active.stopped
                 && active.pending == 0
-                && (active.revision == 0
-                    || active
-                        .edited
-                        .as_ref()
-                        .is_some_and(|e| e.revision == active.revision))
+                && (active.revision == 0 || active.edited.is_some())
         });
         if finished {
             let mut active = session.take().unwrap();
-            let (text, warning) = if let Some(edit) = active.edited {
-                active.journal.record.cleanup_ms = edit.millis;
-                active.journal.record.used_llm = edit.outcome.used_llm;
-                active.journal.record.cleanup_fallback = edit.outcome.fallback_reason.clone();
-                (edit.outcome.text, edit.outcome.fallback_reason)
+            let text = if let Some(text) = active.edited {
+                active.journal.record.cleanup_ms = active.cleanup_ms;
+                active.journal.record.used_llm = false;
+                active.journal.record.cleanup_fallback = None;
+                text
             } else {
-                (String::new(), None)
+                String::new()
             };
             if !text.is_empty() {
                 last_text = text.clone();
@@ -1255,20 +1134,10 @@ fn control(
                     final_write,
                     FinalWrite::ReplaceLive | FinalWrite::InjectFinal
                 );
-            success_until = verified.then(|| {
-                if warning.is_some() {
-                    (
-                        Instant::now() + Duration::from_secs(2),
-                        UiPhase::LocalSuccess,
-                    )
-                } else {
-                    (Instant::now() + SUCCESS_PHASE_DURATION, UiPhase::Success)
-                }
-            });
+            success_until =
+                verified.then(|| (Instant::now() + SUCCESS_PHASE_DURATION, UiPhase::Success));
             state.transcript = Some(if text.is_empty() {
                 "No speech detected".into()
-            } else if let Some(reason) = warning.as_deref().filter(|_| verified) {
-                cleanup_notice(reason).into()
             } else if delivered && final_write == FinalWrite::ReplaceLive {
                 "Dictation complete in the focused field.".into()
             } else {
@@ -1360,9 +1229,6 @@ mod tests {
         assert_eq!(ui_phase(&state, true, false, local), UiPhase::LocalSuccess);
         state.error = Some(notice::describe("Delivery unconfirmed"));
         assert_eq!(ui_phase(&state, true, false, local), UiPhase::Error);
-        assert!(cleanup_notice("OpenAI cleanup returned HTTP 401").contains("key"));
-        assert!(cleanup_notice("OpenAI cleanup returned HTTP 429").contains("quota"));
-        assert!(!cleanup_notice("untrusted response content").contains("untrusted"));
     }
 
     #[test]

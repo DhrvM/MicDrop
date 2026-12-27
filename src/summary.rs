@@ -42,6 +42,7 @@ pub async fn summarize(config: &Config, text: &str) -> Result<MeetingSummary> {
     }
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(180))
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let spans: Vec<SourceSpan> = split_text(text, 12_000)
@@ -260,6 +261,19 @@ fn split_text(text: &str, limit: usize) -> Vec<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn summary_rejects_non_loopback_endpoint_without_sending_transcript() {
+        let config = Config {
+            local_summary_url: "https://example.com".into(),
+            ..Config::default()
+        };
+        let error = summarize(&config, "private meeting transcript")
+            .await
+            .unwrap_err();
+        assert!(error.to_string().contains("local Ollama endpoint"));
+    }
+
     #[test]
     fn splitting_keeps_all_unicode_evidence() {
         let text = "你好 world\nline two with résumé and more words";

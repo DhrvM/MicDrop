@@ -33,10 +33,9 @@ MicDrop ${MICDROP_VERSION}
 1. Drag MicDrop.app to Applications.
 2. Open it from Applications.
 3. Grant Microphone and Accessibility permissions when macOS asks.
-4. Choose Key > Set OpenAI API key for optional text cleanup.
-5. Hold Control-Option-Space while speaking, then release to insert text.
+4. Hold Control-Option-Space while speaking, then release to insert text.
 
-Speech recognition runs locally. Optional cleanup sends draft text, not audio.
+Speech recognition and text formatting run locally.
 This release is ad-hoc signed, so macOS may show an unidentified developer
 warning. Verify the checksum and choose Open Anyway in Privacy & Security.
 EOF

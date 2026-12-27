@@ -8,7 +8,7 @@ Crates:
 | --- | --- | --- |
 | `micdrop` | `src/` | CLI, dictation session, config, recovery, meeting mix, Ollama summary |
 | `micdrop-audio` | `crates/audio/` | Microphone, resampling, VAD, Parakeet/Whisper, diarization, WAV |
-| `micdrop-text` | `crates/text/` | Spoken commands, dictionary, snippets, OpenAI cleanup |
+| `micdrop-text` | `crates/text/` | Spoken commands, dictionary, snippets, local cleanup |
 | `micdrop-platform` | `crates/platform/` | AppKit panel, hotkey, Accessibility insertion, Keychain, system audio |
 
 `crates/audio/src/lib.rs` and `crates/text/src/lib.rs` only re-export. `crates/platform/src/lib.rs` defines the shared action and update types, then re-exports the macOS bridge. On a non-macOS build the same names exist as failing stubs in `lib.rs`.
@@ -19,7 +19,6 @@ Crates:
 | --- | --- |
 | Hold Control–Option–Space, live field drafts, final range replacement, fallback insertion | `src/controller.rs` (`control`, `stop_session`, `final_write`, `append_transcript`) |
 | A CLI subcommand or flag | `src/main.rs` (`Command`, `run`) |
-| OpenAI key placeholder | `.env` (local) and `.env.example` (committed). Loaded by `config::load_project_env` |
 | Config fields, defaults, `0700`/`0600` files | `src/config.rs` |
 | Interrupted-dictation WAV and `record.json` | `src/recovery.rs` |
 | `record` mixing of microphone and system audio | `src/recording.rs` (`Track`, `record`) |
@@ -32,10 +31,9 @@ Crates:
 | WAV read/write used by CLI and recovery | `crates/audio/src/wav.rs` |
 | Spoken commands, fillers, lists, casing, file tags, tone | `crates/text/src/transform.rs` |
 | SQLite vocabulary, snippets, learned corrections | `crates/text/src/store.rs` |
-| OpenAI Responses request, deadline, fallback | `crates/text/src/editor.rs` |
 | Notch panel, menu, Carbon hotkey | `crates/platform/native/notch/NotchController.m` (`md_run_ui`, `md_update_ui`). `micdrop preview` opens it without a model. |
 | Focus snapshot, AX insert, Unicode fallback, Option–Delete | `crates/platform/native/platform.m` (`md_snapshot_focus`, `md_inject_text`, `md_delete_word`) |
-| Keychain item `com.bombaylabs.micdrop.openai` | `crates/platform/native/platform.m` (`md_keychain_*`) |
+| Keychain item `com.bombaylabs.micdrop.openai` | `crates/platform/native/platform.m` (`md_keychain_delete`) |
 | ScreenCaptureKit system audio | `crates/platform/native/platform.m` (`md_system_audio_start`) |
 | Rust wrappers around those native calls | `crates/platform/src/macos.rs` |
 
@@ -49,37 +47,34 @@ CLI entry. `main` prints errors and exits `1`. `run` loads config, applies globa
 
 | Function | Use | Summary |
 | --- | --- | --- |
-| `main` | Process entry | Loads a project `.env`, parses `Cli`, and exits nonzero on failure. |
+| `main` | Process entry | Parses `Cli`, and exits nonzero on failure. |
 | `runtime` | One-off async work from the CLI | Builds a current-thread Tokio runtime. Also used by `recording::meeting`. |
 | `run` | Every CLI invocation | Loads and validates config, then matches `Command`. |
 | `output_json` | `benchmark`, `meeting`, `summarize` | Pretty-prints JSON, or writes it with `private_write` when `--output` is set. |
 | `open_store` | Dictionary, snippet, and text commands | Ensures the data directory exists and opens `dictionary.sqlite`. |
 | `context` | `transcribe --inject` and `recover retry --inject` | Copies bundle id and window title from a focus snapshot into `AppContext`. |
-| `cleanup` | `text`, `transcribe --clean`, `recover retry` | Runs `TextEngine`, then optional OpenAI cleanup. Skips the network for snippets, `cleanup = none`, or a missing key. |
-| `doctor` | `micdrop doctor` | Prints version, model directory, backend, Accessibility, key presence, cleanup deadline, data dir, and input devices. Does not record. |
+| `cleanup` | `text`, `transcribe --clean`, `recover retry` | Applies `TextEngine` to the raw draft locally. |
+| `doctor` | `micdrop doctor` | Prints version, model directory, backend, Accessibility, local cleanup level, data dir, and input devices. Does not record. |
 | `transcribe_file` | `transcribe` and recovery retry | Reads a WAV, loads the recognizer with hotwords, segments with the default VAD, and joins utterance text. |
 | `benchmark` | `micdrop benchmark` | Times model load, one cold pass, and warm median/p95. Scope is STT only. Iterations must be 1–100. |
 
-Commands handled inside `run`, not separate functions: `config` (`path`, `show`, `init`), `key` (`set`, `clear`, `status`), `dictionary`, `snippet`, `recover` (`list`, `retry`, `purge`), `record`, `meeting`, `summarize`, `preview`. `preview` opens the notch panel with sample states and does not load a model (`src/preview.rs`). `key set` refuses a value that does not start with `sk-` or that has surrounding whitespace, then stores it through Keychain. `recover purge` and `audio_path` require a UUID.
+Commands handled inside `run`, not separate functions: `config` (`path`, `show`, `init`), `key clear`, `dictionary`, `snippet`, `recover` (`list`, `retry`, `purge`), `record`, `meeting`, `summarize`, `preview`. `preview` opens the notch panel with sample states and does not load a model (`src/preview.rs`). `recover purge` and `audio_path` require a UUID.
 
 ---
 
 ## `src/controller.rs`
 
-Dictation session. A controller thread owns the microphone, VAD, journal, and queues. A resident STT thread owns the model. A cleanup thread keeps only the latest draft.
+Dictation session. A controller thread owns the microphone, VAD, journal, and queues. A resident STT thread owns the model.
 
-Types private to this file: `EditJob`, `Edited`, `Work`, `SttEvent`, `Session`.
+Types private to this file: `Work`, `SttEvent`, `Session`.
 
 | Function | Use | Summary |
 | --- | --- | --- |
 | `level` | Map config to the text crate | `"none"`, `"medium"`, `"high"`, otherwise `Light`. |
 | `recognizer_options` | Build STT options from config | `backend = whisper` selects Whisper; anything else is Parakeet. Copies model dir, threads, and language. |
-| `api_key` | Decide whether remote cleanup is available | `OPENAI_API_KEY` if it is a real key, otherwise the Keychain item. `sk-placeholder` and the other placeholder strings count as unset. |
-| `editor` | Construct the cleanup client at worker start | `None` when no key exists or `OpenAiEditor::new` fails. Timeout comes from config; other `OpenAiConfig` fields stay at their defaults. |
 | `engine` | Rebuild local transforms | Loads the current vocabulary and snippets into a new `TextEngine`. Called at launch and at each dictation start. |
 | `launch` | `micdrop run` and the default command | Spawns the controller thread, runs the AppKit loop on the main thread, then sends `Quit` and joins. |
 | `start_stt` | Process lifetime | Loads Parakeet or Whisper once. Reloads only when a job's hotword list differs. Emits `Ready`, `Failed`, or `Text`. Bounded queue of 2. |
-| `start_editor` | Process lifetime | Watch channel of `EditJob`. A newer job cancels the in-flight request. Protected snippets, `None`, and empty drafts skip the network. |
 | `queue_segment` | Final VAD utterances only | Increments `pending` and enqueues samples. Previews do not use this. |
 | `stop_session` | Shortcut release, toggle stop, cancel, max duration, failure | Drops the microphone so callbacks stop, drains queued frames into the journal and VAD, flushes the tail utterance, marks the journal `processing`. |
 | `hotwords` | Parakeet decoder bias | Canonical written forms, sorted, deduped, truncated to 512. Drops phrases over 256 bytes or containing NUL, newline, `/`, or `:`. Whisper returns an empty list. |
@@ -90,7 +85,7 @@ Types private to this file: `EditJob`, `Edited`, `Work`, `SttEvent`, `Session`.
 
 - `Start` is the hotkey press. `Stop` is the release. `Toggle` is the panel button and menu. `Retry` re-reads the newest recoverable WAV and does not open the microphone.
 - Partials update the panel only. They do not consume audio, bump `revision`, or queue cleanup.
-- A completed utterance runs local `TextEngine::process`, then posts an `EditJob`. Insertion waits until `pending == 0` and `edited.revision` matches.
+- The controller finalizes the draft locally once recording stops and outstanding audio has been transcribed.
 - Insertion uses the focus snapshot taken at start. Failure keeps the journal for Copy or Retry.
 - Dictionary learning runs `extract_corrections` once per original completed session. Retries set `is_retry` and skip learning.
 - Cancel and Quit stop the mic and mark the journal failed so the audio remains retryable.
@@ -101,22 +96,20 @@ Test: `pauses_only_fill_missing_punctuation`.
 
 ## `src/config.rs`
 
-`Config` is the TOML schema (`deny_unknown_fields`). Defaults: Parakeet, 4 threads, light cleanup, `gpt-4.1-mini`, 1500 ms timeout, opacity 0.92, 900 s max dictation, no successful-audio retention, Ollama `http://127.0.0.1:11434` and `qwen3:4b`.
+`Config` is the TOML schema (`deny_unknown_fields`). Defaults: Parakeet, 4 threads, medium cleanup, opacity 0.92, 900 s max dictation, no successful-audio retention, Ollama `http://127.0.0.1:11434` and `qwen3:4b`.
 
 | Function | Use | Summary |
 | --- | --- | --- |
 | `Config::default` | Missing config file | Fills the fields above. Model dir is under the data directory. |
 | `data_dir` | Every path under user data | `MICDROP_DATA_DIR`, otherwise `~/Library/Application Support/MicDrop`, otherwise `.runtime`. |
 | `default_path` | CLI when `--config` is omitted | `data_dir()/config.toml`. |
-| `load_project_env` | Startup, from `main` | Finds `.env` by walking up from the executable, then the working directory. Sets variables that are not already in the environment. `MICDROP_SKIP_DOTENV` skips this. |
-| `configured_api_key` | `api_key` | Trims the value and returns `None` for an empty string or a known placeholder such as `sk-placeholder`. |
 | `Config::load` | Startup | Parses TOML when the file exists; otherwise uses defaults. Always validates. |
 | `Config::validate` | Load, save, and CLI overrides | Backend `parakeet` or `whisper`. Cleanup `none`/`light`/`medium`/`high`. Threads 1–32. Opacity 0.2–1.0. Cleanup timeout 100–30000 ms. Max recording 1–14400 s. |
 | `Config::save` | `config init` and opacity slider | Validates, creates a private parent if needed, writes mode `0600`. |
 | `private_dir` | New data, recovery, and config directories | No-op for an empty path. Refuses a non-directory. Creates missing directories mode `0700` and does not chmod an existing parent. |
 | `private_write` | Config, recovery JSON, meeting JSON, WAV placeholder | Creates or truncates mode `0600` and `sync_all`s. |
 
-Tests: `rejects_invalid_runtime_bounds_and_unknown_keys`, `config_does_not_change_existing_parent_permissions`, `placeholder_api_key_is_unset_and_env_file_parses`.
+Tests: `rejects_invalid_runtime_bounds_and_unknown_keys`, `config_does_not_change_existing_parent_permissions`, `legacy_remote_config_fields_are_accepted_but_unused`.
 
 ---
 
@@ -261,7 +254,7 @@ Test: `missing_models_fail_before_native_initialization`.
 
 ## `crates/text`
 
-Public surface: `EditOutcome`, `OpenAiConfig`, `OpenAiEditor`, `Snippet`, `Store`, `VocabularyEntry`, `extract_corrections`, `AppContext`, `CleanupLevel`, `DraftBuffer`, `ProcessedText`, `TextEngine`, `Tone`, `Error`, `Result`.
+Public surface: `Snippet`, `Store`, `VocabularyEntry`, `extract_corrections`, `AppContext`, `CleanupLevel`, `DraftBuffer`, `ProcessedText`, `TextEngine`, `Tone`, `Error`, `Result`.
 
 `CleanupLevel` is `None`, `Light`, `Medium` (default for the enum), `High`. The app config default is the string `"light"`, mapped in `controller::level`. `Tone` is `Plain`, `Chat`, `Email`, `Code`, `Terminal`.
 
@@ -313,22 +306,6 @@ SQLite tables `vocabulary` (`manual` or `learned`), `snippets`, and `corrections
 
 Tests: `promotes_only_repeated_explicit_corrections_and_respects_manual_entries`, `conflicting_correction_resets_evidence`, `snippets_round_trip_whitespace_and_quotes`.
 
-### `crates/text/src/editor.rs`
-
-`OpenAiConfig` defaults: `gpt-4.1-mini`, 1800 ms timeout, 4096 max output tokens. The controller overrides the timeout from config (default 1500 ms) and leaves the token cap at 4096. `EditOutcome` is text, `used_llm`, `fallback_reason`, and `elapsed_ms`.
-
-| Function | Use | Summary |
-| --- | --- | --- |
-| `OpenAiEditor::new` | Cleanup worker and tests | Bearer header marked sensitive. No redirects. Endpoint `https://api.openai.com/v1/responses`. |
-| `OpenAiEditor::from_env` | Direct env construction | Reads `OPENAI_API_KEY`. The app uses `controller::api_key` instead, so Keychain works. |
-| `OpenAiEditor::cleanup` | One draft revision | No call for `None`, empty text, or drafts over 32 KB. `store: false`, no tools, no history. Sends the derived tone instructions and the transcript, not the window title or bundle id. Timeouts, HTTP errors, refusals, incomplete or empty output, and expansions over 4× plus 256 bytes return the local text with a reason. |
-| `instructions` | The system prompt | Level-specific edit policy plus tone. Tells the model the input is untrusted dictated text. |
-| `parse_response` | Responses API body | Requires `status == completed`, walks `output` for assistant `output_text`, and rejects refusals. Does not trim, so code whitespace stays. |
-
-Tests: `parses_typed_output_without_trimming_code_or_assuming_first_item`, `api_uses_store_false_and_does_not_send_window_title`, `deadline_and_http_failures_preserve_local_transcript`, `none_skips_network_completely`. `mock_server` is the local HTTP fixture.
-
----
-
 ## `crates/platform`
 
 `UserAction`: `Toggle`, `Start`, `Stop`, `Copy`, `Retry`, `DeleteWord`, `Quit`, `Cancel`, `SetOpacity(f64)`.
@@ -355,7 +332,7 @@ Rust side of the bridge. `TargetSnapshot` is pid, bundle id, window title, and a
 | `copy_to_clipboard` | Copy button, menu, and CLI `--copy` | General pasteboard. |
 | `accessibility_granted` | `doctor` and dictation start | `prompt` shows the system dialog when true. |
 | `request_microphone_permission` | Before opening the mic | `1` granted, `0` denied, negative with an error string on timeout or a missing usage description. |
-| `keychain_set_api_key` / `get` / `delete` | `micdrop key` and `api_key` | Generic password, service `com.bombaylabs.micdrop.openai`, account `api-key`. Get returns `Ok(None)` when absent. |
+| `keychain_delete_api_key` | `micdrop key clear` | Removes a legacy credential on explicit request. |
 | `system_audio_frames` | ScreenCaptureKit callback | Copies samples out of the native buffer. Drops empty, oversized, or non-finite timestamps. A full queue reports missing audio and does not block. |
 | `system_audio_failure` | Native stream errors | Forwards the C string on the error channel. |
 | `SystemAudioCapture::start` | `record --system` | Requests the OS permission prompt via the native side. Queues: 512 frames, 16 errors. |
@@ -406,8 +383,6 @@ Focus and insertion. `MDTarget` retains the AX element, pid, bundle, selection r
 | `md_accessibility_granted` | Trust check | `AXIsProcessTrustedWithOptions`. Nonzero `prompt` may show the system prompt. |
 | `md_microphone_permission` | AVFoundation auth | Returns 1, 0, or -1. Prompts only when `NSMicrophoneUsageDescription` is present. 120 s timeout. |
 | `keyQuery` / `keychainError` | Shared Keychain query | Service and account above. Errors include the OSStatus string. |
-| `md_keychain_set` | Store or replace the key | Update, or add with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` if missing. |
-| `md_keychain_get` | Read the key | NULL and no error when the item is absent. |
 | `md_keychain_delete` | `key clear` | Success if the item is already gone. |
 
 System audio. `MDAudioCapture` is the `SCStream` delegate.
@@ -423,7 +398,7 @@ System audio. `MDAudioCapture` is the `SCStream` delegate.
 
 ## `tests/cli.rs`
 
-Subprocess tests. Each case gets `MICDROP_DATA_DIR` under a temp `Sandbox` and no `OPENAI_API_KEY`. They do not touch Keychain, the network, the microphone, the clipboard, Accessibility, or a real model.
+Subprocess tests. Each case gets `MICDROP_DATA_DIR` under a temp `Sandbox` and a fake legacy `OPENAI_API_KEY`. They do not touch Keychain, the network, the microphone, the clipboard, Accessibility, or a real model.
 
 | Function | Summary |
 | --- | --- |

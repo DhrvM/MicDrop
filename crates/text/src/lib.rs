@@ -1,10 +1,8 @@
-//! Local text transformations and optional bounded, stateless OpenAI cleanup.
-mod editor;
+//! Local text transformations and personal vocabulary.
 mod preview;
 mod store;
 mod transform;
 
-pub use editor::{EditOutcome, OpenAiConfig, OpenAiEditor};
 pub use preview::hold_edit_preview;
 pub use store::{Snippet, Store, VocabularyEntry};
 pub use transform::{

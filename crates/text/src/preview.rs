@@ -1,6 +1,5 @@
 //! A partial hypothesis can end halfway through "scratch that itch". Keep the
 //! displayed draft until the recognizer has finalized the relevant words.
-use crate::ProcessedText;
 use regex::Regex;
 use std::sync::OnceLock;
 
@@ -33,14 +32,6 @@ pub fn hold_edit_preview(raw: &str, stable_bytes: usize) -> bool {
     false
 }
 
-impl ProcessedText {
-    /// A command phrase preserved as literal text should not be reinterpreted
-    /// by a second, remote editor.
-    pub fn skip_remote_cleanup(&self) -> bool {
-        self.snippet_expanded || possible_edit().is_match(&self.text)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,18 +53,5 @@ mod tests {
             "Été. Replace été with hiver",
             "Été.".len()
         ));
-    }
-
-    #[test]
-    fn retained_edit_phrases_bypass_cleanup() {
-        let mut draft = ProcessedText {
-            text: "The phrase scratch that is literal.".into(),
-            snippet_expanded: false,
-        };
-        assert!(draft.skip_remote_cleanup());
-        draft.text = "Ordinary text.".into();
-        assert!(!draft.skip_remote_cleanup());
-        draft.snippet_expanded = true;
-        assert!(draft.skip_remote_cleanup());
     }
 }
