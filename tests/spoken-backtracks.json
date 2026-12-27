@@ -149,7 +149,8 @@
         "hypotheses": [
           {
             "transcript": "Meet at 3 30 p.m. Actually 415 pm.",
-            "parse_expected": "Meet at 3 30 p.m. Actually 415 pm."
+            "parse_expected": "Meet at 3 30 p.m. Actually 415 pm.",
+            "parse_expected_high": "Meet at 4:15 PM."
           },
           {
             "transcript": "Meet at 330 pm, actually make that 415 pm.",

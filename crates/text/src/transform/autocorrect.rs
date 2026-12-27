@@ -10,6 +10,9 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
     }
 
     let mut result = text.to_owned();
+    if level == CleanupLevel::High {
+        result = correct_actually_time_backtrack(&result);
+    }
     for _ in 0..8 {
         let mut edits = Vec::new();
         for captures in backtrack_regex().captures_iter(&result) {
@@ -105,6 +108,37 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
         result = remove_false_starts(&result);
     }
     result
+}
+
+fn correct_actually_time_backtrack(text: &str) -> String {
+    static REGEX: OnceLock<Regex> = OnceLock::new();
+    let regex = REGEX.get_or_init(|| {
+        let time = r"(?:\d{1,2}(?:(?::|[ \t]+)\d{2})?|\d{3,4})[ \t]*[ap]\.?[ \t]*m";
+        Regex::new(&format!(
+            r"(?i)^(.*?)(\b{time})(?:[.!?]+[ \t]+|[.!?]*,[ \t]*|[ \t]+)actually(?:[.!])?[ \t]+({time})([.!?]?)$"
+        ))
+        .unwrap()
+    });
+    let Some(captures) = regex.captures(text) else {
+        return text.to_owned();
+    };
+    let prefix = captures.get(1).unwrap().as_str();
+    let old = captures.get(2).unwrap().as_str();
+    let target = captures.get(3).unwrap().as_str();
+    let trailing_punctuation = captures.get(4).unwrap().as_str();
+    if !prefix.ends_with(char::is_whitespace)
+        || trailing_punctuation == "?"
+        || !is_time_context(prefix)
+        || parse_time(old).is_none_or(|(_, _, meridiem)| meridiem.is_none())
+        || parse_time(target).is_none_or(|(_, _, meridiem)| meridiem.is_none())
+        || is_protected_literal_or_comment(text, prefix.len())
+    {
+        return text.to_owned();
+    }
+    format!(
+        "{prefix}{}{trailing_punctuation}",
+        normalize_explicit_time(target).unwrap()
+    )
 }
 
 fn has_replacement_continuation(text: &str, end: usize, replacement: &str) -> bool {
@@ -880,10 +914,6 @@ mod tests {
                 "Meet at 4:15 PM.",
             ),
             (
-                "Meet at 3 30 p.m. Actually 415 pm.",
-                "Meet at 3 30 p.m. Actually 415 pm.",
-            ),
-            (
                 "We leave at 1030am, actually make that 1130am.",
                 "We leave at 11:30 AM.",
             ),
@@ -932,6 +962,52 @@ mod tests {
             for (raw, expected) in cases {
                 assert_eq!(autocorrect(raw, level), expected, "{raw:?}");
             }
+        }
+    }
+
+    #[test]
+    fn high_corrects_only_final_actually_time_backtracks() {
+        assert_eq!(
+            autocorrect("Meet at 3 30 p.m. Actually 415 pm.", CleanupLevel::High),
+            "Meet at 4:15 PM."
+        );
+        for raw in [
+            "Meet at 3 30 p.m. Actually 415 pm tomorrow.",
+            "Meet at 3 30 p.m. Actually 415 pm, please.",
+            "Meet at 3 30 p.m. Actually make the 415 pm.",
+            "The phrase says 3 30 p.m. Actually 415 pm.",
+            "Meet at 3 30 p.m. Actually 1345 pm.",
+            "Meet at 3 30 p.m. Actually 415.",
+            "Meet at 3 PM. Actually 4 PM?",
+            "Meet at 3 PM. Actually? 4 PM.",
+            "Meet at -3 PM. Actually 4 PM.",
+            "Meet at 12:99 PM. Actually 4 PM.",
+            "We close at 5 pm actually 6pm is when the doors lock.",
+        ] {
+            assert_eq!(autocorrect(raw, CleanupLevel::High), raw, "{raw:?}");
+        }
+        assert_eq!(
+            autocorrect("Meet at 3 30 p.m. Actually 415 pm.", CleanupLevel::Medium),
+            "Meet at 3 30 p.m. Actually 415 pm."
+        );
+        assert_eq!(
+            autocorrect("Meet at 3 PM, actually 4 PM.", CleanupLevel::High),
+            "Meet at 4 PM."
+        );
+        assert_eq!(
+            autocorrect("Meet at 3 p.m., actually 4 p.m.", CleanupLevel::High),
+            "Meet at 4 PM."
+        );
+        for raw in [
+            "Call me by 2 30 pm actually 3 15 pm",
+            "Leave at 8 a.m. actually 9 a.m.",
+        ] {
+            let expected = if raw.starts_with("Call") {
+                "Call me by 3:15 PM"
+            } else {
+                "Leave at 9 AM."
+            };
+            assert_eq!(autocorrect(raw, CleanupLevel::High), expected);
         }
     }
 
