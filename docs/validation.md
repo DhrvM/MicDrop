@@ -2,6 +2,30 @@
 
 ## Local dictation and commands
 
+### Spoken lists
+
+Run `scripts/tests/spoken-edits.sh --lists --cleanup high --strict` with the
+release binary. The [list fixtures](../tests/spoken-lists.json) use the same
+expected draft for Samantha, Daniel and Karen at 160 words per minute.
+Adding `--corrections --positional` runs the other command groups too.
+
+| Prompt group | 0.1.9 exact drafts | 0.1.10 exact drafts |
+| --- | --- | --- |
+| Bullet lists | 0/9 | 6/9 |
+| Numbered lists | 2/3 | 2/3 |
+| Discussing list commands | 3/3 | 3/3 |
+
+Three of the four misses used a comma after the heading where the prompt
+had a period. One voice produced “next points and update” for “next point
+send update”. The parser kept that phrase in one item. Strict scoring
+counts all four as misses.
+
+Three more synthetic voices (Moira, Rishi and Tessa at 165 words per minute)
+produced the expected bullet counts in all nine additional list trials.
+All three preserved “The guide says start bullet list before adding items.”
+The item counts measure structure only. All three voices yielded “by snacks”
+for “buy snacks”, for example.
+
 ### Correcting the last word
 
 Run `scripts/tests/spoken-edits.sh --positional --cleanup high` with the
@@ -214,6 +238,15 @@ Undo and accidental submission. The fixture uses WebKit’s insertText command
 and a private pasteboard. A live Command-V test in ChatGPT is still needed.
 
 ## Notch recovery messages
+
+The ChatGPT and Codex desktop paste checks use the final observed draft and
+selection. Only a match of the entire expected text and cursor position in
+the original field counts as verified. A matching draft with a missing or
+moved cursor gets separate guidance. An unchanged draft, an unexpected edit,
+an unreadable field and a focus change each have their own recovery guidance.
+These unverified outcomes offer Copy and History without automatic retry.
+The previews use synthetic states and the classifier tests supply synthetic
+readings. Neither establishes live compatibility with a particular app version.
 
 The error preview uses the same unconfirmed paste notice as live dictation.
 Run `scripts/cargo.sh run --offline -- preview --state error --display notch`

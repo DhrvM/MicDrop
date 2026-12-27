@@ -9,12 +9,14 @@ strict=0
 cleanup_level=medium
 corrections=0
 positional=0
+lists=0
 
 while (($#)); do
     case "$1" in
         --strict) strict=1 ;;
         --corrections) corrections=1 ;;
         --positional) positional=1 ;;
+        --lists) lists=1 ;;
         --cleanup)
             shift
             cleanup_level="${1:?--cleanup needs medium or high}"
@@ -28,7 +30,7 @@ while (($#)); do
         --audio-dir) shift; audio_dir="${1:?--audio-dir needs a path}" ;;
         -h|--help)
             cat <<'EOF'
-Usage: scripts/tests/spoken-edits.sh [--strict] [--corrections] [--positional] [--cleanup medium|high] [--binary PATH] [--model-dir PATH] [--audio-dir DIR]
+Usage: scripts/tests/spoken-edits.sh [--strict] [--corrections] [--positional] [--lists] [--cleanup medium|high] [--binary PATH] [--model-dir PATH] [--audio-dir DIR]
 
 Synthesizes clips with macOS say by default, then transcribes each with local
 Parakeet. Cases 0–11 use Samantha/Daniel/Karen at rate 160; cases 12–23 use
@@ -41,6 +43,8 @@ rate 160. This group is opt-in and does not change the default 24 cases.
 --positional enables an independent positional correction group under
 positional/ beneath --audio-dir. Without --audio-dir, it synthesizes the group
 with Samantha/Daniel/Karen at rate 160. It can be combined with --corrections.
+--lists enables a separate task and grocery list group under lists/ beneath
+--audio-dir. Without --audio-dir, it synthesizes the group at rate 160.
 Medium is the default. High applies to both parser and audio second-stage text
 cleanup; only the parser expectation may have a separate High fixture value.
 Parser and literal-preservation failures always fail. Audio mismatches are
@@ -60,14 +64,14 @@ done
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/micdrop-spoken-edits.XXXXXX")"
 trap 'rm -rf -- "$tmp_dir"' EXIT
 
-python3 - "$repo_root/tests/spoken-edits.json" "$repo_root/tests/spoken-corrections.json" "$repo_root/tests/spoken-positional.json" "$audio_dir" "$binary" "$model_dir" "$tmp_dir" "$strict" "$cleanup_level" "$corrections" "$positional" <<'PY'
+python3 - "$repo_root/tests/spoken-edits.json" "$repo_root/tests/spoken-corrections.json" "$repo_root/tests/spoken-positional.json" "$repo_root/tests/spoken-lists.json" "$audio_dir" "$binary" "$model_dir" "$tmp_dir" "$strict" "$cleanup_level" "$corrections" "$positional" "$lists" <<'PY'
 import json
 import os
 import pathlib
 import subprocess
 import sys
 
-fixture_path, corrections_fixture_path, positional_fixture_path, audio_dir, binary, model_dir, temp_root, strict, cleanup_level, corrections, positional = sys.argv[1:]
+fixture_path, corrections_fixture_path, positional_fixture_path, lists_fixture_path, audio_dir, binary, model_dir, temp_root, strict, cleanup_level, corrections, positional, lists = sys.argv[1:]
 temp_root = pathlib.Path(temp_root)
 cases = json.loads(pathlib.Path(fixture_path).read_text())
 enabled_groups = []
@@ -75,6 +79,8 @@ if corrections == "1":
     enabled_groups.extend(json.loads(pathlib.Path(corrections_fixture_path).read_text()))
 if positional == "1":
     enabled_groups.extend(json.loads(pathlib.Path(positional_fixture_path).read_text()))
+if lists == "1":
+    enabled_groups.extend(json.loads(pathlib.Path(lists_fixture_path).read_text()))
 if not audio_dir:
     say = pathlib.Path("/usr/bin/say")
     if not say.is_file():
