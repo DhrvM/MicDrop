@@ -265,8 +265,13 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>) {
                 }
                 result = result.trim_end_matches(' ').to_string();
                 if let Some(punctuation @ ('.' | '!' | '?')) = command.as_str().chars().last() {
-                    if prose && !result.ends_with(['.', '!', '?', ',', ';', ':']) {
-                        result.push(punctuation);
+                    if prose {
+                        if result.ends_with([',', ';', ':']) {
+                            result.pop();
+                            result.push(punctuation);
+                        } else if !result.ends_with(['.', '!', '?']) {
+                            result.push(punctuation);
+                        }
                     }
                 }
             } else {
@@ -444,7 +449,7 @@ fn is_protected_literal_or_comment(text: &str, byte_index: usize) -> bool {
 fn list_commands() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     REGEX.get_or_init(|| {
-        Regex::new(r"(?i)\b(start numbered list|next point|end list)\b[,:; ]*").unwrap()
+        Regex::new(r"(?i)\b(start numbered list|next point|end list|and list)\b[,:; ]*").unwrap()
     })
 }
 
@@ -460,7 +465,14 @@ fn format_numbered_list(text: &str) -> String {
         {
             result.push_str(command.as_str());
         } else {
-            match captures[1].to_ascii_lowercase().as_str() {
+            let spoken_command = captures[1].to_ascii_lowercase();
+            let terminal_and_list = spoken_command == "and list"
+                && point >= 2
+                && text[command.end()..]
+                    .trim()
+                    .trim_end_matches(['.', '!', '?', ',', ';', ':'])
+                    .is_empty();
+            match spoken_command.as_str() {
                 "start numbered list" if point == 0 => {
                     trim_spaces_end(&mut result);
                     if !result.is_empty() && !result.ends_with('\n') {
@@ -478,7 +490,16 @@ fn format_numbered_list(text: &str) -> String {
                     trim_spaces_end(&mut result);
                     result.push('\n');
                     point = 0;
-                    if text[command.end()..].trim() == "." {
+                    if matches!(text[command.end()..].trim(), "." | "!" | "?") {
+                        end = text.len();
+                        continue;
+                    }
+                }
+                "and list" if terminal_and_list => {
+                    trim_spaces_end(&mut result);
+                    result.push('\n');
+                    point = 0;
+                    if matches!(text[command.end()..].trim(), "." | "!" | "?") {
                         end = text.len();
                         continue;
                     }
@@ -697,6 +718,10 @@ mod tests {
             plain("The database is healthy replace database with primary cluster. Keep watching."),
             "The primary cluster is healthy. Keep watching."
         );
+        assert_eq!(
+            plain("Meet Tuesday, replace Tuesday with Wednesday."),
+            "Meet Wednesday."
+        );
     }
 
     #[test]
@@ -744,6 +769,27 @@ mod tests {
         );
         let reported = "The transcript says start numbered list first next point second end list.";
         assert_eq!(plain(reported), reported);
+
+        for punctuation in [".", "!", "?"] {
+            assert_eq!(
+                plain(&format!(
+                    "Tasks: start numbered list alpha next point beta and list{punctuation}"
+                )),
+                "Tasks:\n1. alpha\n2. beta\n"
+            );
+        }
+        assert_eq!(
+            plain("Tasks: start numbered list alpha next point beta and list the options."),
+            "Tasks:\n1. alpha\n2. beta and list the options."
+        );
+        let quoted = "The note says ‘and list’ after the examples.";
+        assert_eq!(plain(quoted), quoted);
+        let reported_alias = "The transcript says and list should end the list.";
+        assert_eq!(plain(reported_alias), reported_alias);
+        assert_eq!(
+            plain("And list the options before deciding."),
+            "And list the options before deciding."
+        );
     }
 
     #[test]

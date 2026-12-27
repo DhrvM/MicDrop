@@ -1,5 +1,20 @@
 # Validation report
 
+## Local dictation and commands
+
+Three consecutive parallel workspace runs passed all 106 tests. An earlier run during integration failed the single-instance lock test once. It passed in isolation with serial execution and did not recur in those three runs.
+
+The English suite replayed saved hypotheses for both backends. No models were retrained or remeasured. All four runs passed 26/26 exact text commands and 28/28 safety checks, with no edits to the 30 ordinary reader transcripts per run.
+
+| Recognizer | Exact spoken commands, clean | Exact spoken commands, 15 dB SNR |
+| --- | --- | --- |
+| Parakeet | 10/22, previously 9/22 | 9/22, previously 8/22 |
+| Whisper | 12/22, unchanged | 8/22, unchanged |
+
+Parakeet recognized the closing cue as “and list” on both recordings. The parser now accepts that variant only at the end of an active numbered list with at least two items. No previously passing command regressed. These synthetic prompts do not measure live field insertion, the new punctuation vocabulary, or parity with other apps.
+
+## Earlier builds
+
 The following dated results cover earlier builds. Remote cleanup and API-key setup have since been removed from dictation.
 
 ## Mac parity pass
