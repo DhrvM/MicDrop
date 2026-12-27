@@ -61,7 +61,7 @@
         "hypotheses": [
           {"transcript": "Call Sara, replace Sarah with letter Sierra Alpha Romeo Alpha.", "parse_expected": "Call Sara, replace Sarah with letter Sierra Alpha Romeo Alpha."},
           {"transcript": "Call Sara. Replace Sera with letter Sierra Alpha Romeo Alpha.", "parse_expected": "Call Sara. Replace Sera with letter Sierra Alpha Romeo Alpha."},
-          {"transcript": "Call Sarah. Replace Sarah with letter C era Alpha Romeo Alpha.", "parse_expected": "Call Sarah. Replace Sarah with letter C era Alpha Romeo Alpha."}
+          {"transcript": "Call Sarah. Replace Sarah with letter C era Alpha Romeo Alpha.", "parse_expected": "Call Sarah. Replace Sarah with letter C era Alpha Romeo Alpha.", "parse_expected_high": "Call Sara."}
         ]
       },
       {
@@ -80,7 +80,7 @@
         "audio_expected": "Send this to Stephen.",
         "hypotheses": [
           {"transcript": "Send this to Steven. Replace Steven with letter Sierra Tango Echo Papa Hotel Echo November.", "parse_expected": "Send this to Stephen."},
-          {"transcript": "Send this to Steven. Replace Steven with letters Zierra Tango Echo Papa Hotel Echo November.", "parse_expected": "Send this to Steven. Replace Steven with letters Zierra Tango Echo Papa Hotel Echo November."}
+          {"transcript": "Send this to Steven. Replace Steven with letters Zierra Tango Echo Papa Hotel Echo November.", "parse_expected": "Send this to Steven. Replace Steven with letters Zierra Tango Echo Papa Hotel Echo November.", "parse_expected_high": "Send this to Stephen."}
         ]
       }
     ]

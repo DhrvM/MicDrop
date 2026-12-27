@@ -52,6 +52,130 @@ pub(crate) fn resolve(original: &str, target: &str) -> SpelledTarget {
     SpelledTarget::NotSpelling
 }
 
+/// Recover a narrowly misheard NATO token in an explicit spelling command.
+/// This is separate from `resolve` so ordinary replacement handling stays strict.
+pub(super) fn recover_nato(original: &str, target: &str) -> Option<String> {
+    let cleaned = target.trim().trim_end_matches(['.', '!', '?', ',']).trim();
+    let (kind, rest) = first_word(cleaned)?;
+    if !kind.eq_ignore_ascii_case("letter") && !kind.eq_ignore_ascii_case("letters") {
+        return None;
+    }
+    let raw: Vec<_> = rest
+        .split_whitespace()
+        .map(|word| word.trim_matches([',', ';', ':']))
+        .filter(|word| !word.is_empty())
+        .collect();
+    let mut words = Vec::new();
+    let mut i = 0;
+    while i < raw.len() {
+        if raw[i].eq_ignore_ascii_case("c")
+            && raw
+                .get(i + 1)
+                .is_some_and(|word| word.eq_ignore_ascii_case("era"))
+        {
+            words.push("C era");
+            i += 2;
+        } else {
+            words.push(raw[i]);
+            i += 1;
+        }
+    }
+    if !(2..=32).contains(&words.len()) {
+        return None;
+    }
+    let variants = words.iter().filter(|word| is_sierra_variant(word)).count();
+    let exact_tokens = words
+        .iter()
+        .filter(|word| nato_letter(word).is_some())
+        .count();
+    if variants != 1 || exact_tokens < 2 {
+        return None;
+    }
+    let candidate: String = words
+        .iter()
+        .map(|word| {
+            if is_sierra_variant(word) {
+                Some('s')
+            } else {
+                nato_letter(word)
+            }
+        })
+        .collect::<Option<_>>()?;
+    let spelled = candidate.to_ascii_lowercase();
+    let source = original.trim().to_ascii_lowercase();
+    if spelled.len() < 4
+        || source.is_empty()
+        || spelled.chars().next() != source.chars().next()
+        || spelled == source
+        || (edit_distance_at_most_one(&source, &spelled).is_none()
+            && !v_ph_variant(&source, &spelled))
+    {
+        return None;
+    }
+    Some(render_name(original, &spelled))
+}
+
+fn v_ph_variant(a: &str, b: &str) -> bool {
+    let (short, long) = if a.len() + 1 == b.len() {
+        (a, b)
+    } else if b.len() + 1 == a.len() {
+        (b, a)
+    } else {
+        return false;
+    };
+    for index in 0..short.len() {
+        if !short.is_char_boundary(index) {
+            continue;
+        }
+        if short.as_bytes()[index].eq_ignore_ascii_case(&b'v')
+            && long.get(..index) == short.get(..index)
+            && long
+                .get(index..index + 2)
+                .is_some_and(|part| part.eq_ignore_ascii_case("ph"))
+            && long.get(index + 2..) == short.get(index + 1..)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_sierra_variant(word: &str) -> bool {
+    word.eq_ignore_ascii_case("zierra") || word.eq_ignore_ascii_case("c era")
+}
+
+fn edit_distance_at_most_one(a: &str, b: &str) -> Option<()> {
+    let a: Vec<_> = a.chars().collect();
+    let b: Vec<_> = b.chars().collect();
+    if a.len().abs_diff(b.len()) > 1 {
+        return None;
+    }
+    let (mut i, mut j, mut edits) = (0, 0, 0);
+    while i < a.len() && j < b.len() {
+        if a[i] == b[j] {
+            i += 1;
+            j += 1;
+            continue;
+        }
+        edits += 1;
+        if edits > 1 {
+            return None;
+        }
+        if a.len() == b.len() {
+            i += 1;
+            j += 1;
+        } else if a.len() > b.len() {
+            i += 1;
+        } else {
+            j += 1;
+        }
+    }
+    if i < a.len() || j < b.len() {
+        edits += 1;
+    }
+    (edits <= 1).then_some(())
+}
+
 fn first_word(value: &str) -> Option<(&str, &str)> {
     let value = value.trim_start();
     let end = value.find(char::is_whitespace).unwrap_or(value.len());
@@ -194,5 +318,55 @@ mod tests {
             SpelledTarget::Invalid
         );
         assert_eq!(resolve("name", "Sarah"), SpelledTarget::NotSpelling);
+    }
+
+    #[test]
+    fn narrowly_recovers_sierra_asr_variants_with_evidence() {
+        use super::recover_nato;
+        assert_eq!(
+            recover_nato(
+                "Steven",
+                "letters Zierra Tango Echo Papa Hotel Echo November"
+            ),
+            Some("Stephen".into())
+        );
+        assert!(super::v_ph_variant("steven", "stephen"));
+        assert!(!super::v_ph_variant("steven", "stephens"));
+        assert_eq!(
+            recover_nato("Sarah", "letter C era Alpha Romeo Alpha"),
+            Some("Sara".into())
+        );
+        assert_eq!(
+            recover_nato("Sierra", "letter Zierra Alpha Romeo Alpha"),
+            None
+        );
+        assert_eq!(
+            recover_nato(
+                "Steven",
+                "letters Zierra Zierra Echo Papa Hotel Echo November"
+            ),
+            None
+        );
+        assert_eq!(
+            recover_nato(
+                "Xavier",
+                "letters Zierra Tango Echo Papa Hotel Echo November"
+            ),
+            None
+        );
+        assert_eq!(
+            resolve(
+                "Steven",
+                "letters Zierra Tango Echo Papa Hotel Echo November"
+            ),
+            SpelledTarget::Invalid
+        );
+        assert_eq!(
+            recover_nato(
+                "Steven",
+                "letters Sierra Tango Echo Papa Hotel Echo November"
+            ),
+            None
+        );
     }
 }

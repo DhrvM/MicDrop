@@ -173,8 +173,11 @@ impl TextEngine {
                 };
             }
         }
-        let (mut text, _, unchanged_replacement) =
-            replay_commands(raw, !context.preserves_whitespace());
+        let (mut text, _, unchanged_replacement) = replay_commands(
+            raw,
+            !context.preserves_whitespace(),
+            level == CleanupLevel::High && !context.preserves_whitespace(),
+        );
         text = formatting::format_spoken_punctuation(&text, !context.preserves_whitespace());
         text = format_numbered_list(&text);
         if !context.preserves_whitespace() {
@@ -252,10 +255,14 @@ fn commands() -> &'static Regex {
 /// learning evidence. Never call this on LLM output. Record each result once per
 /// original completed session; retries of the same audio are not new evidence.
 pub fn extract_corrections(raw: &str) -> Vec<(String, String)> {
-    replay_commands(raw, true).1
+    replay_commands(raw, true, false).1
 }
 
-fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>, bool) {
+fn replay_commands(
+    raw: &str,
+    prose: bool,
+    allow_variant_recovery: bool,
+) -> (String, Vec<(String, String)>, bool) {
     let mut result = String::new();
     let mut corrections = Vec::new();
     let mut correction_positions = Vec::new();
@@ -357,14 +364,41 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>, bo
                 end = command.end();
                 continue;
             }
+            let mut recovered_span = None;
             let replacement = if prose {
                 match spelling_resolution {
                     spelling::SpelledTarget::NotSpelling => replacement.to_string(),
                     spelling::SpelledTarget::Resolved(value) => value,
                     spelling::SpelledTarget::Invalid => {
-                        result.push_str(command.as_str());
-                        end = command.end();
-                        continue;
+                        let exact_named_match = allow_variant_recovery
+                            && is_replace
+                            && is_single_alphabetic_word(old.as_str().trim())
+                            && has_clear_boundary_before(raw, command.start());
+                        let found = if exact_named_match {
+                            pattern
+                                .find_iter(&result)
+                                .filter(|m| has_word_boundaries(&result, m.start(), m.end()))
+                                .filter(|m| !is_dot_embedded_token(&result, m.start(), m.end()))
+                                .filter(|m| !is_protected_literal_or_comment(&result, m.start()))
+                                .filter(|m| has_plain_word_edges(&result, m.start(), m.end()))
+                                .last()
+                                .filter(|m| m.as_str() == old.as_str().trim())
+                        } else {
+                            None
+                        };
+                        let Some(found) = found else {
+                            result.push_str(command.as_str());
+                            end = command.end();
+                            continue;
+                        };
+                        let Some(value) = spelling::recover_nato(found.as_str(), replacement)
+                        else {
+                            result.push_str(command.as_str());
+                            end = command.end();
+                            continue;
+                        };
+                        recovered_span = Some((found.start(), found.end()));
+                        value
                     }
                 }
             } else {
@@ -372,22 +406,26 @@ fn replay_commands(raw: &str, prose: bool) -> (String, Vec<(String, String)>, bo
             };
             if followed_by_scratch && replacement.trim().is_empty() {
                 result.push_str(command.as_str());
-            } else if let Some(found) = pattern
-                .find_iter(&result)
-                .filter(|m| has_word_boundaries(&result, m.start(), m.end()))
-                .filter(|m| !is_dot_embedded_token(&result, m.start(), m.end()))
-                .last()
-                .filter(|m| !is_protected_literal_or_comment(&result, m.start()))
-            {
+            } else if let Some((found_start, found_end)) = recovered_span.or_else(|| {
+                pattern
+                    .find_iter(&result)
+                    .filter(|m| has_word_boundaries(&result, m.start(), m.end()))
+                    .filter(|m| !is_dot_embedded_token(&result, m.start(), m.end()))
+                    .last()
+                    .filter(|m| !is_protected_literal_or_comment(&result, m.start()))
+                    .map(|m| (m.start(), m.end()))
+            }) {
                 let before_replace = followed_by_scratch.then(|| result.clone());
                 let correction_count = corrections.len();
                 let position_count = correction_positions.len();
-                let exact_noop =
-                    prose && is_replace && !is_spelling_resolution && found.as_str() == replacement;
-                if found.as_str() != replacement {
-                    result.replace_range(found.range(), &replacement);
+                let exact_noop = prose
+                    && is_replace
+                    && !is_spelling_resolution
+                    && result[found_start..found_end] == replacement;
+                if result[found_start..found_end] != replacement {
+                    result.replace_range(found_start..found_end, &replacement);
                     unchanged_replacement = false;
-                    if is_replace {
+                    if is_replace && recovered_span.is_none() {
                         let correction = (old.as_str().trim().into(), replacement);
                         if !corrections.contains(&correction) {
                             corrections.push(correction);
@@ -490,6 +528,13 @@ fn is_dot_embedded_token(text: &str, start: usize, end: usize) -> bool {
     let after = text[end..].chars().take(2).collect::<Vec<_>>();
     (before.len() == 2 && before[0] == '.' && before[1].is_alphanumeric())
         || (after.len() == 2 && after[0] == '.' && after[1].is_alphanumeric())
+}
+
+fn has_plain_word_edges(text: &str, start: usize, end: usize) -> bool {
+    let safe_edge = |ch: Option<char>| {
+        ch.is_none_or(|ch| ch.is_whitespace() || ".,!?:;’'\"()[]{}".contains(ch))
+    };
+    safe_edge(text[..start].chars().next_back()) && safe_edge(text[end..].chars().next())
 }
 
 fn has_dot_embedded_suffix(text: &str, byte_index: usize) -> bool {
@@ -1541,6 +1586,50 @@ mod tests {
             "Keep this. Call Sarah, replace last word with spelled S A R A, scratch that."
         )
         .is_empty());
+    }
+
+    #[test]
+    fn high_prose_recovers_only_clear_named_sierra_variants() {
+        let high = |text: &str| {
+            TextEngine::default()
+                .process(text, CleanupLevel::High, &AppContext::default())
+                .text
+        };
+        for (source, expected) in [
+            ("Call Sarah. Replace Sarah with letters C era Alpha Romeo Alpha.", "Call Sara."),
+            ("Send this to Steven. Replace Steven with letters Zierra Tango Echo Papa Hotel Echo November.", "Send this to Stephen."),
+        ] {
+            assert_eq!(high(source), expected);
+            assert!(extract_corrections(source).is_empty());
+            assert_eq!(plain(source), source);
+            assert_eq!(TextEngine::default().process(source, CleanupLevel::Medium, &AppContext::default()).text, source);
+        }
+
+        for source in [
+            "Call Sarah. Replace Sarah with letters C era Alpha Romeo.",
+            "Call Sarah replace Sarah with letters C era Alpha Romeo Alpha.",
+            "The note says ‘replace Sarah with letters C era Alpha Romeo Alpha.’ Call Sarah.",
+            "I said replace Sarah with letters C era Alpha Romeo Alpha.",
+            "Call Sera. Replace Sarah with letters C era Alpha Romeo Alpha.",
+            "Email @Sarah. Replace Sarah with letters C era Alpha Romeo Alpha.",
+            "Visit https://example.com/Sarah. Replace Sarah with letters C era Alpha Romeo Alpha.",
+            "Call foo-Sarah. Replace Sarah with letters C era Alpha Romeo Alpha.",
+            "Call Sarah. Replace Sarah with letters Zierra Tango Echo Papa Hotel Echo November.",
+        ] {
+            assert_eq!(high(source), source);
+        }
+
+        let code = AppContext {
+            bundle_id: "com.apple.Terminal".into(),
+            window_title: String::new(),
+        };
+        let source = "Call Sarah. Replace Sarah with letters C era Alpha Romeo Alpha.";
+        assert_eq!(
+            TextEngine::default()
+                .process(source, CleanupLevel::High, &code)
+                .text,
+            source
+        );
     }
 
     #[test]
