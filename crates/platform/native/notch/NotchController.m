@@ -573,8 +573,11 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
 
     [self layoutNotchAnimated:YES];
 }
+- (BOOL)isSuccessHint {
+    return self.phase == MDSuccess && self.errorMessage.length > 0 && self.errorActions == 0;
+}
 - (BOOL)wantsDetails {
-    return self.manuallyShown || self.hovered || self.hasError;
+    return self.manuallyShown || self.hovered || self.hasError || self.isSuccessHint;
 }
 - (BOOL)wantsPanel {
     return !self.chromeHidden && (self.wantsDetails || self.recording || self.busy || self.phase == MDSuccess || self.phase == MDLocalSuccess || self.phase == MDCopied);
@@ -647,9 +650,10 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     self.toggleButton.hidden = !details;
     self.clipboardButton.hidden = !details;
     self.retryButton.hidden = !details;
+    BOOL replacementHint = self.isSuccessHint;
     BOOL errorPanel = details && self.errorMessage.length > 0 && !self.errorDismissed;
     self.cancelButton.hidden = !details || errorPanel;
-    self.dismissButton.hidden = !errorPanel;
+    self.dismissButton.hidden = !errorPanel || replacementHint;
     self.historyErrorButton.hidden = YES;
     self.permissionsErrorButton.hidden = YES;
     CGFloat panelWidth = self.compact ? (fused ? MAX(232, notchWidth + 2 * ear) : 254)
@@ -682,12 +686,12 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
         if ((self.errorActions & 2) && !self.recording) [actions addObject:self.retryButton];
         if (self.errorActions & 8) [actions addObject:self.historyErrorButton];
         if (self.errorActions & 4) [actions addObject:self.permissionsErrorButton];
-        [actions addObject:self.dismissButton];
+        if (!replacementHint) [actions addObject:self.dismissButton];
         CGFloat minButtonWidth = 78;
         for (NSButton *control in actions) minButtonWidth = MAX(minButtonWidth, control.fittingSize.width);
         NSUInteger columns = MAX(1, floor((panelWidth - 24 + gap) / (minButtonWidth + gap)));
-        NSUInteger rows = (actions.count + columns - 1) / columns;
-        NSUInteger perRow = (actions.count + rows - 1) / rows;
+        NSUInteger rows = actions.count ? (actions.count + columns - 1) / columns : 0;
+        NSUInteger perRow = rows ? (actions.count + rows - 1) / rows : 1;
         CGFloat buttonWidth = floor((panelWidth - 24 - gap * (perRow - 1)) / MAX(1, perRow));
         for (NSUInteger index = 0; index < actions.count; index++) {
             NSButton *actionButton = actions[index];
@@ -923,9 +927,11 @@ void md_update_ui(const MDUpdate *update) {
         delegate.errorDismissed = NO;
         delegate.errorUntil = body.length ? mdMonotonicNow() + 8.0 : 0;
     }
-    delegate.hasError = body.length && !delegate.errorDismissed &&
+    BOOL replacementHint = delegate.phase == MDSuccess && body.length && update->error_actions == 0;
+    delegate.hasError = !replacementHint && body.length && !delegate.errorDismissed &&
         (delegate.display >= 0 || mdMonotonicNow() < delegate.errorUntil);
-    BOOL showProblem = body.length && !delegate.errorDismissed && delegate.wantsDetails;
+    BOOL showProblem = body.length && !delegate.errorDismissed &&
+        (delegate.wantsDetails || replacementHint);
     if (showProblem) {
         delegate.statusLabel.stringValue = title.length ? title : @"Needs attention";
         delegate.preview.stringValue = body;

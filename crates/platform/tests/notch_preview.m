@@ -245,6 +245,22 @@ static void pollPreview(void *context) {
             assert(d.retryButton.hidden);
             snapshot(d.notchView, @"paste-mismatched");
             break;
+        case 12:
+            update.phase = MDSuccess;
+            update.recording = 0;
+            update.busy = 0;
+            update.error = "Text inserted. For a different spelling, try “Replace the last word with spelled S A R A” while dictating.";
+            update.error_title = "Same word heard twice";
+            update.error_actions = 0;
+            md_update_ui(&update);
+            assert(d.phase == MDSuccess && !d.hasError && !d.compact);
+            assert([d.statusLabel.stringValue isEqualToString:@"Same word heard twice"]);
+            assert([d.preview.stringValue isEqualToString:[NSString stringWithUTF8String:update.error]]);
+            assert(d.cancelButton.hidden && d.toggleButton.hidden && d.retryButton.hidden);
+            assert(d.clipboardButton.hidden && d.dismissButton.hidden);
+            assertPreviewFits(d);
+            snapshot(d.notchView, @"same-word-heard-twice");
+            break;
         default:
             update.error = NULL;
             update.error_title = NULL;

@@ -111,6 +111,7 @@ struct Session {
     revision: u64,
     edited: Option<String>,
     snippet_expanded: bool,
+    unchanged_replacement: bool,
     cleanup_ms: u64,
     started: Instant,
     stopped: bool,
@@ -219,9 +220,16 @@ fn live_status() -> String {
 
 const SPEAKING_RMS_THRESHOLD: f32 = 0.012;
 const SUCCESS_PHASE_DURATION: Duration = Duration::from_millis(750);
+const SUCCESS_HINT_DURATION: Duration = Duration::from_secs(4);
 
 fn ui_phase(state: &UiUpdate, ready: bool, cleaning: bool, success: Option<UiPhase>) -> UiPhase {
-    if state.error.is_some() {
+    if state
+        .error
+        .as_ref()
+        .is_some_and(notice::is_unchanged_replacement_hint)
+    {
+        success.unwrap_or(UiPhase::Success)
+    } else if state.error.is_some() {
         UiPhase::Error
     } else if state.recording {
         if state.rms >= SPEAKING_RMS_THRESHOLD {
@@ -240,6 +248,14 @@ fn ui_phase(state: &UiUpdate, ready: bool, cleaning: bool, success: Option<UiPha
     } else {
         success.unwrap_or(UiPhase::Idle)
     }
+}
+
+fn should_show_unchanged_replacement_hint(
+    unchanged_replacement: bool,
+    verified_original_delivery: bool,
+    had_error: bool,
+) -> bool {
+    unchanged_replacement && verified_original_delivery && !had_error
 }
 
 pub fn launch(config: Config, config_path: PathBuf) -> Result<()> {
@@ -689,6 +705,7 @@ fn control(
                             revision: 0,
                             edited: None,
                             snippet_expanded: false,
+                            unchanged_replacement: false,
                             cleanup_ms: 0,
                             started: Instant::now(),
                             stopped: false,
@@ -1122,6 +1139,7 @@ fn control(
                 state.transcript = Some(processed.text.clone());
             }
             active.snippet_expanded = processed.snippet_expanded;
+            active.unchanged_replacement = processed.unchanged_replacement;
             active.edited = Some(processed.text);
         }
 
@@ -1225,9 +1243,18 @@ fn control(
                     if let Some(id) = active.retry_source.filter(|_| !text.is_empty()) {
                         recovery::mark_recovered(&recovery_dir, &id, &text, config.retain_audio)?;
                     }
-                    state.error = text
-                        .is_empty()
-                        .then(|| notice::describe("No speech detected"));
+                    let show_replacement_hint = should_show_unchanged_replacement_hint(
+                        active.unchanged_replacement,
+                        verified_original_delivery,
+                        state.error.is_some(),
+                    );
+                    state.error = if text.is_empty() {
+                        Some(notice::describe("No speech detected"))
+                    } else if show_replacement_hint {
+                        Some(notice::unchanged_replacement_hint())
+                    } else {
+                        None
+                    };
                 }
                 Err(error) => {
                     let saved = active.journal.fail(error.to_string()).is_ok();
@@ -1258,13 +1285,30 @@ fn control(
             state.rms = 0.0;
             let verified = delivered
                 && !text.is_empty()
-                && state.error.is_none()
+                && (state.error.is_none()
+                    || state
+                        .error
+                        .as_ref()
+                        .is_some_and(notice::is_unchanged_replacement_hint))
                 && matches!(
                     final_write,
                     FinalWrite::ReplaceLive | FinalWrite::InjectFinal
                 );
-            success_until =
-                verified.then(|| (Instant::now() + SUCCESS_PHASE_DURATION, UiPhase::Success));
+            let hint_active = state
+                .error
+                .as_ref()
+                .is_some_and(notice::is_unchanged_replacement_hint);
+            success_until = verified.then(|| {
+                (
+                    Instant::now()
+                        + if hint_active {
+                            SUCCESS_HINT_DURATION
+                        } else {
+                            SUCCESS_PHASE_DURATION
+                        },
+                    UiPhase::Success,
+                )
+            });
             state.transcript = Some(if text.is_empty() {
                 "No speech detected".into()
             } else if delivered && final_write == FinalWrite::ReplaceLive {
@@ -1272,6 +1316,15 @@ fn control(
             } else {
                 text
             });
+        }
+        if state
+            .error
+            .as_ref()
+            .is_some_and(notice::is_unchanged_replacement_hint)
+            && success_until.is_some_and(|(until, _)| Instant::now() >= until)
+        {
+            state.error = None;
+            success_until = None;
         }
         if last_ui.elapsed() >= Duration::from_millis(50) {
             state.phase = ui_phase(
@@ -1526,6 +1579,36 @@ mod tests {
         assert_eq!(ui_phase(&state, true, false, local), UiPhase::LocalSuccess);
         state.error = Some(notice::describe("Delivery unconfirmed"));
         assert_eq!(ui_phase(&state, true, false, local), UiPhase::Error);
+    }
+
+    #[test]
+    fn unchanged_replacement_hint_requires_verified_prose_insertion() {
+        assert!(should_show_unchanged_replacement_hint(true, true, false));
+        for (verified, had_error) in [(false, false), (true, true)] {
+            assert!(!should_show_unchanged_replacement_hint(
+                true, verified, had_error
+            ));
+        }
+        assert!(!should_show_unchanged_replacement_hint(false, true, false));
+    }
+
+    #[test]
+    fn unchanged_replacement_hint_uses_success_phase_then_clears_cleanly() {
+        let mut state = UiUpdate {
+            error: Some(notice::unchanged_replacement_hint()),
+            ..Default::default()
+        };
+        assert_eq!(
+            ui_phase(&state, true, false, Some(UiPhase::Success)),
+            UiPhase::Success
+        );
+        state.error = None;
+        assert_eq!(ui_phase(&state, true, false, None), UiPhase::Idle);
+        state.error = Some(notice::describe("Delivery failed"));
+        assert_eq!(
+            ui_phase(&state, true, false, Some(UiPhase::Success)),
+            UiPhase::Error
+        );
     }
 
     #[test]

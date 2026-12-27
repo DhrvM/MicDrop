@@ -8,6 +8,7 @@ pub const COPY: i32 = 1;
 pub const RETRY: i32 = 2;
 pub const PERMISSIONS: i32 = 4;
 pub const HISTORY: i32 = 8;
+pub const UNCHANGED_REPLACEMENT_TITLE: &str = "Same word heard twice";
 
 fn notice(title: &str, body: &str, actions: i32) -> Notice {
     Notice {
@@ -15,6 +16,18 @@ fn notice(title: &str, body: &str, actions: i32) -> Notice {
         body: body.into(),
         actions,
     }
+}
+
+pub fn unchanged_replacement_hint() -> Notice {
+    notice(
+        UNCHANGED_REPLACEMENT_TITLE,
+        "Text inserted. For a different spelling, try “Replace the last word with spelled S A R A” while dictating.",
+        0,
+    )
+}
+
+pub fn is_unchanged_replacement_hint(notice: &Notice) -> bool {
+    notice.title == UNCHANGED_REPLACEMENT_TITLE && notice.actions == 0
 }
 
 /// Turn an internal error into a concise, actionable notice.
@@ -425,6 +438,16 @@ mod tests {
         for notice in [caret, unchanged, unreadable, mismatch] {
             assert_eq!(notice.actions & RETRY, 0);
         }
+    }
+
+    #[test]
+    fn unchanged_replacement_hint_has_no_actions_or_transcript_content() {
+        let hint = unchanged_replacement_hint();
+        assert_eq!(hint.title, "Same word heard twice");
+        assert!(hint.body.contains("Text inserted"));
+        assert!(hint.body.contains("spelled S A R A"));
+        assert_eq!(hint.actions, 0);
+        assert!(is_unchanged_replacement_hint(&hint));
     }
 
     #[test]
