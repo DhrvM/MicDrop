@@ -14,6 +14,16 @@ fn possible_edit() -> &'static Regex {
     })
 }
 
+/// Snippet invocations are resolved only after recognition stops. Their bodies
+/// can contain secrets or deliberate whitespace, so never publish a live draft
+/// while the transcript still looks like a standalone invocation.
+fn possible_snippet_invocation() -> &'static Regex {
+    static SNIPPET: OnceLock<Regex> = OnceLock::new();
+    SNIPPET.get_or_init(|| {
+        Regex::new(r"(?i)^insert snippet(?:\s+[\w-]+)*(?:\s+(?:end|finish)\s+snippet)?$").unwrap()
+    })
+}
+
 fn possible_correction() -> &'static Regex {
     static CORRECTION: OnceLock<Regex> = OnceLock::new();
     CORRECTION.get_or_init(|| {
@@ -138,6 +148,12 @@ fn has_clock_correction_context(prefix: &str) -> bool {
 /// segment boundary until more context arrives or recording stops.
 pub fn hold_edit_preview(raw: &str, stable_bytes: usize) -> bool {
     if !raw.is_char_boundary(stable_bytes) {
+        return true;
+    }
+    let trimmed = raw.trim();
+    if !trimmed.to_lowercase().ends_with(" and snippet")
+        && possible_snippet_invocation().is_match(trimmed)
+    {
         return true;
     }
     for command in possible_edit().find_iter(raw) {
@@ -382,6 +398,30 @@ mod tests {
             assert!(hold_edit_preview(provisional, provisional.len()));
             let finalized = format!("{provisional} spelled Sara.");
             assert!(!hold_edit_preview(&finalized, finalized.len()));
+        }
+    }
+
+    #[test]
+    fn holds_only_standalone_snippet_invocations_until_stop() {
+        for invocation in [
+            "insert snippet",
+            "Insert snippet signature",
+            "insert snippet signature end",
+            "insert snippet signature end snippet",
+            "insert snippet email signature",
+            "insert snippet email signature finish snippet",
+        ] {
+            assert!(
+                hold_edit_preview(invocation, invocation.len()),
+                "{invocation:?}"
+            );
+        }
+        for prose in [
+            "Please insert snippet signature in the document",
+            "I heard insert snippet signature finish snippet yesterday",
+            "insert snippet email signature and snippet",
+        ] {
+            assert!(!hold_edit_preview(prose, prose.len()), "{prose:?}");
         }
     }
 }

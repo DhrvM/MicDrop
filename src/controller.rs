@@ -220,6 +220,10 @@ fn live_status() -> String {
     "Dictating in the focused field…".into()
 }
 
+fn publishable_preview(processed: &micdrop_text::ProcessedText) -> Option<&str> {
+    (!processed.snippet_expanded && !processed.text.is_empty()).then_some(processed.text.as_str())
+}
+
 const SPEAKING_RMS_THRESHOLD: f32 = 0.012;
 const SUCCESS_PHASE_DURATION: Duration = Duration::from_millis(750);
 const SUCCESS_HINT_DURATION: Duration = Duration::from_secs(4);
@@ -1016,13 +1020,15 @@ fn control(
                                         level(&config),
                                         &active.context,
                                     );
-                                    if processed.text.is_empty() {
+                                    active.journal.record.raw_text = active.raw.clone();
+                                    let Some(preview_text) = publishable_preview(&processed) else {
+                                        active.journal.persist()?;
                                         continue;
-                                    }
-                                    last_text = processed.text.clone();
+                                    };
+                                    last_text = preview_text.to_owned();
                                     // Keep the current draft copyable after a crash, including
                                     // sessions where live insertion is later blocked.
-                                    active.journal.record.final_text = processed.text.clone();
+                                    active.journal.record.final_text = preview_text.to_owned();
                                     active.journal.persist()?;
                                     match active.live {
                                         LiveState::Pending | LiveState::Active => {
@@ -1040,7 +1046,7 @@ fn control(
                                             }
                                             match platform::replace_live_text(
                                                 &active.target,
-                                                &processed.text,
+                                                preview_text,
                                             ) {
                                                 Ok(platform::LiveUpdate::Applied) => {
                                                     active.live = LiveState::Active;
@@ -1049,7 +1055,8 @@ fn control(
                                                 Ok(platform::LiveUpdate::Unsupported) => {
                                                     active.live = LiveState::Unsupported;
                                                     active.journal.enable_auto_retry()?;
-                                                    state.transcript = Some(processed.text);
+                                                    state.transcript =
+                                                        Some(preview_text.to_owned());
                                                 }
                                                 Err(error) => {
                                                     active.live = LiveState::Blocked;
@@ -1061,7 +1068,7 @@ fn control(
                                             }
                                         }
                                         LiveState::Unsupported => {
-                                            state.transcript = Some(processed.text)
+                                            state.transcript = Some(preview_text.to_owned())
                                         }
                                         LiveState::Blocked => {}
                                     }
@@ -1121,9 +1128,13 @@ fn control(
                                         level(&config),
                                         &active.context,
                                     );
-                                    last_text = processed.text.clone();
                                     active.journal.record.raw_text = active.raw.clone();
-                                    active.journal.record.final_text = processed.text.clone();
+                                    let Some(preview_text) = publishable_preview(&processed) else {
+                                        active.journal.persist()?;
+                                        continue;
+                                    };
+                                    last_text = preview_text.to_owned();
+                                    active.journal.record.final_text = preview_text.to_owned();
                                     active.journal.persist()?;
                                     match active.live {
                                         LiveState::Pending | LiveState::Active => {
@@ -1139,7 +1150,7 @@ fn control(
                                             }
                                             match platform::replace_live_text(
                                                 &active.target,
-                                                &processed.text,
+                                                preview_text,
                                             ) {
                                                 Ok(platform::LiveUpdate::Applied) => {
                                                     active.live = LiveState::Active;
@@ -1148,7 +1159,8 @@ fn control(
                                                 Ok(platform::LiveUpdate::Unsupported) => {
                                                     active.live = LiveState::Unsupported;
                                                     active.journal.enable_auto_retry()?;
-                                                    state.transcript = Some(processed.text.clone());
+                                                    state.transcript =
+                                                        Some(preview_text.to_owned());
                                                 }
                                                 Err(error) => {
                                                     active.live = LiveState::Blocked;
@@ -1160,7 +1172,7 @@ fn control(
                                             }
                                         }
                                         LiveState::Unsupported => {
-                                            state.transcript = Some(processed.text.clone())
+                                            state.transcript = Some(preview_text.to_owned())
                                         }
                                         LiveState::Blocked => {}
                                     }
@@ -1586,6 +1598,30 @@ mod tests {
         for invalid in [0, 5, -1] {
             assert_eq!(cleanup_name_from_ui(invalid), None);
         }
+    }
+
+    #[test]
+    fn snippet_expansions_are_hidden_from_previews_but_keep_exact_final_bytes() {
+        let body = "\n  let value = 1;  \n\n";
+        let engine = TextEngine::new(
+            Vec::new(),
+            vec![micdrop_text::Snippet {
+                trigger: "signature".into(),
+                body: body.into(),
+            }],
+        );
+        for command in [
+            "insert snippet signature",
+            "insert snippet signature end snippet",
+        ] {
+            let processed = engine.process(command, CleanupLevel::Light, &AppContext::default());
+            assert!(processed.snippet_expanded);
+            assert_eq!(processed.text, body);
+            assert_eq!(publishable_preview(&processed), None);
+        }
+
+        let ordinary = engine.process("hello there", CleanupLevel::Light, &AppContext::default());
+        assert_eq!(publishable_preview(&ordinary), Some(ordinary.text.as_str()));
     }
 
     #[test]
