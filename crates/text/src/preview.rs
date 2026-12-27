@@ -28,7 +28,7 @@ fn possible_correction() -> &'static Regex {
     static CORRECTION: OnceLock<Regex> = OnceLock::new();
     CORRECTION.get_or_init(|| {
         Regex::new(
-            r"(?i)(?:\b(?:no|sorry)\b(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)\bi[ \t]+\bmean\b|\b(?:actually(?:[,;:][ \t]*)?[ \t]+)?make[ \t]+that\b)",
+            r"(?i)(?:\b(?:no|sorry)\b(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)\bi[ \t]+\bmean\b|\bi[ \t]+\bmean\b|\b(?:actually(?:[,;:][ \t]*)?[ \t]+)?make[ \t]+that\b)",
         )
         .unwrap()
     })
@@ -129,6 +129,31 @@ fn standalone_clock_correction_is_incomplete(suffix: &str) -> bool {
     (clock.is_match(target) || partial_minute.is_match(target)) && !meridiem.is_match(target)
 }
 
+fn compound_day_clock_target_is_incomplete(suffix: &str) -> bool {
+    static WEEKDAY_TARGET: OnceLock<Regex> = OnceLock::new();
+    let weekday_target = WEEKDAY_TARGET.get_or_init(|| {
+        Regex::new(
+            r"(?i)^\s*(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)(?:\s+at)?\s*[.,!?;:]?$",
+        )
+        .unwrap()
+    });
+    if weekday_target.is_match(suffix.trim()) {
+        return true;
+    }
+
+    static DAY_CLOCK: OnceLock<Regex> = OnceLock::new();
+    let day_clock = DAY_CLOCK.get_or_init(|| {
+        Regex::new(
+            r"(?i)\b(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\s+at\s+(.+)$",
+        )
+        .unwrap()
+    });
+    day_clock
+        .captures(suffix)
+        .and_then(|capture| capture.get(1))
+        .is_some_and(|clock| standalone_clock_correction_is_incomplete(clock.as_str()))
+}
+
 const MONTH_NAMES: &str =
     r"(?:january|february|march|april|may|june|july|august|september|october|november|december)";
 
@@ -178,7 +203,9 @@ pub fn hold_edit_preview(raw: &str, stable_bytes: usize) -> bool {
         }
         let clock_context = has_clock_correction_context(&raw[..correction.start()]);
         if correction_target_is_incomplete(&raw[..correction.start()], stable_suffix)
-            || (clock_context && standalone_clock_correction_is_incomplete(stable_suffix))
+            || (clock_context
+                && (standalone_clock_correction_is_incomplete(stable_suffix)
+                    || compound_day_clock_target_is_incomplete(stable_suffix)))
         {
             return true;
         }
@@ -308,6 +335,30 @@ mod tests {
         let date = "Move it to March 12, no, I mean April 15.";
         let stable_before_day = date.find(" 15.").unwrap();
         assert!(hold_edit_preview(date, stable_before_day));
+    }
+
+    #[test]
+    fn holds_partial_clock_inside_weekday_correction_target() {
+        for provisional in [
+            "Meet on Monday at 3 PM, actually make that Wednesday at four",
+            "Meet on Monday at 3 PM, actually make that Wednesday at 4:15",
+            "Meet Monday at 3 PM, make that Wednesday",
+            "Meet Monday at 3 PM, make that Wednesday at",
+            "Meet Monday at 3 PM, I mean Wednesday",
+            "Meet Monday at 3 PM, I mean Wednesday at",
+        ] {
+            assert!(
+                hold_edit_preview(provisional, provisional.len()),
+                "{provisional:?}"
+            );
+        }
+
+        let finalized = "Meet on Monday at 3 PM, actually make that Wednesday at four PM.";
+        assert!(!hold_edit_preview(finalized, finalized.len()));
+        let unrelated = "Meet Monday, make that Wednesday.";
+        assert!(!hold_edit_preview(unrelated, unrelated.len()));
+        let complete_day = "Meet Monday at 3 PM, make that Wednesday at four PM.";
+        assert!(!hold_edit_preview(complete_day, complete_day.len()));
     }
 
     #[test]
