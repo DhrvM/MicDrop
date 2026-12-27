@@ -79,6 +79,14 @@ LOCAL EDITS
   with the intended edit before reporting a suspected command failure.
 
 REVIEW A CORRECTION
+• In a single hold, say “Meet on Monday. Change the last word to Friday.”
+  Expect “Meet on Friday.” Then try “We should leave. Replace the last
+  word with stay.” Expect “We should stay.”
+• Say “How do I change the last word to Tuesday?” Check that the full
+  question survives. Try “The guide says replace the last word with Friday.”
+• Say “Call Sarah. Replace Sarah with Sarah.” If both spellings match and
+  insertion is confirmed, look for a spelling tip. Start a new dictation
+  and check that the tip disappears.
 • In a disposable document, say “Please call Sarah. Replace the last word
   with spelled S A R A.” Expect “Please call Sara.” Try “Email John, replace
   last word with letters Juliet Oscar November.” Expect “Email Jon.”

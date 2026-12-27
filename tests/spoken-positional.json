@@ -77,6 +77,114 @@
             "parse_expected": "The guide says replace the last word with spelled S-ARA."
           }
         ]
+      },
+      {
+        "id": "replace-last-word-friday",
+        "index": 5,
+        "spoken": "Meet Thursday. Replace the last word with Friday.",
+        "audio_expected": "Meet Friday.",
+        "hypotheses": [
+          {
+            "transcript": "Meet Thursday. Replace the last word with Friday.",
+            "parse_expected": "Meet Friday."
+          },
+          {
+            "transcript": "Meet Thursday, replace the last word with Friday.",
+            "parse_expected": "Meet Friday."
+          }
+        ]
+      },
+      {
+        "id": "change-last-word-friday",
+        "index": 6,
+        "spoken": "The event is Monday. Change last word to Friday.",
+        "audio_expected": "The event is Friday.",
+        "hypotheses": [
+          {
+            "transcript": "The event is Monday. Change last word to Friday.",
+            "parse_expected": "The event is Friday."
+          }
+        ]
+      },
+      {
+        "id": "change-the-last-word-thursday",
+        "index": 7,
+        "spoken": "The meeting is on Tuesday. Change the last word to Thursday.",
+        "audio_expected": "The meeting is on Thursday.",
+        "hypotheses": [
+          {
+            "transcript": "The meeting is on Tuesday. Change the last word to Thursday.",
+            "parse_expected": "The meeting is on Thursday."
+          },
+          {
+            "transcript": "The meeting is on Tuesday, change the last word to Thursday.",
+            "parse_expected": "The meeting is on Thursday."
+          }
+        ]
+      },
+      {
+        "id": "replace-last-word-name",
+        "index": 8,
+        "spoken": "Please call Sarah. Replace last word with Jordan.",
+        "audio_expected": "Please call Jordan.",
+        "hypotheses": [
+          {
+            "transcript": "Please call Sarah. Replace last word with Jordan.",
+            "parse_expected": "Please call Jordan."
+          }
+        ]
+      },
+      {
+        "id": "quoted-command-control",
+        "index": 9,
+        "spoken": "The guide says, quote, replace the last word with Friday, end quote.",
+        "audio_expected": "The guide says, quote, replace the last word with Friday, end quote.",
+        "hypotheses": [
+          {
+            "transcript": "The guide says, quote, replace the last word with Friday, end quote.",
+            "parse_expected": "The guide says, quote, replace the last word with Friday, end quote."
+          }
+        ]
+      },
+      {
+        "id": "reported-command-control",
+        "index": 10,
+        "spoken": "The phrase change the last word to Friday is in the manual.",
+        "audio_expected": "The phrase change the last word to Friday is in the manual.",
+        "hypotheses": [
+          {
+            "transcript": "The phrase change the last word to Friday is in the manual.",
+            "parse_expected": "The phrase change the last word to Friday is in the manual."
+          }
+        ]
+      },
+      {
+        "id": "no-prior-word-control",
+        "index": 11,
+        "spoken": "Replace the last word with Friday.",
+        "audio_expected": "Replace the last word with Friday.",
+        "hypotheses": [
+          {
+            "transcript": "Replace the last word with Friday.",
+            "parse_expected": "Replace the last word with Friday."
+          }
+        ]
+      },
+      {
+        "id": "literal-last-word-discussion",
+        "index": 12,
+        "spoken": "I use the phrase last word to mean a closing term.",
+        "audio_expected": "I use the phrase last word to mean a closing term.",
+        "hypotheses": [
+          {
+            "transcript": "I use the phrase last word to mean a closing term.",
+            "parse_expected": "I use the phrase last word to mean a closing term."
+          },
+          {
+            "transcript": "I use the phrase to mean a closing term.",
+            "parse_expected": "I use the phrase to mean a closing term."
+          }
+        ]
       }
     ]
   }

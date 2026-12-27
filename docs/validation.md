@@ -2,6 +2,30 @@
 
 ## Local dictation and commands
 
+### Last-word edits in 0.1.13
+
+In one dictation, pause after “Meet Thursday” and say “replace the last
+word with Friday”. The draft should read “Meet Friday.” The new command
+also accepts “change the last word to Friday”. It requires a recognized
+pause marked by punctuation and a single replacement word. Questions
+such as “How do I change the last word to Friday?” should stay intact.
+
+The [positional suite](../tests/spoken-positional.json) adds eight
+prompts, each recorded with Samantha, Daniel and Karen. On the same
+recordings, the four new editing prompts went from 0/12 exact drafts in
+0.1.12 to 12/12 in 0.1.13. All 12 controls preserved the recognized
+words. One voice omitted “last word” from the discussion prompt, so
+11/12 controls matched the intended draft exactly.
+
+Three additional voices (Moira, Rishi and Tessa) produced eight exact
+edits in nine trials. One voice yielded “sweeter” for “sweater”.
+Both discussion prompts were preserved across all three voices.
+
+Run `scripts/tests/spoken-edits.sh --lists --positional --corrections --backtracks --cleanup high --strict`.
+The combined suite passed 100/100 supplied transcripts and 5/5 literal
+checks. Strict scoring still fails with 106/150 exact audio drafts.
+The synthetic results measure these particular prompts and voices.
+
 ### Correcting dates and times in 0.1.12
 
 The last eight prompts in [the correction suite](../tests/spoken-backtracks.json)
@@ -96,7 +120,7 @@ for “buy snacks”, for example.
 
 Run `scripts/tests/spoken-edits.sh --positional --cleanup high` with the
 release binary. The [last-word fixtures](../tests/spoken-positional.json)
-include four correction prompts and a discussion of the command. Each was
+originally included four spelling prompts and a discussion of the command. Each was
 spoken by Samantha, Daniel and Karen at 160 words per minute.
 
 On the same 12 correction transcripts, 0.1.8 left every command in the

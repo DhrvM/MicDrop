@@ -90,6 +90,8 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | `It costs $20, make that $30.` | `It costs $30.` in Medium or High |
 | `Meet Tuesday. replace Tuesday with Wednesday.` | `Meet Wednesday.` |
 | `Call Sarah. Replace Sarah with spelled S A R A.` | `Call Sara.` |
+| `Meet on Monday. Change the last word to Friday.` | `Meet on Friday.` |
+| `We should leave. Replace the last word with stay.` | `We should stay.` |
 | `Call Sarah. Replace the last word with spelled S A R A.` | `Call Sara.` |
 | `Email John, replace last word with letters Juliet Oscar November.` | `Email Jon.` |
 | `Call John. Replace John with letters Juliet Oscar November.` | `Call Jon.` |
@@ -104,7 +106,9 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 
 ### Review repeated corrections
 
-If MicDrop misheard a name, spell it immediately after saying “replace the last word with spelled”. You can also say “letters” followed by phonetic alphabet words. This edits a single word in the current dictation. MicDrop skips dictionary learning for that dictation.
+To correct one word, pause after the draft and say “change the last word to” followed by the new word. Keep holding the shortcut until you finish the edit. The command only works within the current dictation.
+
+If MicDrop misheard a name, say “replace the last word with spelled” and spell it out. You can also say “letters” followed by phonetic alphabet words. MicDrop skips dictionary learning for dictations with positional edits.
 
 “Replace Tuesday with Wednesday” edits the current draft. After three matching replacements in separate verified dictations, open **Dictionary Suggestions** in the menu bar. Choose **Dismiss** for a one-off change or **Add to Dictionary** to reuse a spelling in future dictations. New suggestions stay local and have no effect until accepted. Existing entries remain active and can be removed in **Dictionary**.
 
