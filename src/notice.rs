@@ -28,7 +28,7 @@ pub fn describe(error: &str) -> Notice {
             COPY | HISTORY,
         );
     }
-    if e.contains("secure") || e.contains("password field") || e.contains("protected field") {
+    if e.contains("secure") || e.contains("password field") || e.contains("protected") {
         return notice(
             "Protected field",
             "For privacy, dictation is off here. Click a regular text field to start.",
@@ -159,8 +159,32 @@ pub fn describe(error: &str) -> Notice {
 
 fn paste_notice() -> Notice {
     notice(
-        "Check your draft",
-        "MicDrop couldn’t confirm the paste. If the text is missing, click Copy and paste it with ⌘V.",
+        "Check the original field",
+        "MicDrop couldn’t confirm the paste. If the text is missing, click Copy and press ⌘V in that field.",
+        COPY | HISTORY,
+    )
+}
+
+fn paste_focus_changed_notice() -> Notice {
+    notice(
+        "Check the original field",
+        "Focus moved before MicDrop could confirm the paste. Copy only if the text is missing.",
+        COPY | HISTORY,
+    )
+}
+
+fn paste_protected_notice() -> Notice {
+    notice(
+        "Check the original field",
+        "The destination became protected before MicDrop could confirm the paste. Use Copy or History if text is missing.",
+        COPY | HISTORY,
+    )
+}
+
+fn paste_unreadable_notice() -> Notice {
+    notice(
+        "Check the original field",
+        "This app didn’t share enough text to confirm the paste. If it’s missing, click Copy and press ⌘V.",
         COPY | HISTORY,
     )
 }
@@ -169,13 +193,44 @@ fn paste_notice() -> Notice {
 /// `method` is one of paste, accessibility, unicode_events, none, or pending.
 pub fn delivery(method: &str, safe_retry: bool, message: &str) -> Notice {
     let e = message.to_lowercase();
+    if e.contains("secure") || e.contains("password field") || e.contains("protected") {
+        if method == "paste" {
+            return paste_protected_notice();
+        }
+        return notice(
+            "Protected field",
+            "This protected field blocked insertion. Use Copy or History to recover the transcript.",
+            COPY | HISTORY,
+        );
+    }
     if method == "paste" {
+        if e.contains("focus")
+            || e.contains("field changed")
+            || e.contains("selection changed")
+            || e.contains("app changed")
+            || e.contains("destination changed")
+        {
+            return paste_focus_changed_notice();
+        }
+        if e.contains("unreadable")
+            || e.contains("didn’t share enough")
+            || e.contains("didn't share enough")
+        {
+            return paste_unreadable_notice();
+        }
+        if e.contains("clipboard") || e.contains("could not prepare paste") {
+            return notice(
+                "Check the original field",
+                "MicDrop couldn’t confirm the paste after a clipboard change. Use Copy only if the text is missing.",
+                COPY | HISTORY,
+            );
+        }
         return paste_notice();
     }
     if e.contains("clipboard") || e.contains("could not prepare paste") {
         return notice(
-            "Paste stopped",
-            "MicDrop couldn’t safely use the clipboard. Click Copy, then paste with ⌘V.",
+            "Clipboard unavailable",
+            "MicDrop couldn’t prepare the clipboard. Use Copy or History to recover the transcript.",
             COPY | HISTORY,
         );
     }
@@ -184,13 +239,6 @@ pub fn delivery(method: &str, safe_retry: bool, message: &str) -> Notice {
             "Accessibility is off",
             "Open Permissions to allow insertion. Click Copy to recover this transcript.",
             COPY | PERMISSIONS,
-        );
-    }
-    if e.contains("secure") || e.contains("password field") || e.contains("protected field") {
-        return notice(
-            "This field blocks dictation",
-            "This secure field does not allow MicDrop to insert text. Use Copy if you need the transcript.",
-            COPY | HISTORY,
         );
     }
     if e.contains("multiline") || e.contains("multi-line") || e.contains("single line") {
@@ -204,7 +252,7 @@ pub fn delivery(method: &str, safe_retry: bool, message: &str) -> Notice {
     {
         return notice(
             "Choose a text field",
-            "Click the destination field, then use Copy to paste the transcript.",
+            "Click the destination field, then use Copy if you need the transcript.",
             COPY | HISTORY,
         );
     }
@@ -249,10 +297,72 @@ mod tests {
     fn paste_uses_copy_guidance_without_retry() {
         for safe_retry in [false, true] {
             let n = delivery("paste", safe_retry, "paste status unknown");
-            assert_eq!(n.title, "Check your draft");
-            assert_eq!(n.body, "MicDrop couldn’t confirm the paste. If the text is missing, click Copy and paste it with ⌘V.");
+            assert_eq!(n.title, "Check the original field");
+            assert_eq!(n.body, "MicDrop couldn’t confirm the paste. If the text is missing, click Copy and press ⌘V in that field.");
             assert_eq!(n.actions & RETRY, 0);
+            assert_eq!(n.actions & (COPY | HISTORY), COPY | HISTORY);
         }
+    }
+
+    #[test]
+    fn paste_delivery_distinguishes_focus_protection_and_unreadable_fields() {
+        let changed = delivery(
+            "paste",
+            true,
+            "The focused field changed while MicDrop was verifying insertion. Use Copy.",
+        );
+        assert_eq!(changed.title, "Check the original field");
+        assert_eq!(
+            changed.body,
+            "Focus moved before MicDrop could confirm the paste. Copy only if the text is missing."
+        );
+        assert_eq!(changed.actions, COPY | HISTORY);
+
+        let unreadable = delivery(
+            "paste",
+            true,
+            "Paste was requested. The original text or selection was unreadable.",
+        );
+        assert_eq!(unreadable.title, "Check the original field");
+        assert!(unreadable.body.contains("didn’t share enough text"));
+        assert_eq!(unreadable.actions & RETRY, 0);
+
+        let clipboard_after_request = delivery(
+            "paste",
+            true,
+            "The clipboard changed before insertion. Use Copy.",
+        );
+        assert_eq!(clipboard_after_request.title, "Check the original field");
+        assert!(clipboard_after_request.body.contains("confirm the paste"));
+        assert!(!clipboard_after_request
+            .body
+            .contains("couldn’t prepare the clipboard"));
+        assert_eq!(clipboard_after_request.actions & RETRY, 0);
+
+        let protected = delivery(
+            "paste",
+            true,
+            "The field became protected during verification",
+        );
+        assert!(protected.body.contains("destination became protected"));
+        assert_eq!(protected.actions, COPY | HISTORY);
+    }
+
+    #[test]
+    fn preflight_failures_do_not_claim_a_paste_was_attempted() {
+        let protected = delivery("none", true, "Dictation into protected fields is disabled");
+        assert_eq!(protected.title, "Protected field");
+        assert!(!protected.body.to_lowercase().contains("paste"));
+        assert_eq!(protected.actions, COPY | HISTORY);
+
+        let clipboard = delivery("none", true, "Could not preserve your clipboard");
+        assert_eq!(clipboard.title, "Clipboard unavailable");
+        assert!(!clipboard.body.to_lowercase().contains("paste"));
+        assert_eq!(clipboard.actions & RETRY, 0);
+
+        let field = delivery("none", true, "No focused text field");
+        assert_eq!(field.title, "Choose a text field");
+        assert!(!field.body.to_lowercase().contains("paste"));
     }
 
     #[test]

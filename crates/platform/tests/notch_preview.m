@@ -86,21 +86,32 @@ static void pollPreview(void *context) {
             snapshot(d.notchView, @"success");
             update.phase = MDError;
             update.recording = 0;
-            update.error = "MicDrop couldn’t confirm the paste. If the text is missing, click Copy and paste it with ⌘V.";
-            update.error_title = "Check your draft";
+            update.error = "MicDrop couldn’t confirm the paste. If the text is missing, click Copy and press ⌘V in that field.";
+            update.error_title = "Check the original field";
             update.error_actions = 1 | 8;
             md_update_ui(&update);
             assert(!d.compact && d.hasError && !d.preview.hidden);
-            assert([d.statusLabel.stringValue isEqualToString:@"Check your draft"]);
+            assert([d.statusLabel.stringValue isEqualToString:@"Check the original field"]);
             assert([d.preview.stringValue isEqualToString:[NSString stringWithUTF8String:update.error]]);
             assert(!d.clipboardButton.hidden && !d.historyErrorButton.hidden);
             assert(d.retryButton.hidden && d.permissionsErrorButton.hidden && !d.dismissButton.hidden);
             assertPreviewFits(d);
             md_update_ui(&update); // A repeated refresh must preserve the specific title.
-            assert([d.statusLabel.stringValue isEqualToString:@"Check your draft"]);
+            assert([d.statusLabel.stringValue isEqualToString:@"Check the original field"]);
             snapshot(d.notchView, @"paste-not-confirmed");
             break;
         case 4:
+            update.error = "Focus moved before MicDrop could confirm the paste. Copy only if the text is missing.";
+            update.error_title = "Check the original field";
+            update.error_actions = 1 | 8;
+            md_update_ui(&update);
+            assert([d.statusLabel.stringValue isEqualToString:@"Check the original field"]);
+            assert(!d.clipboardButton.hidden && !d.historyErrorButton.hidden);
+            assert(d.retryButton.hidden && d.permissionsErrorButton.hidden);
+            assertPreviewFits(d);
+            snapshot(d.notchView, @"paste-focus-changed");
+            break;
+        case 5:
             update.error = "The destination did not confirm the paste. Check the field before trying again. If the text is missing, copy it and paste manually. Open Permissions & Shortcut if MicDrop cannot reach the destination.";
             update.error_title = "Paste needs a check";
             update.error_actions = 1 | 4 | 8;
@@ -111,7 +122,7 @@ static void pollPreview(void *context) {
             assert(d.retryButton.hidden && !d.dismissButton.hidden);
             snapshot(d.notchView, @"multiline-guidance");
             break;
-        case 5:
+        case 6:
             d.previewWidth = 280;
             update.error = "The destination did not confirm the paste. Check the field before trying again. If the text is missing, copy it and paste manually. Open Permissions & Shortcut if MicDrop cannot reach the destination.";
             update.error_title = "Paste needs a check";
@@ -123,7 +134,7 @@ static void pollPreview(void *context) {
             assert(NSContainsRect(d.notchView.bounds, d.preview.frame));
             snapshot(d.notchView, @"narrow-error");
             break;
-        case 6:
+        case 7:
             update.error = "Accessibility permission is required to type into another app. Enable MicDrop in System Settings, then try again.";
             update.error_title = "Accessibility access needed";
             update.error_actions = 4 | 8;
