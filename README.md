@@ -29,7 +29,7 @@ A rainbow halo follows the pointer during dictation and processing. It leaves cl
 
 In fields that support live previews, MicDrop updates the draft in place and cleans up that same range when you stop. Moving the caret, typing or changing focus stops automatic updates. Other fields, including terminals, use the panel preview and final insertion. App compatibility, undo behavior and rich-text formatting still need device testing.
 
-Use **Dictionary** or **Snippets** in the menu bar to manage entries. Say “insert snippet” followed by its name. Open **Dictation History** to read and copy saved text without triggering another insertion.
+Use **Dictionary** or **Snippets** in the menu bar to manage entries. For a snippet on its own, say “insert snippet” followed by its name. In a sentence, close the name with “finish snippet”. For example, “Meet me at insert snippet office address finish snippet tomorrow” uses the saved office address. Inline expansion is disabled in detected code and terminal contexts. Saved content appears when you finish dictating. Open **Dictation History** to read and copy saved text without triggering another insertion.
 
 In the ChatGPT and Codex desktop apps, stop recording before looking for text. MicDrop requests one paste and checks the draft and cursor when the app exposes them. It never presses Return. If the notch asks you to check the draft, look for your text before pasting again. For a missing draft, click **Copy**, click back in the intended field and press **⌘V**. If only part is missing, use **Dictation History** to select that part.
 
@@ -109,6 +109,7 @@ See [spoken formatting](docs/spoken-formatting.md) for punctuation and line brea
 | `start numbered list ship it next point test it end list` | Two numbered lines |
 | `start bullet list pack socks next bullet bring water end list` | Two lines beginning with • |
 | `insert snippet signature` | Verbatim saved snippet |
+| `Send it to insert snippet work email finish snippet today.` | Send it to avery@example.org today. (with that address saved as “work email”) |
 | `camel case request user end name` | `requestUser` in code/terminal apps |
 | `snake case request user end name` | `request_user` in code/terminal apps |
 | `pascal case request user end name` | `RequestUser` in code/terminal apps |

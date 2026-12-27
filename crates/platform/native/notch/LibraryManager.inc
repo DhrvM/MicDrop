@@ -240,7 +240,7 @@ static NSDictionary *mdLibraryRequest(NSString *kind, NSString *action, NSString
     [self.valueView scrollRangeToVisible:NSMakeRange(0, 0)];
     [self.valueView.undoManager removeAllActions];
     self.detailField.stringValue = self.isHistory ? (self.valueView.string.length ? @"Saved transcript" : @"No transcript saved") : self.isSuggestion ? (item[@"detail"] ?: @"Suggested after 3 similar voice edits.") :
-        ([self.kind isEqual:@"snippet"] ? @"Say “insert snippet” followed by the name." : @"Written form");
+        ([self.kind isEqual:@"snippet"] ? @"Say “insert snippet NAME” alone; add “finish snippet” inline." : @"Written form");
     self.saveButton.enabled = YES;
     self.removeButton.enabled = YES;
     self.clipboardButton.enabled = self.valueView.string.length > 0;

@@ -80,7 +80,7 @@ enum Command {
         #[command(subcommand)]
         action: DictionaryAction,
     },
-    /// Manage macros invoked by saying "insert snippet <name>".
+    /// Manage macros invoked by saying "insert snippet <name>" alone, or "insert snippet <name> finish snippet" inline.
     Snippet {
         #[command(subcommand)]
         action: SnippetAction,

@@ -2,6 +2,23 @@
 
 ## Local dictation and commands
 
+### Inline snippets in 0.1.23
+
+On this Mac, Samantha, Daniel and Karen each read three intended commands
+(address, email and multiline sign-off) and three controls (negation, question
+and plain mention). Local Parakeet decoded “end snippet” as “and snippet” in
+all nine intended commands. The parser leaves “and snippet” literal. With
+“finish snippet”, 0.1.23 produced 9/9 exact expansions versus 0/9 when
+replaying the same recognition text on 0.1.22. Both kept 9/9 controls
+unchanged. These synthetic examples guided command design. They do not
+measure human speech accuracy or delivery into ChatGPT.
+
+The workspace passed 209 Rust tests, formatting, Clippy and nine native
+suites. Cleanup stayed unchanged on 208 cached English results. The mounted
+Stress app passed signature verification and its executable matched 150
+recognition replays and 100 parser fixtures. Real shortcut presses,
+Bluetooth changes and live ChatGPT delivery still need hands-on checks.
+
 ### Shortcut discovery in 0.1.22
 
 MicDrop asks macOS to register the preferred shortcut even if another

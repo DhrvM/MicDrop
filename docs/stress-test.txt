@@ -47,6 +47,10 @@ STRESS CHECKS
   Confirm the last few words you spoke before the switch appear only once.
 • Add a dictionary entry and a multiline snippet. Say “insert snippet”
   followed by its name. Check capitalization, whitespace and punctuation.
+• Save “office address” as “42 Maple Street”. In Notes, say “Meet me at
+  insert snippet office address finish snippet tomorrow.” Check that the
+  address appears only after stopping. Repeat with “What does insert
+  snippet office address finish snippet mean?” and check it stays literal.
 • Quit during a test dictation and relaunch. Search Dictation History and
   check for duplicate delivery. Repeat in Notes, a browser and your editor.
 
