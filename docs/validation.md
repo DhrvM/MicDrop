@@ -4,6 +4,15 @@
 
 ### Spoken corrections
 
+Run `scripts/tests/spoken-edits.sh` for Medium and add `--cleanup high` for High. Use the same `--audio-dir` for paired runs. The optional High parser expectations cover sentence capitalization after a filler and a paragraph break. Both modes use identical end-to-end expectations. Add `--strict` to fail on any end-to-end mismatch.
+
+| Cleanup | Supplied transcripts | Literal checks | Exact outputs from speech |
+| --- | --- | --- | --- |
+| Medium | 24/24 | 5/5 | 16/24 |
+| High | 24/24 | 5/5 | 17/24 |
+
+High recovered the capital C in “Could you check the report?” after removing “Um,”. Seven end-to-end misses remain, so neither mode passes strict evaluation. Replaying 30 reader clips across two recognizers and two noise conditions produced 120 hypotheses. High changed nine, each by capitalizing a single letter. These are repeated observations of the same 30 clips.
+
 The [spoken edit suite](../tests/spoken-edits.json) contains 24 short English prompts. Twelve use Samantha, Daniel and Karen at 160 words per minute. The other twelve use Moira, Rishi and Tessa at 165. Each case records the synthetic prompt, an observed Parakeet transcript, the expected edit for that transcript and the intended end-to-end text. The two expectations differ when speech recognition already lost information.
 
 Using the same clips, the 0.1.4 build matched 9/24 intended outputs. The updated medium cleanup matched 16/24. All nine earlier matches survived. The seven gains came from correcting two dates, one name, two amounts and a time, and retaining a literal “um”. Remaining misses included misheard words, missing words, case and punctuation. Synthetic speech does not establish live microphone accuracy or a comparison with Wispr Flow.

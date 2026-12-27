@@ -37,6 +37,7 @@
     "spoken": "First paragraph insert new paragraph next paragraph.",
     "transcript": "First paragraph insert new paragraph next paragraph",
     "parse_expected": "First paragraph\n\nnext paragraph",
+    "parse_expected_high": "First paragraph\n\nNext paragraph",
     "audio_expected": "First paragraph\n\nnext paragraph."
   },
   {
@@ -160,6 +161,7 @@
     "spoken": "Um, could you check the report?",
     "transcript": "Um, could you check the report?",
     "parse_expected": "could you check the report?",
+    "parse_expected_high": "Could you check the report?",
     "audio_expected": "Could you check the report?"
   },
   {
