@@ -18,6 +18,7 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
                 || prefix.trim_end().ends_with('@')
                 || is_mentioned_correction(prefix)
                 || is_partial_numeric_token(prefix, &captures[2])
+                || has_replacement_continuation(text, whole.end(), &captures[3])
                 || !same_correction_kind(&captures[2], &captures[3])
             {
                 whole.as_str().to_owned()
@@ -33,12 +34,26 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
     result
 }
 
+fn has_replacement_continuation(text: &str, end: usize, replacement: &str) -> bool {
+    let mut suffix = text[end..].chars();
+    let Some(next) = suffix.next() else {
+        return false;
+    };
+    next.is_alphanumeric()
+        || (replacement
+            .chars()
+            .all(|ch| ch.is_ascii_digit() || matches!(ch, ':' | '.' | ','))
+            && matches!(next, ':' | '.' | ',')
+            && suffix.next().is_some_and(|ch| ch.is_ascii_digit()))
+}
+
 fn is_partial_numeric_token(prefix: &str, old: &str) -> bool {
-    old.chars().all(|ch| ch.is_ascii_digit() || ch == ':')
+    old.chars()
+        .all(|ch| ch.is_ascii_digit() || matches!(ch, ':' | '.' | ','))
         && prefix
             .chars()
             .next_back()
-            .is_some_and(|ch| ch.is_ascii_digit() || ch == ':')
+            .is_some_and(|ch| ch.is_ascii_digit() || matches!(ch, ':' | '.' | ','))
 }
 
 fn remove_false_starts(text: &str) -> String {
@@ -110,9 +125,9 @@ fn has_horizontal_gaps(
 fn backtrack_regex() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     REGEX.get_or_init(|| {
-        // Capture only one immediately preceding word. The prefix stays byte
-        // for byte intact, so a correction cannot erase its surrounding clause.
-        Regex::new(r"(?i)(.*?)(\b(?:[A-Z][\p{L}\p{M}'’-]*|\d{1,4}(?::\d{2})?|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|January|February|March|April|May|June|July|August|September|October|November|December))\b,?[ \t]*no,?[ \t]+i mean[ \t]+([\p{L}\p{N}:][\p{L}\p{N}\p{M}:'’-]*(?:[ \t]+[\p{L}\p{N}:][\p{L}\p{N}\p{M}:'’-]*){0,3})").unwrap()
+        // Capture one immediately preceding word or numeric token. Keep the
+        // prefix and all text after the replacement token intact.
+        Regex::new(r"(?i)(.*?)(\b(?:[A-Z][\p{L}\p{M}'’-]*|\d+(?:[.,]\d+|:\d{2})?))\b,?[ \t]*no,?[ \t]+i mean[ \t]+((?:\d+(?:[.,]\d+|:\d{2})?|[\p{L}][\p{L}\p{M}'’-]*))").unwrap()
     })
 }
 
@@ -150,12 +165,16 @@ fn same_correction_kind(old: &str, new: &str) -> bool {
     if is_date_or_month(old) && is_date_or_month(new) {
         return true;
     }
-    if old.chars().all(|c| c.is_ascii_digit() || c == ':')
-        && new.chars().all(|c| c.is_ascii_digit() || c == ':')
+    if old
+        .chars()
+        .all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | ','))
+        && new
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, ':' | '.' | ','))
     {
         return true;
     }
-    // Proper names can be corrected to a short proper name phrase. Requiring
+    // Proper names can be corrected to another capitalized name. Requiring
     // capitalization on both sides avoids turning ordinary prose into guesses.
     old.chars().next().is_some_and(char::is_uppercase)
         && new.chars().next().is_some_and(char::is_uppercase)
@@ -229,6 +248,14 @@ mod tests {
                 ),
                 "We can meet Friday. Wednesday at noon."
             );
+            assert_eq!(
+                autocorrect("We should meet at 10:30, no, I mean 10:45 tomorrow.", level),
+                "We should meet at 10:45 tomorrow."
+            );
+            assert_eq!(
+                autocorrect("It costs 15, no, I mean 50 dollars.", level),
+                "It costs 50 dollars."
+            );
         }
     }
 
@@ -260,6 +287,21 @@ mod tests {
         assert_eq!(
             autocorrect("Meet at 10:300, no, I mean 10:450.", CleanupLevel::Light),
             "Meet at 10:300, no, I mean 10:450."
+        );
+        assert_eq!(
+            autocorrect("Meet at 10:30, no, I mean 10:450.", CleanupLevel::Light),
+            "Meet at 10:30, no, I mean 10:450."
+        );
+        assert_eq!(
+            autocorrect("It costs 15, no, I mean 50abc.", CleanupLevel::Light),
+            "It costs 15, no, I mean 50abc."
+        );
+        assert_eq!(
+            autocorrect(
+                "It costs 15.25, no, I mean 50.75 dollars.",
+                CleanupLevel::Light
+            ),
+            "It costs 50.75 dollars."
         );
     }
 
