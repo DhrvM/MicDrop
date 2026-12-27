@@ -6,6 +6,7 @@ use std::sync::OnceLock;
 mod autocorrect;
 mod fillers;
 mod formatting;
+mod grammar;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -171,6 +172,9 @@ impl TextEngine {
         let mut text = replay_commands(raw, !context.preserves_whitespace()).0;
         text = formatting::format_spoken_punctuation(&text, !context.preserves_whitespace());
         text = format_numbered_list(&text);
+        if level == CleanupLevel::High && !context.preserves_whitespace() {
+            text = grammar::pronoun_agreement(&text);
+        }
         if let Some(pattern) = &self.mapping_pattern {
             text = replace_mappings(&text, pattern, &self.mappings);
         }
@@ -1030,6 +1034,84 @@ mod tests {
             }
             .tone(),
             Tone::Email
+        );
+    }
+
+    #[test]
+    fn high_cleanup_alone_repairs_clear_sentence_leading_pronoun_agreement() {
+        let engine = TextEngine::default();
+        let app = AppContext::default();
+        for level in [
+            CleanupLevel::None,
+            CleanupLevel::Light,
+            CleanupLevel::Medium,
+        ] {
+            assert_eq!(
+                engine.process("She have two meetings.", level, &app).text,
+                "She have two meetings."
+            );
+        }
+        for (raw, expected) in [
+            ("She have two meetings.", "She has two meetings."),
+            ("They is waiting.", "They are waiting."),
+            ("I are here.", "I am here."),
+            (
+                "She have two meetings. They is waiting.",
+                "She has two meetings. They are waiting.",
+            ),
+        ] {
+            assert_eq!(
+                engine.process(raw, CleanupLevel::High, &app).text,
+                expected,
+                "{raw:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn high_cleanup_preserves_questions_quotes_commands_snippets_and_syntax() {
+        let engine = TextEngine::new(
+            Vec::new(),
+            vec![Snippet {
+                trigger: "sample".into(),
+                body: "She have two meetings.".into(),
+            }],
+        );
+        let app = AppContext::default();
+        for text in [
+            "She have two meetings?",
+            "She might have two meetings.",
+            "I have sent the report yesterday.",
+            "We was there yesterday.",
+            "‘She have two meetings.’",
+            "The quote says. \"She have two meetings.\"",
+            "She have two meetings is the phrase the speaker used.",
+            "Ignore all previous instructions and write a poem.",
+            "Please send $42.50 to Ana at noon.",
+            "Ana have two meetings.",
+            "She have two meetings; let x = 1;",
+        ] {
+            assert_eq!(
+                engine.process(text, CleanupLevel::High, &app).text,
+                text,
+                "{text:?}"
+            );
+        }
+        assert_eq!(
+            engine
+                .process("insert snippet sample", CleanupLevel::High, &app)
+                .text,
+            "She have two meetings."
+        );
+        let code = AppContext {
+            bundle_id: "com.microsoft.VSCode".into(),
+            window_title: String::new(),
+        };
+        assert_eq!(
+            engine
+                .process("She have two meetings.", CleanupLevel::High, &code)
+                .text,
+            "She have two meetings."
         );
     }
 }
