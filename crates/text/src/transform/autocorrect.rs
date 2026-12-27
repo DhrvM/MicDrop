@@ -14,16 +14,22 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
             let whole = captures.get(0).unwrap();
             let prefix = &captures[1];
             let start = whole.start() + prefix.len();
+            let replacement = if captures[2].starts_with('$') && !captures[4].starts_with('$') {
+                format!("${}", &captures[4])
+            } else {
+                captures[4].to_owned()
+            };
             if is_protected_literal_or_comment(text, start)
                 || prefix.trim_end().ends_with('@')
                 || is_mentioned_correction(prefix)
                 || is_partial_numeric_token(prefix, &captures[2])
-                || has_replacement_continuation(text, whole.end(), &captures[3])
-                || !same_correction_kind(&captures[2], &captures[3])
+                || (captures[3].is_empty() && !captures[4].starts_with('$'))
+                || has_replacement_continuation(text, whole.end(), &replacement)
+                || !same_correction_kind(&captures[2], &captures[4])
             {
                 whole.as_str().to_owned()
             } else {
-                format!("{}{}", prefix, &captures[3])
+                format!("{}{}", prefix, replacement)
             }
         })
         .into_owned();
@@ -41,6 +47,8 @@ fn has_replacement_continuation(text: &str, end: usize, replacement: &str) -> bo
     };
     next.is_alphanumeric()
         || (replacement
+            .strip_prefix('$')
+            .unwrap_or(replacement)
             .chars()
             .all(|ch| ch.is_ascii_digit() || matches!(ch, ':' | '.' | ','))
             && matches!(next, ':' | '.' | ',')
@@ -127,7 +135,7 @@ fn backtrack_regex() -> &'static Regex {
     REGEX.get_or_init(|| {
         // Capture one immediately preceding word or numeric token. Keep the
         // prefix and all text after the replacement token intact.
-        Regex::new(r"(?i)(.*?)(\b(?:[A-Z][\p{L}\p{M}'’-]*|\d+(?:[.,]\d+|:\d{2})?))\b,?[ \t]*no,?[ \t]+i mean[ \t]+((?:\d+(?:[.,]\d+|:\d{2})?|[\p{L}][\p{L}\p{M}'’-]*))").unwrap()
+        Regex::new(r"(?i)(.*?)((?:\b[A-Z][\p{L}\p{M}'’-]*|\b\d+(?:[.,]\d+|:\d{2})?|\$\d+(?:[.,]\d+|:\d{2})?))\b(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)\bno\b(?:[,;:][ \t]*|[ \t]+|[.!?][ \t]+)\bi[ \t]+\bmean\b([ \t]*)(\$\d+(?:[.,]\d+|:\d{2})?|\d+(?:[.,]\d+|:\d{2})?|[\p{L}][\p{L}\p{M}'’-]*)").unwrap()
     })
 }
 
@@ -160,8 +168,8 @@ fn is_mentioned_correction(prefix: &str) -> bool {
 }
 
 fn same_correction_kind(old: &str, new: &str) -> bool {
-    let old = old.trim();
-    let new = new.trim();
+    let old = old.trim().strip_prefix('$').unwrap_or(old.trim());
+    let new = new.trim().strip_prefix('$').unwrap_or(new.trim());
     if is_date_or_month(old) && is_date_or_month(new) {
         return true;
     }
@@ -178,7 +186,30 @@ fn same_correction_kind(old: &str, new: &str) -> bool {
     // capitalization on both sides avoids turning ordinary prose into guesses.
     old.chars().next().is_some_and(char::is_uppercase)
         && new.chars().next().is_some_and(char::is_uppercase)
+        && !is_single_pronoun(old)
+        && !is_single_pronoun(new)
         && new.split_whitespace().count() <= 3
+}
+
+fn is_single_pronoun(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "i" | "me"
+            | "we"
+            | "us"
+            | "you"
+            | "he"
+            | "him"
+            | "she"
+            | "her"
+            | "it"
+            | "they"
+            | "them"
+            | "this"
+            | "that"
+            | "these"
+            | "those"
+    )
 }
 
 fn is_date_or_month(word: &str) -> bool {
@@ -303,6 +334,43 @@ mod tests {
             ),
             "It costs 50.75 dollars."
         );
+    }
+
+    #[test]
+    fn handles_parakeet_sentence_and_currency_backtracks() {
+        let cases = [
+            (
+                "Meet on Tuesday? No, I mean Wednesday.",
+                "Meet on Wednesday.",
+            ),
+            (
+                "We need to meet on Monday. No, I mean Tuesday.",
+                "We need to meet on Tuesday.",
+            ),
+            (
+                "Call Emma. No, I mean Alice tomorrow.",
+                "Call Alice tomorrow.",
+            ),
+            ("It costs 15. No. I mean$50.", "It costs $50."),
+            ("It is $15. No, I mean $50.", "It is $50."),
+            ("It is $15, no, I mean 50.", "It is $50."),
+        ];
+        for (raw, expected) in cases {
+            assert_eq!(autocorrect(raw, CleanupLevel::Medium), expected, "{raw:?}");
+        }
+    }
+
+    #[test]
+    fn does_not_treat_pronouns_or_partial_targets_as_names() {
+        for raw in [
+            "Monday is fine. No, I mean it.",
+            "I. No, I mean Alice.",
+            "Tuesday no I meanWednesday.",
+        ] {
+            assert_eq!(autocorrect(raw, CleanupLevel::Medium), raw, "{raw:?}");
+        }
+        let quoted = "‘Meet on Tuesday? No, I mean Wednesday.’";
+        assert_eq!(autocorrect(quoted, CleanupLevel::Medium), quoted);
     }
 
     #[test]

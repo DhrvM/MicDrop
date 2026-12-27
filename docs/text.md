@@ -27,9 +27,13 @@ already present in another application.
 
 All cleanup is local. None retains fillers. Light, Medium and High remove common English fillers such as `um`, `uh` and `erm` in prose. The engine keeps `like` because it can carry meaning. Code and terminal contexts skip filler removal.
 
+“Um. We should go.” becomes “We should go.” In “The word um is a filler.” the word stays. The same protection applies to recognized quotations, inline code and comments. Speech recognition can omit a literal word before the text engine sees it.
+
 ### Spoken corrections
 
 Light, Medium and High recognize short English corrections with “no, I mean” when the words on either side look like dates, times, numbers or capitalized names. For example, “Meet on Tuesday, no, I mean Wednesday.” becomes “Meet on Wednesday.” The command revises the previous word only. To change a longer phrase, use `replace X with Y`.
+
+The recognizer may add sentence breaks inside a correction. “Call Emma. No, I mean Alice tomorrow.” becomes “Call Alice tomorrow.” A dollar sign stays with the corrected amount. During live dictation, the previous preview stays in place while the correction cue or replacement is still provisional.
 
 Medium and High also remove short repeated starts such as “We should we should go.” They preserve common emphasis such as “very very” and grammatical repetition such as “had had”. The recognition rules are conservative heuristics. Use None for verbatim repetitions and review names and numbers before sending.
 
