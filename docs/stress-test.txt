@@ -55,6 +55,9 @@ LOCAL EDITS
 • In High, say “Meet at three thirty PM. Actually four fifteen PM.”
   Check that only 4:15 PM remains. Then say “We close at five PM.
   Actually six PM is when the doors lock.” Both times should remain.
+• Say “Schedule a meeting for three thirty PM, actually four fifteen PM.”
+  Expect “Schedule a meeting for 4:15 PM.” Repeat with “The guide says”
+  at the start. This time both times should remain.
 • In TextEdit, say “Call me by two thirty PM. Actually three fifteen PM.”
   Pause after “actually” and after “three”. The first time should remain
   until the new time is complete. Check for a single 3:15 PM when you stop.

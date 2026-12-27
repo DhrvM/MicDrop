@@ -2,6 +2,30 @@
 
 ## Local dictation and commands
 
+### Scheduling requests in 0.1.19
+
+On this Mac, five time corrections and five ordinary sentences were
+synthesized with each of Moira, Rishi and Tessa. Both builds processed
+the same 30 local Parakeet transcripts with High cleanup. The corrections
+covered scheduling a meeting, booking a time, moving an appointment,
+setting an alarm and rescheduling a call.
+
+| Result | 0.1.18 | 0.1.19 |
+| --- | ---: | ---: |
+| Exact corrected sentence | 0/15 | 10/15 |
+| Match ignoring final periods | 0/15 | 11/15 |
+| Ordinary transcripts preserved | 15/15 | 15/15 |
+
+In four clips the recognizer returned “Actu” or “Actual” in place of
+“actually”. Two of those also lost part of the time. Cleanup left those
+transcripts alone. These development clips exercise a specific command.
+They do not estimate accuracy on spontaneous speech.
+
+The [scheduling tests](../crates/text/tests/scheduled_time_corrections.rs)
+cover explicit clocks, participant names, reported speech, questions
+and trailing prose. Preview tests check that an incomplete time does
+not overwrite the previous draft.
+
 ### Microphone recovery in 0.1.18
 
 The audio tests simulate two inputs with the same name, a full event
