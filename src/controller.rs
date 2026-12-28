@@ -4,6 +4,7 @@ use crate::{
     recovery::{self, Journal},
 };
 use anyhow::{Context, Result};
+use micdrop_audio::streaming::{LiveStream, StreamState};
 use micdrop_audio::{
     Backend, CaptureEvent, CaptureOptions, Microphone, Recognizer, RecognizerOptions, SegmentEvent,
     Segmenter, VadConfig,
@@ -80,6 +81,8 @@ pub fn engine(store: &Store) -> Result<TextEngine> {
 }
 
 struct Work {
+    stream: Option<StreamState>,
+    at_pause: bool,
     generation: u64,
     segment_id: u64,
     samples: Vec<f32>,
@@ -89,7 +92,9 @@ struct Work {
     clock_review: bool,
 }
 enum SttEvent {
-    Ready,
+    Ready {
+        metal: bool,
+    },
     Failed(String),
     Text {
         generation: u64,
@@ -122,6 +127,7 @@ struct Session {
     hotwords: Vec<String>,
     clock_review: bool,
     preview_pending: bool,
+    stream: Option<LiveStream>,
     last_preview: Instant,
     stop_requested: Option<Instant>,
     live: LiveState,
@@ -412,16 +418,24 @@ fn start_stt(
                     }
                 };
             let mut current_hotwords = initial_hotwords;
-            let _ = result_tx.send(SttEvent::Ready);
+            let _ = result_tx.send(SttEvent::Ready {
+                metal: recognizer.device().starts_with("MTL"),
+            });
             while let Some(item) = worker_queue.pop_blocking() {
                 let work = item.payload;
                 let result = (|| -> Result<_> {
                     if current_hotwords != work.hotwords {
-                        recognizer =
-                            Recognizer::load_with_hotwords(options.clone(), &work.hotwords)?;
+                        recognizer.update_hotwords(&options, &work.hotwords)?;
                         current_hotwords = work.hotwords;
                     }
-                    let original = recognizer.transcribe(&work.samples)?;
+                    let decode = |pcm: &[f32]| recognizer.transcribe(pcm);
+                    let original = match &work.stream {
+                        Some(stream) if work.preview_revision.is_some() => {
+                            stream.preview(&work.samples, work.at_pause, decode)?
+                        }
+                        Some(stream) => stream.finalize(&work.samples, decode)?,
+                        None => decode(&work.samples)?,
+                    };
                     Ok(crate::clock_review::review(
                         original,
                         &work.samples,
@@ -454,11 +468,16 @@ fn queue_segment(
     samples: Vec<f32>,
     pause_ms: u64,
 ) -> bool {
+    // Any outstanding preview belongs to this endpoint, never the next one.
+    jobs.drop_preview();
+    session.preview_pending = false;
     session.pending += 1;
     let weight = samples.len();
     let accepted = jobs.push_final(
         session.generation,
         Work {
+            stream: session.stream.as_mut().map(|s| std::mem::take(s).finish()),
+            at_pause: false,
             generation: session.generation,
             segment_id,
             samples,
@@ -650,6 +669,7 @@ fn control(
     };
     ui.send(state.clone())?;
     let mut ready = false;
+    let mut metal = false;
     let mut session: Option<Session> = None;
     let mut generation = 0;
     let mut last_text = recovery::list(&recovery_dir)?
@@ -918,6 +938,7 @@ fn control(
                             hotwords: hotwords(&store, &config)?,
                             clock_review,
                             preview_pending: false,
+                            stream: (metal && !retry).then(LiveStream::default),
                             last_preview: Instant::now(),
                             stop_requested: None,
                             live: LiveState::Pending,
@@ -1079,23 +1100,43 @@ fn control(
             if failure.is_none()
                 && !active.stopped
                 && active.pending == 0
-                && active.last_preview.elapsed() >= Duration::from_millis(700)
+                && !active.preview_pending
             {
-                if let Some(samples) = active.segmenter.preview() {
+                let elapsed = active.last_preview.elapsed();
+                let send = |stream, samples: Vec<f32>, at_pause| {
+                    let weight = samples.len();
                     let work = Work {
+                        stream,
+                        at_pause,
                         generation: active.generation,
-                        segment_id: 0,
+                        segment_id: active.segmenter.current_id(),
                         samples,
                         pause_ms: 0,
                         hotwords: active.hotwords.clone(),
                         preview_revision: Some(active.revision),
                         clock_review: false,
                     };
-                    let weight = work.samples.len();
-                    if work_queue.replace_preview(active.generation, work, weight) {
-                        active.preview_pending = true;
-                        active.last_preview = Instant::now();
-                    }
+                    work_queue.replace_preview(active.generation, work, weight)
+                };
+                let sent = if let Some(stream) = active.stream.as_mut() {
+                    active
+                        .segmenter
+                        .preview_frames()
+                        .is_some_and(|(pcm, pause)| {
+                            stream.due(elapsed, pause)
+                                && stream
+                                    .enqueue(pcm, |state, delta| send(Some(state), delta, pause))
+                        })
+                } else {
+                    elapsed >= Duration::from_millis(700)
+                        && active
+                            .segmenter
+                            .preview()
+                            .is_some_and(|pcm| send(None, pcm, false))
+                };
+                if sent {
+                    active.preview_pending = true;
+                    active.last_preview = Instant::now();
                 }
             }
         }
@@ -1105,7 +1146,8 @@ fn control(
                 break;
             };
             match event {
-                SttEvent::Ready => {
+                SttEvent::Ready { metal: accelerated } => {
+                    metal = accelerated;
                     ready = true;
                     state.busy = false;
                     state.transcript = Some("Ready to dictate".into());
@@ -1144,6 +1186,9 @@ fn control(
                 } => {
                     if let Some(active) = session.as_mut().filter(|s| s.generation == id) {
                         if let Some(revision) = preview_revision {
+                            if segment_id != active.segmenter.current_id() {
+                                continue;
+                            }
                             active.preview_pending = false;
                             if !active.stopped && active.revision == revision {
                                 if let Ok(transcript) = result {
@@ -1167,6 +1212,9 @@ fn control(
                                         active.journal.persist()?;
                                         continue;
                                     };
+                                    if active.journal.record.final_text == preview_text {
+                                        continue;
+                                    }
                                     last_text = preview_text.to_owned();
                                     // Keep the current draft copyable after a crash, including
                                     // sessions where live insertion is later blocked.
@@ -1257,6 +1305,12 @@ fn control(
                                     );
                                     active.revision += 1;
                                     active.last_segment_id = Some(segment_id);
+                                    // Final delivery immediately below will check the live
+                                    // range and write once. Avoid a second provisional edit.
+                                    if active.stopped && active.live != LiveState::Pending {
+                                        active.journal.record.raw_text = active.raw.clone();
+                                        continue;
+                                    }
                                     if micdrop_text::hold_edit_preview(
                                         &active.raw,
                                         active.raw.len(),

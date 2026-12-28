@@ -26,7 +26,7 @@ if ps -axo comm= | grep -Fxq "$bundle/Contents/MacOS/micdrop"; then
     printf 'Quit the running MicDrop app before rebuilding its bundle, then relaunch after the build.\n' >&2
     exit 1
 fi
-cargo build --release --bin micdrop
+./scripts/cargo.sh build --release --bin micdrop
 mkdir -p "$repo_root/dist"
 staging_root=$(mktemp -d "$repo_root/dist/.micdrop-build.XXXXXX")
 cleanup() { rm -rf -- "$staging_root"; }
@@ -35,6 +35,7 @@ trap 'exit 130' INT TERM
 staged="$staging_root/MicDrop.app"
 mkdir -p "$staged/Contents/MacOS" "$staged/Contents/Resources"
 cp "$repo_root/target/release/micdrop" "$staged/Contents/MacOS/micdrop"
+cp docs/metal-licenses.txt docs/third-party.md "$staged/Contents/Resources/"
 cp "$repo_root/resources/Info.plist" "$staged/Contents/Info.plist"
 if [ "${MICDROP_SKIP_ICON:-0}" = 1 ]; then
     printf 'Skipping icon rasterization for this build.\n' >&2

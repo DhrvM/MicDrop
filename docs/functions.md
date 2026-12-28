@@ -1,6 +1,6 @@
 # Function index
 
-Use this file to find the module that owns a behavior, then open that file. Do not load the whole tree to answer a localized question. Behavioral overviews live in [features](features.md), [audio](audio.md), [text](text.md), [platform](platform.md), and [validation](validation.md). Usage lives in the repository `README.md`.
+Use this file to find the module that owns a behavior, then open that file. Do not load the whole tree to answer a localized question. Behavioral overviews live in [features](features.md), [audio](audio.md), [text](text.md), [platform](platform.md), and [validation](validation.md). See the [guide](guide.md) for setup and usage.
 
 Crates:
 
@@ -80,7 +80,7 @@ Types private to this file: `Work`, `SttEvent`, `Session`.
 | `stop_session` | Shortcut release, toggle stop, cancel, max duration | Stops callbacks and saves the queued frames before submitting remaining speech work. |
 | `drain_capture_to_recovery` | Capture or processing failure | Saves buffered frames without sending more audio to recognition. The controller checks live rollback and journal status before offering Retry. |
 | `hotwords` | Parakeet decoder bias | Canonical written forms, sorted, deduped, truncated to 512. Drops phrases over 256 bytes or containing NUL, newline, `/`, or `:`. Whisper returns an empty list. |
-| `control` | The session state machine | Handles `UserAction`, pumps the mic, requests a preview at most every 700 ms, inserts once when stopped and the latest revision has been edited, records explicit corrections, updates the panel about every 50 ms. |
+| `control` | The session state machine | Handles `UserAction`, pumps the mic, schedules incremental Metal previews or 700 ms CPU previews, inserts once when stopped and the latest revision has been edited, records explicit corrections, updates the panel about every 50 ms. |
 | `append_transcript` | Join utterance text into the raw draft | Trims, inserts a space, and if the chunk has no terminal punctuation adds `.` at a pause of at least 900 ms or `,` at 350 ms. Callers pass `0` in code, terminal, and `cleanup = none`. |
 
 `control` details worth knowing before editing it:

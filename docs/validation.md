@@ -568,6 +568,36 @@ Measured on the development Apple Silicon Mac, macOS 27.0.1, Rust 1.99.0, on Oct
 
 Tests cover API response parsing and request shape, no-call cleanup mode, API timeout/HTTP failure fallback, SQLite promotion rules, Unicode dictionary boundaries, snippet byte preservation, corrections/lists/coding transforms, WAV persistence, recovery path validation, AGC/silence, bandlimited resampling, VAD boundaries, timestamped mixing, and native callback ownership/overflow.
 
+## Local model comparison
+
+MicDrop source build `3d8caf7`, release mode, macOS 27.2.1, MacBook Pro with Apple M5 Pro and 48 GB of memory. Each model ran in its own process with four CPU threads and the same 3.8450625-second English sample. These results describe the CLI benchmark, not the memory use of the menu bar app or the delay from releasing the shortcut to seeing text. No other dictation app was measured.
+
+| Measurement | Parakeet v3 int8 | Whisper Turbo |
+| --- | ---: | ---: |
+| Model load | 528 ms | 642 ms |
+| First transcription | 246 ms | 1,946 ms |
+| Warm median | 242 ms | 1,917 ms |
+| Warm p95 | 243 ms | 1,942 ms |
+| Peak memory footprint (bytes) | 1,167,706,008 | 2,309,343,632 |
+| Maximum resident set size (bytes) | 1,185,824,768 | 2,326,937,600 |
+
+The CLI times 21 transcriptions after one warm-up. macOS `/usr/bin/time -l` measures the entire process including startup and model loading. The README uses decimal GB for peak footprint. Both models returned the same words with different punctuation. The [English reading baseline](../evals/english/README.md#first-baseline) measures word errors separately across 30 clips. Results can vary with hardware, speech, background noise and clip length.
+
+To repeat from the repository root with both models installed, run these commands in Bash.
+
+```bash
+./scripts/cargo.sh build --release --locked --bin micdrop
+export MICDROP_DATA_DIR="$(mktemp -d)"
+parakeet="$PWD/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8"
+for backend in parakeet whisper; do
+  model="$parakeet"
+  if [ "$backend" = whisper ]; then model="$PWD/models/sherpa-onnx-whisper-turbo"; fi
+  printf 'backend = "%s"\nthreads = 4\n' "$backend" > "$MICDROP_DATA_DIR/$backend.toml"
+  /usr/bin/time -l ./target/release/micdrop --config "$MICDROP_DATA_DIR/$backend.toml" \
+    --model-dir "$model" benchmark "$parakeet/test_wavs/en.wav" --iterations 21
+done
+```
+
 ## Parakeet measurements
 
 Input: `sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8/test_wavs/en.wav`, 3.845 seconds of speech, distributed with the official sherpa-onnx model archive. Four CPU threads, quantized model, no hotwords.

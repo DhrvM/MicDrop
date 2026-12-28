@@ -4,6 +4,7 @@ mod diarization;
 mod dsp;
 mod recognizer;
 mod scheduler;
+pub mod streaming;
 mod vad;
 mod wav;
 

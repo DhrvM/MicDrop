@@ -50,18 +50,27 @@ pub fn bundled_model() -> Option<&'static Path> {
         .as_deref()
 }
 
+pub fn default_threads(model_dir: &Path) -> usize {
+    if model_dir.join("parakeet.gguf").is_file() {
+        8
+    } else {
+        4
+    }
+}
+
 impl Default for Config {
     fn default() -> Self {
+        let model_dir = stress_model()
+            .or_else(bundled_model)
+            .map(Path::to_owned)
+            .unwrap_or_else(|| {
+                data_dir().join("models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
+            });
         Self {
-            model_dir: stress_model()
-                .or_else(bundled_model)
-                .map(Path::to_owned)
-                .unwrap_or_else(|| {
-                    data_dir().join("models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
-                }),
+            threads: default_threads(&model_dir),
+            model_dir,
             backend: "parakeet".into(),
             language: None,
-            threads: 4,
             microphone: None,
             whisper_mode: false,
             cleanup: "medium".into(),

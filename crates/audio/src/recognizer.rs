@@ -51,34 +51,52 @@ pub struct Transcript {
 
 /// Resident native model. Keep it alive between dictations to avoid model reloads.
 pub struct Recognizer {
-    inner: OfflineRecognizer,
+    inner: Engine,
     language: Option<String>,
     hotwords: Option<String>,
 }
 
+enum Engine {
+    Onnx(OfflineRecognizer),
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    Gguf(Box<gguf::Engine>),
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod gguf;
+
 impl Recognizer {
+    pub fn device(&self) -> &str {
+        match &self.inner {
+            Engine::Onnx(_) => "cpu",
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            Engine::Gguf(engine) => &engine.device,
+        }
+    }
+
     pub fn load(options: RecognizerOptions) -> Result<Self> {
         Self::load_with_hotwords(options, &[])
     }
 
-    /// Use Parakeet's modified beam decoder with contextual token boosts.
+    /// Update GGUF hints in place. ONNX decoder settings are fixed at load.
+    pub fn update_hotwords(&mut self, options: &RecognizerOptions, words: &[String]) -> Result<()> {
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        if let Engine::Gguf(engine) = &mut self.inner {
+            engine.run.vocabulary = validate_hotwords(words)?
+                .into_iter()
+                .map(str::to_owned)
+                .collect();
+            return Ok(());
+        }
+        *self = Self::load_with_hotwords(options.clone(), words)?;
+        Ok(())
+    }
+
+    /// Use GGUF phrase biasing or ONNX's modified beam decoder.
     /// Empty dictionaries retain the fastest greedy decoder. Whisper currently
     /// rejects decoder hotwords; callers can still apply text-level corrections.
     pub fn load_with_hotwords(options: RecognizerOptions, hotwords: &[String]) -> Result<Self> {
-        let hotwords: Vec<_> = hotwords
-            .iter()
-            .map(|s| s.trim())
-            .filter(|s| !s.is_empty())
-            .collect();
-        if hotwords.len() > 512 {
-            bail!("Decoder vocabulary is limited to 512 phrases");
-        }
-        if hotwords
-            .iter()
-            .any(|s| s.len() > 256 || s.contains(['\0', '\n', '\r', '/', ':']))
-        {
-            bail!("Decoder hotwords must be under 256 bytes and cannot contain NUL, newline, slash, or colon");
-        }
+        let hotwords = validate_hotwords(hotwords)?;
         if options.backend == Backend::Whisper && !hotwords.is_empty() {
             bail!("Whisper does not support this decoder hotword interface; use text dictionary replacements");
         }
@@ -87,6 +105,17 @@ impl Recognizer {
                 "Model directory {} does not exist. Run scripts/download-models.sh",
                 options.model_dir.display()
             );
+        }
+        if options.backend == Backend::Parakeet && options.model_dir.join("parakeet.gguf").is_file()
+        {
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            return Ok(Self {
+                inner: Engine::Gguf(Box::new(gguf::Engine::load(&options, &hotwords)?)),
+                hotwords: None,
+                language: None,
+            });
+            #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+            bail!("Use the ONNX Parakeet model on this platform");
         }
         let mut config = OfflineRecognizerConfig::default();
         config.model_config.num_threads = options.threads.clamp(1, 32) as i32;
@@ -141,7 +170,7 @@ impl Recognizer {
             None
         };
         Ok(Self {
-            inner,
+            inner: Engine::Onnx(inner),
             language,
             hotwords: (!hotwords.is_empty()).then(|| hotwords.join("/")),
         })
@@ -166,13 +195,18 @@ impl Recognizer {
             bail!("Transcribe audio in segments shorter than 10 minutes");
         }
         let start = Instant::now();
+        let inner = match &self.inner {
+            Engine::Onnx(inner) => inner,
+            #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+            Engine::Gguf(engine) => return engine.transcribe(samples, start, audio_seconds),
+        };
         let stream = if let Some(hotwords) = &self.hotwords {
-            self.inner.create_stream_with_hotwords(hotwords)
+            inner.create_stream_with_hotwords(hotwords)
         } else {
-            self.inner.create_stream()
+            inner.create_stream()
         };
         stream.accept_waveform(crate::SAMPLE_RATE as i32, samples);
-        self.inner.decode(&stream);
+        inner.decode(&stream);
         let result = stream
             .get_result()
             .context("The local recognizer did not return a transcript")?;
@@ -185,6 +219,24 @@ impl Recognizer {
             language: self.language.clone(),
         })
     }
+}
+
+fn validate_hotwords(hotwords: &[String]) -> Result<Vec<&str>> {
+    let hotwords: Vec<_> = hotwords
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if hotwords.len() > 512 {
+        bail!("Decoder vocabulary is limited to 512 phrases");
+    }
+    if hotwords
+        .iter()
+        .any(|s| s.len() > 256 || s.contains(['\0', '\n', '\r', '/', ':']))
+    {
+        bail!("Decoder hotwords must be under 256 bytes and cannot contain NUL, newline, slash, or colon");
+    }
+    Ok(hotwords)
 }
 
 fn model_file(directory: &Path, names: &[&str]) -> Result<String> {
@@ -236,6 +288,19 @@ fn find_whisper_file(directory: &Path, component: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn hotword_validation_is_shared_across_engines() {
+        assert_eq!(
+            validate_hotwords(&["  Mac  ".into(), "".into()]).unwrap(),
+            ["Mac"]
+        );
+        for phrase in ["x/y", "x:y", "x\ny", "x\0y"] {
+            assert!(validate_hotwords(&[phrase.into()]).is_err());
+        }
+        assert!(validate_hotwords(&["z".repeat(257)]).is_err());
+        assert!(validate_hotwords(&vec!["a".into(); 513]).is_err());
+    }
+
     #[test]
     fn missing_models_fail_before_native_initialization() {
         assert!(Recognizer::load(RecognizerOptions {

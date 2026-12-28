@@ -217,6 +217,10 @@ fn run(cli: Cli) -> Result<()> {
     let config_path = cli.config.unwrap_or_else(config::default_path);
     let mut config = Config::load(&config_path)?;
     if let Some(path) = cli.model_dir {
+        // Keep saved thread settings when overriding the model for a single run.
+        if !config_path.exists() && config.backend == "parakeet" {
+            config.threads = config::default_threads(&path);
+        }
         config.model_dir = path;
     }
     if let Some(level) = cli.cleanup {
@@ -603,7 +607,7 @@ fn benchmark(config: &Config, input: &std::path::Path, iterations: usize) -> Res
     let p95 = timings[((timings.len() as f64 * 0.95).ceil() as usize).saturating_sub(1)];
     output_json(
         &serde_json::json!({
-            "audio_seconds":audio.len() as f64/16_000.0,"model_load_ms":load_ms,"cold_inference_ms":cold.inference_ms,
+            "device":recognizer.device(),"audio_seconds":audio.len() as f64/16_000.0,"model_load_ms":load_ms,"cold_inference_ms":cold.inference_ms,
             "warm_median_ms":median,"warm_p95_ms":p95,"iterations":iterations,
             "real_time_factor":median as f64/(audio.len() as f64/16.0),"text":text,
             "scope":"STT only; excludes VAD endpoint, local text cleanup, and text insertion"

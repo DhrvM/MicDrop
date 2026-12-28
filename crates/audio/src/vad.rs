@@ -99,6 +99,10 @@ impl Segmenter {
         }
     }
 
+    pub fn current_id(&self) -> u64 {
+        self.next_segment_id
+    }
+
     pub fn is_active(&self) -> bool {
         self.active
     }
@@ -106,6 +110,19 @@ impl Segmenter {
     /// A replaceable hypothesis window, never consumed as a final utterance.
     pub fn preview(&self) -> Option<Vec<f32>> {
         (self.active && self.voiced_frames * Self::FRAME_MS >= 160).then(|| self.current.clone())
+    }
+
+    /// Same trailing silence policy as finish(), without consuming the audio.
+    pub fn preview_frames(&self) -> Option<(&[f32], bool)> {
+        if !self.active || self.voiced_frames * Self::FRAME_MS < 160 {
+            return None;
+        }
+        let end = self.current.len().saturating_sub(self.tail_trim());
+        Some((&self.current[..end], self.silence_frames >= 5))
+    }
+
+    fn tail_trim(&self) -> usize {
+        self.silence_frames.saturating_sub(4) as usize * Self::FRAME
     }
 
     pub fn push(&mut self, samples: &[f32]) -> Vec<Utterance> {
@@ -197,7 +214,7 @@ impl Segmenter {
         let pause_ms = self.silence_frames * Self::FRAME_MS;
         let mut samples = std::mem::take(&mut self.current);
         // Keep 80 ms of tail so the model sees the end of the last phoneme.
-        let trim = self.silence_frames.saturating_sub(4) as usize * Self::FRAME;
+        let trim = self.tail_trim();
         samples.truncate(samples.len().saturating_sub(trim));
         let pauses = std::mem::take(&mut self.pauses);
         self.active = false;
@@ -259,6 +276,28 @@ mod tests {
         assert!((result[0].pauses[0].at_seconds - 0.3).abs() < 0.001);
         assert!(!result[0].forced);
         assert!(vad.flush().is_none());
+    }
+
+    #[test]
+    fn pause_preview_is_exact_until_speech_resumes() {
+        let mut vad = Segmenter::new(VadConfig::default());
+        let first_id = vad.current_id();
+        vad.push(&speech(720));
+        vad.push(&[0.0; 1600]);
+        let (prepared, pause) = vad.preview_frames().unwrap();
+        assert!(pause);
+        let prepared = prepared.to_vec();
+        let endpoint = vad.push(&[0.0; 4160]).pop().unwrap();
+        assert_eq!(endpoint.samples, prepared);
+        assert_eq!(endpoint.segment_id, first_id);
+        assert_ne!(vad.current_id(), first_id);
+        vad.push(&speech(720));
+        vad.push(&[0.0; 1600]);
+        let prefix = vad.preview_frames().unwrap().0.to_vec();
+        vad.push(&speech(180));
+        let resumed = vad.flush().unwrap();
+        assert!(resumed.samples.starts_with(&prefix));
+        assert!(resumed.samples.len() > prefix.len());
     }
 
     #[test]

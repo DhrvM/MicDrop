@@ -8,7 +8,7 @@ on:
       version:
         description: Version to put in the DMG
         required: true
-        default: 0.1.0
+        default: 0.1.34
 
 permissions:
   contents: write
@@ -30,9 +30,10 @@ jobs:
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Download verified Parakeet model
-        run: ./scripts/download-models.sh parakeet
+        run: ./scripts/download-metal.sh
       - name: Build self-contained DMG
         env:
+          MICDROP_MODEL_DIR: models/parakeet-metal
           MICDROP_VERSION: ${{ steps.version.outputs.version }}
           MICDROP_SIGNING_IDENTITY: '-'
         run: ./scripts/package-release.sh

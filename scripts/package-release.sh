@@ -3,10 +3,11 @@
 set -euo pipefail
 repo_root="$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)"
 cd "$repo_root"
-: "${MICDROP_VERSION:=0.1.0}"
-model_dir="${MICDROP_MODEL_DIR:-$repo_root/models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8}"
-[[ -d "$model_dir" ]] || { printf 'Missing model directory: %s\nRun scripts/download-models.sh parakeet first.\n' "$model_dir" >&2; exit 1; }
-./scripts/cargo.sh build --release --bin micdrop
+: "${MICDROP_VERSION:=$(plutil -extract CFBundleShortVersionString raw resources/Info.plist)}"
+model_dir="${MICDROP_MODEL_DIR:-$repo_root/models/parakeet-metal}"
+[[ -d "$model_dir" ]] || { printf 'Missing model directory: %s\nRun scripts/download-metal.sh first.\n' "$model_dir" >&2; exit 1; }
+./scripts/cargo.sh build --locked --release --bin micdrop
+mkdir -p "$repo_root/dist"
 work="$(mktemp -d "$repo_root/dist/.release.XXXXXX")"
 trap 'rm -rf -- "$work"' EXIT
 image="$work/image"
@@ -14,15 +15,15 @@ mkdir -p "$image/MicDrop.app/Contents/MacOS" "$image/MicDrop.app/Contents/Resour
 app="$image/MicDrop.app"
 cp target/release/micdrop "$app/Contents/MacOS/micdrop"
 cp resources/Info.plist "$app/Contents/Info.plist"
-if [ -f "$repo_root/dist/MicDrop.app/Contents/Resources/MicDrop.icns" ]; then
-    cp "$repo_root/dist/MicDrop.app/Contents/Resources/MicDrop.icns" "$app/Contents/Resources/MicDrop.icns"
+./scripts/build-icon.sh "$app/Contents/Resources/MicDrop.icns"
+if [[ -f "$model_dir/parakeet.gguf" ]]; then
+    cp "$model_dir/parakeet.gguf" "$app/Contents/Resources/MicDropModel/"
 else
-    plutil -remove CFBundleIconFile "$app/Contents/Info.plist" 2>/dev/null || true
+    cp -R "$model_dir"/. "$app/Contents/Resources/MicDropModel/"
 fi
-cp -R "$model_dir"/. "$app/Contents/Resources/MicDropModel/"
+cp docs/metal-licenses.txt docs/third-party.md "$app/Contents/Resources/"
 printf 'APPL????' > "$app/Contents/PkgInfo"
 plutil -replace CFBundleShortVersionString -string "$MICDROP_VERSION" "$app/Contents/Info.plist"
-plutil -replace CFBundleVersion -string "${GITHUB_RUN_NUMBER:-1}" "$app/Contents/Info.plist"
 codesign --force --deep --sign "${MICDROP_SIGNING_IDENTITY:--}" "$app"
 codesign --verify --deep --strict "$app"
 ln -s /Applications "$image/Applications"
