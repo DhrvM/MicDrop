@@ -191,6 +191,10 @@ editor hides its selection range, MicDrop can recover a unique selected
 phrase. When the draft or cursor is ambiguous, check the field before
 using Copy. Do not retry a paste that might already have landed.
 
+If recording stays active after releasing the shortcut, hover over the
+notch and choose Stop to finish or Cancel to discard the current insertion.
+Let go of all keys, then retry with a fresh hold.
+
 MicDrop keeps the draft in its panel until release. It uses the clipboard
 for one targeted paste and tries to restore it unless you copied something
 else. If you see “Check the cursor”, the text matched. Click where you want

@@ -133,6 +133,7 @@ static NSColor *mdPureBlack(void) {
 @property BOOL hotkeyPressMode;
 @property BOOL shortcutKeyObservedDown;
 @property NSUInteger shortcutKeyUpSamples;
+@property BOOL shortcutRecoveryPending;
 @property BOOL carbonReleaseSawPrimaryDown;
 @property EventTime lastHotkeyPressTime;
 @property EventTime lastHotkeyEdgeTime;
@@ -341,10 +342,39 @@ static int md_hotkeyTransition(MDDelegate *delegate, BOOL pressed) {
     return action;
 }
 
-// Carbon owns presses. This latch only repairs a missing Carbon release after
-// the registered primary key was seen down and then up in two timer samples.
+// Explicit Stop/Cancel may leave a Carbon latch behind when its primary-down
+// sample never arrived. Retire that latch only after existing samples confirm
+// key-up, without issuing another action.
+static void md_clearShortcutRecoverySilently(MDDelegate *delegate) {
+    delegate.hotkeyDown = NO;
+    delegate.shortcutKeyObservedDown = NO;
+    delegate.shortcutKeyUpSamples = 0;
+    delegate.carbonReleaseSawPrimaryDown = NO;
+    delegate.shortcutRecoveryPending = NO;
+    delegate.setup.shortcutPicker.enabled = !delegate.recording && !delegate.busy;
+    delegate.setup.modePicker.enabled = !delegate.recording && !delegate.busy;
+    delegate.setup.retryButton.enabled = !delegate.recording && !delegate.busy;
+}
+static void md_armShortcutRecoveryAfterExplicitCancel(MDDelegate *delegate) {
+    if (!delegate || delegate.hotkeyPressMode || delegate.testingKey ||
+        !delegate.hotkeyDown || delegate.shortcutKeyObservedDown) return;
+    delegate.shortcutRecoveryPending = YES;
+    delegate.shortcutKeyUpSamples = 0;
+}
+// Outside explicit recovery, sampled key-up repairs a missing Carbon release
+// only after the primary key was observed down and then up twice.
 static void md_observeShortcutKey(MDDelegate *delegate, BOOL down) {
     if (!delegate || !delegate.hotkeyDown) return;
+    if (delegate.shortcutRecoveryPending) {
+        if (down) {
+            delegate.shortcutKeyObservedDown = YES;
+            delegate.shortcutKeyUpSamples = 0;
+            return;
+        }
+        if (++delegate.shortcutKeyUpSamples < 2) return;
+        md_clearShortcutRecoverySilently(delegate);
+        return;
+    }
     if (down) {
         delegate.shortcutKeyObservedDown = YES;
         delegate.shortcutKeyUpSamples = 0;
@@ -365,6 +395,13 @@ static void md_acceptHotkeyPress(MDDelegate *delegate, BOOL primaryDown, EventTi
     // timestamps are duplicates (including delayed presses after release).
     if (eventTime && delegate.lastHotkeyEdgeTime &&
         eventTime <= delegate.lastHotkeyEdgeTime) return;
+    // A press arriving before the pending physical key-up confirmation is a
+    // repeat or delayed edge from the canceled hold. Keep it latched and let
+    // the existing samples prove release before accepting another press.
+    if (delegate.shortcutRecoveryPending) {
+        if (primaryDown) md_observeShortcutKey(delegate, YES);
+        return;
+    }
     BOOL firstPress = !delegate.hotkeyDown;
     if (!firstPress && delegate.carbonReleaseSawPrimaryDown &&
         eventTime && delegate.lastHotkeyPressTime && eventTime > delegate.lastHotkeyPressTime) {
@@ -392,6 +429,15 @@ static void md_acceptHotkeyRelease(MDDelegate *delegate, BOOL primaryDown, Event
         eventTime < delegate.lastHotkeyEdgeTime) return;
     if (eventTime && delegate.lastHotkeyPressTime && eventTime < delegate.lastHotkeyPressTime) return;
     if (eventTime) delegate.lastHotkeyEdgeTime = eventTime;
+    if (delegate.shortcutRecoveryPending) {
+        if (primaryDown) {
+            delegate.shortcutKeyObservedDown = YES;
+            delegate.shortcutKeyUpSamples = 0;
+        } else {
+            md_clearShortcutRecoverySilently(delegate);
+        }
+        return;
+    }
     if (primaryDown) {
         // The first primary-key sample may have been missed. Arm from this
         // release event, then let later samples observe the eventual key-up.
@@ -444,10 +490,11 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     (void)notification;
     // A key-up can disappear during sleep. Cancel once to release capture
     // without posting a transcript into whichever app receives focus on wake.
-    BOOL cancelSession = (self.hotkeyDown && !self.testingKey) || self.recording || self.toggleActionPending;
+    BOOL cancelSession = (self.hotkeyDown && !self.testingKey && !self.shortcutRecoveryPending) || self.recording || self.toggleActionPending;
     self.hotkeyDown = NO;
     self.shortcutKeyObservedDown = NO;
     self.shortcutKeyUpSamples = 0;
+    self.shortcutRecoveryPending = NO;
     self.carbonReleaseSawPrimaryDown = NO;
     self.testingKey = NO;
     self.awaitingShortcutTest = NO;
@@ -1102,12 +1149,18 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
         [self.setup refresh];
         if (!self.setup.ready) { [self showSetup:nil]; return; }
     }
+    if (self.recording) md_armShortcutRecoveryAfterExplicitCancel(self);
     [self noteAction:0];
     if (self.action) self.action(self.context, 0, 0);
 }
 - (void)copy:(id)sender { (void)sender; if (self.action) self.action(self.context, 1, 0); }
 - (void)retry:(id)sender { (void)sender; [self noteAction:2]; if (self.action) self.action(self.context, 2, 0); }
-- (void)cancel:(id)sender { (void)sender; [self noteAction:6]; if (self.action) self.action(self.context, 6, 0); }
+- (void)cancel:(id)sender {
+    (void)sender;
+    md_armShortcutRecoveryAfterExplicitCancel(self);
+    [self noteAction:6];
+    if (self.action) self.action(self.context, 6, 0);
+}
 - (void)dismissError:(id)sender {
     (void)sender;
     self.errorDismissed = YES;

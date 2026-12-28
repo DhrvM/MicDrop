@@ -2,6 +2,19 @@
 
 ## Local dictation and commands
 
+### Manual recovery after a missing release in 0.1.29
+
+The headless shortcut test simulates a hold whose first physical key sample
+arrives late, followed by a lost Carbon release. The controller leaves the
+recording alone until the user clicks Stop or Cancel. After that action, a
+release with the primary key up or two consecutive key-up samples clear the
+old hold without sending another stop. A fresh hold can then start normally.
+The timer already runs every 50 ms. No additional keyboard monitoring is used.
+
+This recovery requires a user action when the key was never observed down.
+The case where MicDrop actually sees the key down still uses automatic
+release recovery. See `sh scripts/tests/panel-state.sh` for both cases.
+
 ### Replayed shortcut presses in 0.1.28
 
 On 0.1.27, replaying a timestamped press after its release emitted a second

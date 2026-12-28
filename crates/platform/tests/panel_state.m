@@ -230,6 +230,138 @@ int main(void) {
         assert(!timestampDelegate.hotkeyDown && ledger.count == 2 &&
                ledger.values[0] == 7 && ledger.values[1] == 8);
 
+        // An explicit Stop or Cancel ends a hold even when Carbon's press
+        // arrived after the first physical-down sample was missed. False
+        // timer samples alone must not stop capture: no down was observed.
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        carbonPress(timestampDelegate, NO, 46000);
+        for (int i = 0; i < 5; i++) sampleShortcut(timestampDelegate, NO);
+        timestampDelegate.recording = YES;
+        assert(timestampDelegate.hotkeyDown && ledger.count == 1 && ledger.values[0] == 7);
+        [timestampDelegate toggle:nil]; // The visible Stop control.
+        timestampDelegate.recording = NO;
+        assert(ledger.count == 2 && ledger.values[1] == 0);
+        sampleShortcut(timestampDelegate, NO); // Confirmation starts after Stop.
+        assert(timestampDelegate.hotkeyDown && ledger.count == 2);
+        sampleShortcut(timestampDelegate, NO);
+        carbonPress(timestampDelegate, NO, 46000); // Stale equal-time press is ignored.
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 2);
+        carbonPress(timestampDelegate, YES, 46001); // A genuinely fresh hold works.
+        carbonRelease(timestampDelegate, NO, 46002);
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 4 &&
+               ledger.values[2] == 7 && ledger.values[3] == 8);
+
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        carbonPress(timestampDelegate, NO, 46100);
+        for (int i = 0; i < 5; i++) sampleShortcut(timestampDelegate, NO);
+        [timestampDelegate cancel:nil];
+        sampleShortcut(timestampDelegate, NO);
+        assert(timestampDelegate.hotkeyDown && ledger.count == 2);
+        sampleShortcut(timestampDelegate, NO);
+        carbonPress(timestampDelegate, NO, 46100);
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 2 &&
+               ledger.values[0] == 7 && ledger.values[1] == 6);
+        carbonPress(timestampDelegate, YES, 46101);
+        carbonRelease(timestampDelegate, NO, 46102);
+        assert(ledger.count == 4 && ledger.values[2] == 7 && ledger.values[3] == 8);
+
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        carbonPress(timestampDelegate, NO, 46120);
+        [timestampDelegate cancel:nil];
+        carbonRelease(timestampDelegate, NO, 46121); // Pending release retires silently.
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 2 &&
+               ledger.values[0] == 7 && ledger.values[1] == 6);
+        carbonPress(timestampDelegate, YES, 46122);
+        carbonRelease(timestampDelegate, NO, 46123);
+        assert(ledger.count == 4 && ledger.values[2] == 7 && ledger.values[3] == 8);
+
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        carbonPress(timestampDelegate, NO, 46130);
+        [timestampDelegate cancel:nil];
+        sampleShortcut(timestampDelegate, NO); // One up sample is insufficient.
+        carbonPress(timestampDelegate, YES, 46131); // A repeat proves it is still held.
+        carbonRelease(timestampDelegate, YES, 46132); // Carbon also sees the key held.
+        sampleShortcut(timestampDelegate, NO);
+        assert(timestampDelegate.hotkeyDown && ledger.count == 2);
+        sampleShortcut(timestampDelegate, NO);
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 2 &&
+               ledger.values[0] == 7 && ledger.values[1] == 6);
+        carbonPress(timestampDelegate, YES, 46133);
+        carbonRelease(timestampDelegate, NO, 46134);
+        assert(ledger.count == 4 && ledger.values[2] == 7 && ledger.values[3] == 8);
+
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        carbonPress(timestampDelegate, NO, 46110);
+        [timestampDelegate cancel:nil];
+        [timestampDelegate resetHotkeyState:nil]; // Sleep must not cancel twice.
+        assert(ledger.count == 2 && ledger.values[0] == 7 && ledger.values[1] == 6);
+        carbonPress(timestampDelegate, YES, 46111);
+        carbonRelease(timestampDelegate, NO, 46112);
+        assert(ledger.count == 4 && ledger.values[2] == 7 && ledger.values[3] == 8);
+
+        // An observed-down hold stays latched after Cancel while the key is
+        // still physically held. Carbon repeats cannot start another action.
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        carbonPress(timestampDelegate, YES, 46200);
+        [timestampDelegate cancel:nil];
+        carbonPress(timestampDelegate, YES, 46201); // Repeat during the same hold.
+        sampleShortcut(timestampDelegate, YES);
+        assert(timestampDelegate.hotkeyDown && ledger.count == 2 &&
+               ledger.values[0] == 7 && ledger.values[1] == 6);
+
+        // Hands-free press remains a single toggle, and setup-test presses
+        // stay isolated from production dictation actions during recovery.
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        timestampDelegate.shortcutMode = 1;
+        carbonPress(timestampDelegate, NO, 46300);
+        for (int i = 0; i < 5; i++) sampleShortcut(timestampDelegate, NO);
+        [timestampDelegate cancel:nil];
+        assert(ledger.count == 2 && ledger.values[0] == 0 && ledger.values[1] == 6);
+        carbonPress(timestampDelegate, NO, 46300);
+        assert(timestampDelegate.hotkeyDown && ledger.count == 2);
+        carbonRelease(timestampDelegate, NO, 46301);
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 2);
+
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        timestampDelegate.testingKey = YES;
+        timestampDelegate.awaitingShortcutTest = YES;
+        carbonPress(timestampDelegate, YES, 46400);
+        sampleShortcut(timestampDelegate, NO);
+        sampleShortcut(timestampDelegate, NO);
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 0);
+
         delegate.action = NULL;
         MDUpdate update = {0};
         update.error = "Accessibility denied";
