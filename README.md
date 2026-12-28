@@ -25,6 +25,8 @@ If the default shortcut is taken, MicDrop tries **Control–Option–Shift–Spa
 
 To dictate hands-free, choose **Press to start and stop** and press the shortcut once to start and again to finish. The panel’s Start/Stop button also works in either mode.
 
+In hold mode, releasing the shortcut ends only a recording started by that hold. If you started from the panel, click **Stop** there. If macOS misses a release, MicDrop checks the active shortcut’s Space or D key while the shortcut is held. After seeing the key down and then up twice in a row, it processes the release. If the recording indicator stays on, click **Stop** to finish or **Cancel** to discard the take.
+
 A rainbow halo follows the pointer during dictation and processing. It leaves clicks and the system cursor alone.
 
 In fields that support live previews, MicDrop updates the draft in place and cleans up that same range when you stop. Moving the caret, typing or changing focus stops automatic updates. Other fields, including terminals, use the panel preview and final insertion. App compatibility, undo behavior and rich-text formatting still need device testing.

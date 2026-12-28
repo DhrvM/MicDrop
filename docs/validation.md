@@ -2,6 +2,28 @@
 
 ## Local dictation and commands
 
+### Shortcut release and ChatGPT insertion in 0.1.25
+
+The native panel test drives 100 simulated holds per preset (400 total).
+Each hold includes a transient false sample and a missed release. Separate
+cases exercise stale timestamps, rapid taps, modifier-first release,
+hands-free toggles and sleep cancellation. The permissions suite routes
+synthetic Carbon events through the registered handler and timer with
+mock key state. The controller checks that releasing a shortcut cannot
+stop a manually started take.
+
+The composer tests cover missing selection ranges and visible placeholders.
+The WebKit test uses a private pasteboard and verifies text, caret, Undo
+and no submit. The installed ChatGPT app on this Mac reports bundle ID
+`com.openai.codex`. A read-only check on version 26.1218.51550 found a
+focused AXTextArea with a readable string and valid selection range. The
+check recorded no draft text. Physical key events and live voice delivery
+in that app require a separate check.
+
+The workspace passed 216 Rust tests, formatting and Clippy. All nine
+native suites passed. The separate permissions and panel tests also
+passed three consecutive runs.
+
 ### Weekday and time corrections in 0.1.24
 
 With High cleanup, test a change of both weekday and time in one correction.
