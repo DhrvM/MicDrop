@@ -40,7 +40,8 @@ static NSString *mdContextualDictation(NSString *original, NSRange selection, NS
     }
     if (selection.length == 0 && atEnd && start > 0 && !unsafeIncoming &&
         !unsafeAdjacent && !decimalTail &&
-        ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) &&
+        (((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) ||
+         [[NSCharacterSet decimalDigitCharacterSet] characterIsMember:first]) &&
         ![[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:first] &&
         ![[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:[original characterAtIndex:start - 1]] &&
         ([original characterAtIndex:start - 1] == '.' ||
@@ -48,6 +49,14 @@ static NSString *mdContextualDictation(NSString *original, NSRange selection, NS
          [original characterAtIndex:start - 1] == '?')) {
         return [@" " stringByAppendingString:text];
     }
+    // Spoken arithmetic may arrive in chunks: a previous cardinal such as
+    // "350" is followed by an insertion beginning with "+ 660.". Keep the
+    // operator separate from the preceding number.
+    if (selection.length == 0 && atEnd && start > 0 && !unsafeAdjacent && !unsafeIncoming && first == '+' &&
+        text.length > 2 && [text characterAtIndex:1] == ' ' &&
+        [[NSCharacterSet decimalDigitCharacterSet] characterIsMember:[text characterAtIndex:2]] &&
+        [[NSCharacterSet decimalDigitCharacterSet] characterIsMember:[original characterAtIndex:start - 1]])
+        return [@" " stringByAppendingString:text];
     if (selection.length == 0 && atEnd && start > 0 && !unsafeIncoming &&
         !unsafeAdjacent && !decimalTail &&
         mdContextASCIIWordCharacter([original characterAtIndex:start - 1]) &&

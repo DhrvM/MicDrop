@@ -18,6 +18,8 @@ int main(void) {
         check(@"One", NSMakeRange(3, 0), @"two", @" two");
         check(@"Two", NSMakeRange(3, 0), @"three", @" three");
         check(@"Three", NSMakeRange(5, 0), @"four", @" four");
+        check(@"350", NSMakeRange(3, 0), @"+ 660.", @" + 660.");
+        check(@"See you.", NSMakeRange(8, 0), @"8:05 PM", @" 8:05 PM");
         NSString *sequence = @"";
         NSArray<NSString *> *dictations = @[@"Table.", @"This is first.", @"Next sentence.", @"One more.", @"Final."];
         for (NSString *dictation in dictations) {

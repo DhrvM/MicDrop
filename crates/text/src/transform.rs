@@ -9,6 +9,10 @@ mod formatting;
 mod grammar;
 mod snippets;
 mod spelling;
+mod spoken_clock;
+mod spoken_email;
+mod spoken_math;
+mod spoken_names;
 
 pub(crate) use autocorrect::is_explicit_clock_context;
 pub use autocorrect::{confirms_clock_review, needs_clock_review};
@@ -233,6 +237,14 @@ impl TextEngine {
             if level == CleanupLevel::High {
                 text = grammar::capitalize_sentence_starts(&text, &self.mappings);
             }
+        }
+        if matches!(level, CleanupLevel::Medium | CleanupLevel::High)
+            && !context.preserves_whitespace()
+        {
+            text = spoken_email::normalize(&text);
+            text = spoken_clock::normalize(&text);
+            text = spoken_math::normalize(&text);
+            text = spoken_names::normalize(&text);
         }
         let snippet_expanded = !snippet_replacements.is_empty();
         let text = snippets::restore(&text, &snippet_replacements);
@@ -1887,6 +1899,74 @@ mod tests {
                 .text,
             source
         );
+    }
+
+    #[test]
+    fn spoken_formats_compose_with_personal_vocabulary_only_in_prose() {
+        let engine = TextEngine::new(
+            vec![VocabularyEntry {
+                spoken: "Marra".into(),
+                written: "Mara".into(),
+            }],
+            vec![Snippet {
+                trigger: "literal time".into(),
+                body: "eight o five PM".into(),
+            }],
+        );
+        let prose = AppContext::default();
+        for level in [CleanupLevel::Medium, CleanupLevel::High] {
+            for (input, expected) in [
+                (
+                    "Hey I'm Marra and I'm trying to type on chat GPT using mic drop.",
+                    "Hey I'm Mara and I'm trying to type on ChatGPT using MicDrop.",
+                ),
+                (
+                    "Send an email to alex.smith at example.com",
+                    "Send an email to alex.smith@example.com",
+                ),
+                (
+                    "It is, Seven thirty nine PM right now.",
+                    "It is 7:39 PM right now.",
+                ),
+                ("eight o five PM", "8:05 PM"),
+                (
+                    "three hundred and fiftyPlus six hundred and sixty.",
+                    "350 + 660.",
+                ),
+                ("three hundred and fifty.", "350"),
+                ("Plus six hundred and sixty.", "+ 660."),
+                ("insert snippet literal time", "eight o five PM"),
+                (
+                    "Insert snippet literal time finish snippet now.",
+                    "eight o five PM now.",
+                ),
+            ] {
+                assert_eq!(
+                    engine.process(input, level, &prose).text,
+                    expected,
+                    "{input} {level:?}"
+                );
+            }
+        }
+        for input in [
+            "eight o five PM",
+            "three plus four",
+            "alex.smith at example.com",
+        ] {
+            for level in [CleanupLevel::None, CleanupLevel::Light] {
+                assert_eq!(engine.process(input, level, &prose).text, input);
+            }
+            for bundle_id in ["com.microsoft.VSCode", "com.apple.Terminal"] {
+                let context = AppContext {
+                    bundle_id: bundle_id.into(),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    engine.process(input, CleanupLevel::High, &context).text,
+                    input
+                );
+            }
+        }
     }
 
     #[test]
