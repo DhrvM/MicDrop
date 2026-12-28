@@ -1,6 +1,6 @@
 # Function index
 
-Use this file to find the module that owns a behavior, then open that file. Do not load the whole tree to answer a localized question. Behavioral overviews live in [features](features.md), [audio](audio.md), [text](text.md), [platform](platform.md), and [validation](validation.md). Usage lives in the repository `README.md`.
+Use this file to find the module that owns a behavior, then open that file. Do not load the whole tree to answer a localized question. Behavioral overviews live in [features](features.md), [audio](audio.md), [text](text.md), [platform](platform.md), and [validation](validation.md). See the [guide](guide.md) for setup and usage.
 
 Crates:
 

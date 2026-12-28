@@ -1,150 +1,82 @@
-# MicDrop
+<h1 align="center">
+  <picture>
+    <source media="(prefers-reduced-motion: reduce) and (prefers-color-scheme: light)" srcset="docs/images/micdrop.png">
+    <source media="(prefers-reduced-motion: reduce)" srcset="docs/images/micdrop-dark.png">
+    <source media="(prefers-color-scheme: light)" srcset="docs/images/micdrop.gif">
+    <img src="docs/images/micdrop-dark.gif" width="360" alt="MicDrop">
+  </picture>
+</h1>
 
-A native macOS dictation app written in Rust, with a small Objective-C bridge to AppKit, Accessibility, Keychain, and ScreenCaptureKit. Local NVIDIA Parakeet v3 handles speech; optional OpenAI cleanup edits text before insertion. No browser, Electron, Python inference server, or cloud speech service.
+<p align="center">
+  Dictate offline on your Mac. No subscription or weekly word limit.<br>
+  Hold <kbd>Control</kbd> + <kbd>Option</kbd> + <kbd>Space</kbd>, speak, and release to type.
+</p>
 
-> **Project status:** active experimental software for macOS. The core dictation, recovery, notch UI, personal vocabulary, snippets, and meeting utilities are implemented. Compatibility across editors and reliable punctuation for conversational speech still need broader device testing.
+<p align="center">
+  <a href="https://github.com/DhrvM/MicDrop/releases/download/v0.1.1/MicDrop-0.1.1-macos-arm64.dmg"><strong>Download MicDrop for Mac ↓</strong></a><br>
+  Apple silicon · macOS 13.3 or later · Free and open source
+</p>
 
-MicDrop is open source under the MIT license. Contributions, bug reports, and recordings of reproducible failures are welcome. Please do not include API keys, private audio, personal transcripts, or generated model files in issues or pull requests.
+<p align="center">
+  <img src="docs/images/micdrop-notes.gif" width="860" alt="MicDrop expands below the MacBook Pro notch. Holding Control, Option and Space while speaking adds “A quiet morning in the city.” to a note. Releasing the keys confirms insertion."><br>
+  <sub>Simulated dictation in Apple Notes on a 14-inch MacBook Pro</sub>
+</p>
 
-This is a working developer build, not a claim of feature parity or measured superiority to Wispr Flow. See the [Mac parity plan and acceptance checks](docs/wispr-flow-parity.md). See [feature status](docs/features.md) and [validation](docs/validation.md) for exact limits. [Function index](docs/functions.md) maps each function to the file that owns it.
+## Why MicDrop?
 
-## Run
+MicDrop works offline with no weekly cap. [Wispr Flow requires internet](https://docs.wisprflow.ai/articles/2772472373-what-is-flow) and [limits free dictation](https://wisprflow.ai/pricing). [Handy](https://handy.computer/docs) also runs locally and lets you pick a model. MicDrop bundles one so you can start dictating right after setup.
 
-Requires macOS 13.3+, Xcode Command Line Tools, and Rust (tested with 1.99 on Apple Silicon). The project-local toolchain, when present, is selected automatically by `scripts/cargo.sh`.
+In supported apps, words appear as you speak. On a MacBook, the notch shows when MicDrop is listening and when your text lands.
 
-```sh
-./scripts/setup.sh
-./dist/MicDrop.app/Contents/MacOS/micdrop key set
-open ./dist/MicDrop.app
-```
+### How fast is local dictation?
 
-`key set` reads without echo and stores the key in macOS Keychain. The app also reads `OPENAI_API_KEY` from a project `.env` file when the variable is not already set. The environment takes precedence over `.env`, then Keychain. Restart after changing credentials. Never commit a real key. Rotate any key shared in chat before entering it here.
+MicDrop’s default model transcribed **3.85 seconds of speech in 242 ms** on a MacBook Pro with an M5 Pro and 48 GB of memory.
 
-Focus an editable field, then **hold Control–Option–Space while speaking and release to finish**. The panel's Start/Stop button toggles hands-free recording. Grant MicDrop **Microphone** and **Accessibility** access when macOS requests them, then hold the shortcut again after the first permission dialog. A subtle animated rainbow halo follows the normal mouse pointer during dictation and finishing. It does not intercept clicks or replace the system cursor.
+| Inside MicDrop | Parakeet v3 (default) | Whisper Turbo (optional) |
+| --- | ---: | ---: |
+| Median transcription time | **242 ms** | 1,917 ms |
+| Peak memory footprint | **1.17 GB** | 2.31 GB |
+| [English word error rate](evals/english/README.md#first-baseline) | **2.30%** | 2.79% |
 
-In fields exposing a readable value and editable Accessibility text/selection, local speech previews appear directly in the field. Final cleanup revises that same dictation range on release. Moving the caret, typing, or changing focus stops automatic updates. Unsupported fields, including terminals, retain the final-insertion workflow and panel preview. The notch panel retains Start/Stop, Copy, Retry, and Cancel; the current UI has no opacity slider. This is a barebones live-text prototype: app compatibility, undo behavior, and rich-text formatting still need device testing.
+[Benchmark details](docs/validation.md#local-model-comparison) · Timing covers 21 warm runs of one clip. Peak memory includes model loading. Both exclude cleanup and insertion. Error rates come from a separate 825-word reading test.
 
-Use **Dictionary** or **Snippets** in the menu bar to manage entries. Say “insert snippet” followed by its name. Open **Dictation History** to read and copy saved text without triggering another insertion. **Inserted · Local cleanup** means the field accepted the local version after remote cleanup was unavailable. Hover over the notch for the reason.
+Audio stays on your Mac. In v0.1.1, optional OpenAI cleanup sends draft text to OpenAI. Leave it off to keep dictation entirely local.
 
-If the input changes or stops delivering audio for more than three seconds, capture stops. Check the input, then use Retry for the captured portion if offered. Start a fresh dictation to use the new default microphone.
+## Try it in Notes
 
-### Design preview
+1. Open the downloaded DMG, drag **MicDrop** to **Applications**, then open it.
+2. Allow **Microphone** so MicDrop can hear you and **Accessibility** so it can type for you.
+3. Open Notes and click in a new note. Hold **Control + Option + Space**, say “A quiet morning in the city,” then release.
 
-With Rust and Xcode Command Line Tools installed, run the native preview from the checkout. The first build fetches the normal Rust and native dependencies. You can skip model setup, permission grants, and API keys.
+<details>
+<summary>What does the MicDrop panel look like?</summary>
 
-```sh
-./scripts/cargo.sh run -- preview --state speaking --display notch
-./scripts/cargo.sh run -- preview --loop --display no-notch --reduce-motion
-```
+Hover over the panel to see the transcript and recording controls.
 
-See the [design guide](design/README.md) for artwork, motion settings and native UI tests. Use the left and right arrows in the preview window to step through loading, idle, listening, speaking, transcribing, cleaning, success, and error. Drag the width slider to inspect the expanded panel. Omit `--display` for your actual screen geometry. The simulator uses synthetic levels, skips configuration and the global shortcut, and never writes into an editor. Use Quit in the preview window to exit.
+<p align="center">
+  <img src="docs/images/dictation.png" width="400" alt="MicDrop showing a live transcript of “A quiet morning in the city.” with Stop, Copy, Retry and Cancel controls">
+</p>
 
-`setup.sh` downloads about 487 MB of Parakeet models, builds an ad-hoc signed app, and creates configuration pointing to this checkout's model directory. Existing configuration is preserved. Keep the model directory when moving the app. A Developer ID signature/notarization is needed for normal distribution to other Macs.
+A green check confirms that MicDrop inserted the text.
 
-### Download a release DMG
+<p align="center">
+  <img src="docs/images/inserted.png" width="256" alt="A green checkmark and the word Inserted confirm the text reached your note">
+</p>
 
-The [Releases page](https://github.com/DhrvM/MicDrop/releases) contains self-contained Apple Silicon DMGs built from `main` release tags. Drag `MicDrop.app` to Applications, open it, and grant Microphone and Accessibility permissions. The release includes the verified Parakeet model, so no model download or Rust installation is required. Choose **Key > Set OpenAI API key** only for optional text cleanup. Speech recognition remains local and microphone audio is not sent to OpenAI.
+</details>
 
-Initial public releases are ad-hoc signed. macOS may show an unidentified developer warning. Verify the `.sha256` file, move the app to Applications, open it once, then use **System Settings > Privacy & Security > Open Anyway** if macOS blocks it. If a runner cannot rasterize the optional app icon, the release remains functional and the source artwork is unchanged.
+<details>
+<summary>macOS blocked MicDrop?</summary>
 
-## Configuration and commands
+[Version 0.1.1](https://github.com/DhrvM/MicDrop/releases/tag/v0.1.1) is ad-hoc signed. Check the DMG against the SHA-256 checksum on the release page. If it matches and you trust the app, go to **System Settings → Privacy & Security → Open Anyway**.
 
-The default data directory is `~/Library/Application Support/MicDrop`. `MICDROP_DATA_DIR` overrides it, which is useful for isolated development. Settings are in `config.toml`; audio recovery and SQLite dictionaries stay under the same directory.
+</details>
 
-```sh
-BIN=./dist/MicDrop.app/Contents/MacOS/micdrop
-"$BIN" doctor
-"$BIN" config path
-"$BIN" config show
-"$BIN" dictionary add 'cube control' kubectl
-"$BIN" dictionary add 'n cube' NCube
-"$BIN" snippet add signature 'Thanks, Dhruv'
-"$BIN" snippet import boilerplate ./example.rs
-"$BIN" transcribe ./sample.wav --clean
-"$BIN" benchmark ./sample.wav --iterations 10
-"$BIN" recover list
-"$BIN" recover retry <uuid> --copy
-"$BIN" recover purge <uuid>
-```
+## Make it yours
 
-Choose `cleanup = "none"`, `"light"`, `"medium"`, or `"high"`. None makes no cleanup API call. Other levels have distinct prompts and a bounded timeout (default 1,500 ms); failure returns local text. `openai_model` defaults to `gpt-4.1-mini` and is configurable. `whisper_mode = true` enables bounded automatic gain control. Restart to apply settings; dictionary/snippet changes are picked up on the next dictation. Hotword changes reload the speech model once.
+- **Go hands-free.** Click **Start** in the panel, then **Stop** when you're done.
+- **Get names right.** Add names and unusual spellings to **Dictionary** in the menu bar.
+- **Reuse text.** Add your email sign-off to **Snippets** as “signature” and say “insert snippet signature.”
+- **Recover a draft.** If text doesn't appear, copy it from **Dictation History**.
 
-Useful spoken commands:
-
-| Say | Result |
-| --- | --- |
-| `Meet Tuesday. scratch that Meet Wednesday.` | `Meet Wednesday.` |
-| `Meet Tuesday. replace Tuesday with Wednesday.` | `Meet Wednesday.` |
-| `start numbered list ship it next point test it end list` | Two numbered lines |
-| `insert snippet signature` | Verbatim saved snippet |
-| `camel case request user end name` | `requestUser` in code/terminal apps |
-| `snake case request user end name` | `request_user` in code/terminal apps |
-| `mention file src/main.rs end file` | `@src/main.rs` in Cursor/Windsurf |
-
-Parakeet applies canonical vocabulary as decoder hotwords where supported (up to 512 valid phrases); every dictionary entry also participates in whole-word text replacement. Three matching **explicit** corrections promote a learned mapping. Applied spoken replacement commands count once per original successfully inserted dictation; retries and LLM edits do not. `dictionary learn` records a manual observation. Ordinary typing elsewhere is not monitored.
-
-## Additional languages
-
-Parakeet v3 recognizes 25 European languages automatically. An optional local Whisper turbo backend adds broader multilingual coverage; selecting that backend is explicit, rather than an unreliable automatic guess about whether Parakeet supports a language.
-
-```sh
-./scripts/download-models.sh whisper
-```
-
-Set `backend = "whisper"` and `model_dir` to the printed directory. Omit `language` for detection, or set an explicit language code. This uses sherpa-onnx's Whisper implementation. Token-level language labeling and reliable arbitrary code-switching are not implemented, and 100+ languages are not promised.
-
-## Meetings
-
-```sh
-"$BIN" record ./meeting.wav --system --with-mic --seconds 3600
-./scripts/download-diarization-models.sh
-"$BIN" meeting ./meeting.wav --diarization-models ./models/diarization --output ./meeting.json
-"$BIN" summarize ./meeting-transcript.txt --output ./summary.json
-```
-
-System audio requires macOS **Screen & System Audio Recording** permission. Recording is explicit, stops at the requested duration or Ctrl-C, and writes a private WAV continuously. Timestamped microphone and system audio share one timeline. There is no virtual microphone output driver, echo cancellation, or clock-drift resampling; use headphones for meetings.
-
-Speaker diarization uses local pyannote segmentation plus 3D-Speaker embeddings. Labels are anonymous clusters, not identified people. `--speakers N` fixes the cluster count. Post-meeting `--summarize` or `summarize` uses a separately installed **local Ollama** model (`qwen3:4b` by default); configure `local_summary_model` and `local_summary_url`. The endpoint must be loopback. Summary JSON contains decisions and action items with evidence, nullable assignees and deadlines. Review generated notes. Ollama is not bundled or downloaded by setup.
-
-## Data and failure behavior
-
-Audio is never sent to OpenAI. Only draft text and a locally chosen style prompt leave the machine; window titles are used locally and omitted from the request. Responses use `store:false` (this is not a claim that all provider retention is disabled). Expanded snippets bypass the LLM. No automatic clipboard replacement occurs during insertion.
-
-Private recovery directories hold interrupted recordings and transcripts. Successful dictation audio is removed unless `retain_audio = true`; transcript history remains until purged. The WAV header is flushed at least once per second, so an abrupt crash can lose up to the last flush interval. Permissions are 0700 for data directories and 0600 for files; files are not separately encrypted. No telemetry or cloud sync is implemented.
-
-## Development
-
-```sh
-./scripts/cargo.sh test --workspace
-./scripts/cargo.sh clippy --workspace --all-targets -- -D warnings
-./scripts/cargo.sh fmt --all --check
-./scripts/bundle.sh
-```
-
-The controller owns capture/recovery, a resident STT worker owns the native model, and a separate async worker handles cleanup. VAD endpoints are 360 ms with a 12-second maximum utterance. While speaking, one replaceable partial hypothesis is requested at most every 700 ms. Final utterances never reuse partial text. In the live-text prototype, local previews appear while speaking and remote cleanup runs once after stopping; that final network request can add latency. Recovery records expose actual first-preview and stop-to-insertion timings; see the benchmark command for isolated STT measurements.
-
-Model weights and third-party engines retain their own licenses: see [third-party notices](docs/third-party.md).
-
-## Evaluation
-
-The repository includes a reproducible English evaluation with 30 public-domain reader recordings, specialist vocabulary, command cases, parser safety cases, and seeded-noise runs. It measures recognition and command handling separately so an editor regression is not hidden by a transcription error.
-
-```sh
-python3 -B -m unittest discover -s evals/english
-python3 -B evals/english/run.py --backend both
-```
-
-See the [evaluation README](evals/english/README.md) and [command reliability plan](evals/english/command-reliability.md). Additional human command recordings must be opt-in and follow the [recording guide](evals/english/recording-guide.md).
-
-## Contributing
-
-1. Open an issue describing the macOS version, MicDrop build, target application, input device, backend, and exact reproduction steps.
-2. Run the workspace tests, clippy, and formatter before opening a pull request.
-3. Add a focused regression test for behavior changes. Keep user audio and machine-specific paths out of commits.
-4. Explain permission, privacy, accessibility, or model changes in the pull request description.
-
-The project uses the default branch for integrated work. Small changes are easier to review when they have one purpose and include their tests and documentation.
-
-## Privacy and security
-
-MicDrop can process audio locally. Optional cleanup sends draft text to the configured OpenAI endpoint. Audio is not sent to that endpoint. Never commit `.env` files, API keys, recovery recordings, dictionary databases, or model weights. If you discover a security issue, avoid posting credentials or private transcripts in a public issue and contact the maintainer through the GitHub repository's private contact options.
+[Release notes](https://github.com/DhrvM/MicDrop/releases) · [Build from source](docs/guide.md#build-from-source) · [Report a bug](https://github.com/DhrvM/MicDrop/issues/new) · [MIT license](LICENSE)
