@@ -57,6 +57,7 @@ static void pollPreview(void *context) {
             [d previous:nil];
             assert(*(int *)context == 10);
             assert(d.cleanupLevel == 4 && d.cleanupMenuChoices.count == 4);
+            assert([d.cleanupMenuItem.title isEqualToString:@"Local Cleanup · High"]);
             NSMenuItem *light = d.cleanupMenuChoices[1];
             NSMenuItem *high = d.cleanupMenuChoices[3];
             assert(high.state == NSControlStateValueOn && light.state == NSControlStateValueOff);
@@ -91,6 +92,7 @@ static void pollPreview(void *context) {
             update.cleanup_level = 2;
             md_update_ui(&update);
             assert(d.cleanupLevel == 2 && light.state == NSControlStateValueOn);
+            assert([d.cleanupMenuItem.title isEqualToString:@"Local Cleanup · Light"]);
             update.recording = 1;
             md_update_ui(&update);
             assert(!light.enabled);
