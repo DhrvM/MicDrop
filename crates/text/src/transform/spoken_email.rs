@@ -11,7 +11,7 @@ fn address_pattern() -> &'static Regex {
         let chars = r"[a-z0-9](?:[ \t]+[a-z0-9]\b)+";
         let name = format!(r"(?:{chars}|[a-z0-9]+)(?:[ \t]+(?:zero|one|two|three|four|five|six|seven|eight|nine)\b)*");
         let local =
-            format!(r"{name}(?:(?:[._+-]|[ \t]+(?:dot|plus|underscore|hyphen)[ \t]+){name})*");
+            format!(r"{name}(?:(?:[._+-]|[ \t]+(?:dot|plus(?:[ \t]+(?:sign|symbol))?|\+|underscore|hyphen)[ \t]+){name})*");
         let dot = r"(?:\.|[ \t]+dot[ \t]+)";
         let host = format!(
             r"(?:{chars}|[a-z0-9-]+(?:[ \t]+[a-z0-9-]+)??)(?:{dot}(?:{chars}|[a-z0-9-]+))+"
@@ -86,7 +86,7 @@ fn urls(text: &str) -> String {
     static URL: OnceLock<Regex> = OnceLock::new();
     let pattern=URL.get_or_init(||{
         let label=r"(?:[a-z0-9](?:[ \t]+[a-z0-9]\b)+|[a-z0-9-]+)";
-        Regex::new(&format!(r"(?i)\b(?:(?P<scheme>https?|ftp)(?:://|[ \t]+colon[ \t]+slash[ \t]+slash[ \t]+))?(?P<host>{label}(?:(?:\.|[ \t]+dot[ \t]+){label})+)\b(?P<path>(?:[ \t]+slash[ \t]+[a-z0-9._~%!$&'()*+,;=:@/?#-]+)*)")).unwrap()
+        Regex::new(&format!(r"(?i)\b(?:(?P<scheme>https?|ftp)(?:://|[ \t]+colon[ \t]+slash[ \t]+slash[ \t]+))?(?P<host>{label}(?:(?:\.|[ \t]+dot[ \t]+){label})+)\b(?P<path>(?:[ \t]+slash[ \t]+(?:spelled[ \t]+[a-z0-9](?:[ \t]+[a-z0-9]\b)+|[a-z0-9._~%!$&'()*+,;=:@/?#-]+))*)")).unwrap()
     });
     let mut out = String::new();
     let mut cursor = 0;
@@ -129,9 +129,18 @@ fn urls(text: &str) -> String {
             out.push_str("://");
         }
         out.push_str(&host);
-        for segment in cap["path"].split_whitespace().skip(1).step_by(2) {
+        let mut path = cap["path"].split_whitespace().peekable();
+        while path.next().is_some() {
+            let Some(segment) = path.next() else { break };
             out.push('/');
-            out.push_str(segment);
+            if segment.eq_ignore_ascii_case("spelled") && path.peek().is_some_and(|s| s.len() == 1)
+            {
+                while let Some(letter) = path.next_if(|s| s.len() == 1) {
+                    out.push_str(&letter.to_ascii_lowercase());
+                }
+            } else {
+                out.push_str(segment);
+            }
         }
         cursor = m.end();
     }
@@ -144,11 +153,20 @@ fn spoken_part(part: &str, local: bool) -> String {
         return part.to_ascii_lowercase();
     }
     let mut out = String::new();
-    for word in part.split_whitespace() {
+    let mut words = part.split_whitespace().peekable();
+    while let Some(word) = words.next() {
         let lower = word.to_ascii_lowercase();
         out.push_str(match lower.as_str() {
             "dot" => ".",
-            "plus" if local => "+",
+            "plus" if local => {
+                if words.peek().is_some_and(|w| {
+                    w.eq_ignore_ascii_case("sign") || w.eq_ignore_ascii_case("symbol")
+                }) && words.clone().nth(1).is_some()
+                {
+                    words.next();
+                }
+                "+"
+            }
             "underscore" if local => "_",
             "hyphen" if local => "-",
             _ if local => spoken_digit(word).unwrap_or(&lower),

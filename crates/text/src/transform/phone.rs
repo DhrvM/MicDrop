@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 pub(super) fn normalize(text: &str) -> String {
     static CUE: OnceLock<Regex> = OnceLock::new();
     let cue = CUE.get_or_init(|| {
-        Regex::new(r"(?i)\b(?:phone(?: number)?(?: is)?|mobile(?: number)?(?: is)?|call(?: me)?(?: at)?|text(?: me)?(?: at)?|reach me at|my number is|contact number is)\b[ \t]*[:,-]?[ \t]*").unwrap()
+        Regex::new(r"(?i)\b(?:phone(?: number)?(?: is)?|mobile(?: number)?(?: is)?|call(?: me)?(?: at)?|text(?: me)?(?: at)?|reach me at|my number is|the number is|contact number is)\b[ \t]*[:,-]?[ \t]*").unwrap()
     });
     let mut out = String::with_capacity(text.len());
     let mut end = 0;

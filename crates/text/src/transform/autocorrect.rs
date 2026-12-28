@@ -12,7 +12,8 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
     let mut result = if matches!(level, CleanupLevel::Medium | CleanupLevel::High)
         && text.to_ascii_lowercase().contains("actually")
     {
-        correct_day_change(text)
+        let changed = correct_day_change(text);
+        correct_restarted_schedule(&changed)
     } else {
         text.to_owned()
     };
@@ -117,13 +118,56 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
     result
 }
 
+/// Restrict restarts to two direct, like-for-like meeting clauses.
+fn correct_restarted_schedule(text: &str) -> String {
+    static RESTART: OnceLock<Regex> = OnceLock::new();
+    let pattern=RESTART.get_or_init(||{
+        let day=r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)";
+        let clock=r"(?:\d{1,2}(?::\d{2})?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)[ \t]*[ap]\.?m";
+        let meet=r"let['’]s[ \t]+meet[ \t]+";
+        Regex::new(&format!(r"(?i)(?:^|[.!]\s+|\n)[ \t]*{meet}(on|at)[ \t]+(?P<old>{day}|{clock})[,.!][ \t]*actually[,;:]?[ \t]+(?:no[,;:]?[ \t]+)?{meet}(on|at)[ \t]+(?P<new>{day}|{clock})\b")).unwrap()
+    });
+    let mut result = String::new();
+    let mut cursor = 0;
+    for cap in pattern.captures_iter(text) {
+        let old = cap.name("old").unwrap();
+        let new = cap.name("new").unwrap();
+        let tail = text[new.end()..].trim_start();
+        if !cap[1].eq_ignore_ascii_case(&cap[3])
+            || is_protected_literal_or_comment(text, old.start())
+            || (!tail.is_empty() && !tail.starts_with(['.', '!']))
+        {
+            continue;
+        }
+        let replacement = if cap[1].eq_ignore_ascii_case("on")
+            && is_weekday(old.as_str())
+            && is_weekday(new.as_str())
+        {
+            new.as_str().to_owned()
+        } else if cap[1].eq_ignore_ascii_case("at") && parse_explicit_clock(old.as_str()).is_some()
+        {
+            let Some(time) = parse_explicit_clock(new.as_str()) else {
+                continue;
+            };
+            time
+        } else {
+            continue;
+        };
+        result.push_str(&text[cursor..old.start()]);
+        result.push_str(&replacement);
+        cursor = new.end();
+    }
+    result.push_str(&text[cursor..]);
+    result
+}
+
 /// Only rewrite a bare "actually" when the sentence is a direct scheduling
 /// statement. Reported speech, alternatives and questions retain both dates.
 fn correct_day_change(text: &str) -> String {
     static CHANGE: OnceLock<Regex> = OnceLock::new();
     let change = CHANGE.get_or_init(|| {
         let day = r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)";
-        Regex::new(&format!(r"(?i)(?:^|[.!]\s+|\n)[ \t]*(?:let['’]s[ \t]+|we(?:['’]ll|[ \t]+will)[ \t]+|please[ \t]+)?(?:meet|leave|ship|launch|start|arrive|(?:schedule|book|move)[ \t]+(?:it|(?:the|our|a)[ \t]+(?:meeting|call|appointment))[ \t]+(?:for|to))[ \t]+(?:on[ \t]+)?(?:next[ \t]+|this[ \t]+)?(?P<old>{day})\b(?:[ \t]*[,.!][ \t]*|[ \t]+)actually[,:]?[ \t]+(?:on[ \t]+)?(?P<new>{day})\b")).unwrap()
+        Regex::new(&format!(r"(?i)(?:^|[.!]\s+|\n)[ \t]*(?:(?:hey|hi|hello)[ \t]+[\p{{L}}'’-]+,[ \t]*)?(?:let['’]s[ \t]+|we(?:['’]ll|[ \t]+will)[ \t]+|please[ \t]+)?(?:meet|leave|ship|launch|start|arrive|(?:schedule|book|move)[ \t]+(?:it|(?:the|our|a)[ \t]+(?:meeting|call|appointment))[ \t]+(?:for|to))[ \t]+(?:on[ \t]+)?(?:next[ \t]+|this[ \t]+)?(?P<old>{day})\b(?:[ \t]*[,.!][ \t]*|[ \t]+)actually[,:]?[ \t]+(?:on[ \t]+)?(?P<new>{day})\b")).unwrap()
     });
     let mut out = String::new();
     let mut start = 0;
@@ -706,6 +750,26 @@ fn same_correction_kind(old: &str, new: &str, prefix: &str) -> bool {
     {
         return true;
     }
+    if !old_currency
+        && !new_currency
+        && is_small_number_word(old)
+        && is_small_number_word(new)
+        && matches!(
+            last_context_word(prefix).as_str(),
+            "need"
+                | "want"
+                | "order"
+                | "book"
+                | "reserve"
+                | "invite"
+                | "buy"
+                | "bring"
+                | "use"
+                | "send"
+        )
+    {
+        return true;
+    }
     // Proper names can be corrected to another capitalized name. Requiring
     // capitalization on both sides avoids turning ordinary prose into guesses.
     is_name_correction(old, new)
@@ -1115,6 +1179,26 @@ mod tests {
             ("Schedule the meeting for Friday at eleven AM. Sorry, I mean Tuesday at nine AM.", "Schedule the meeting for Tuesday at 9 AM."),
             ("Book it for Saturday at two thirty PM, make that Sunday at five fifteen PM tomorrow.", "Book it for Sunday at 5:15 PM tomorrow."),
             ("Meet next Monday morning, actually make that next Monday afternoon.", "Meet next Monday afternoon."),
+        ] {
+            assert_eq!(autocorrect(input, CleanupLevel::High), expected, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn restarts_direct_scheduling_clauses_after_actually() {
+        for (input, expected) in [
+            (
+                "Let's meet on Friday, actually no, let's meet on Tuesday.",
+                "Let's meet on Tuesday.",
+            ),
+            (
+                "Let's meet at three PM. Actually, let's meet at four PM.",
+                "Let's meet at 4 PM.",
+            ),
+            (
+                "Hey Alex, let's meet on Monday, actually Wednesday. The revised budget is ₹1,50,000.",
+                "Hey Alex, let's meet on Wednesday. The revised budget is ₹1,50,000.",
+            ),
         ] {
             assert_eq!(autocorrect(input, CleanupLevel::High), expected, "{input:?}");
         }

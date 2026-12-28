@@ -235,7 +235,16 @@ impl TextEngine {
         } else if level != CleanupLevel::None {
             if !high_prose_cleaned {
                 text = fillers::remove_fillers(&text);
-                text = autocorrect::autocorrect(&text, level);
+                let revised = autocorrect::autocorrect(&text, level);
+                text = if level == CleanupLevel::Medium
+                    && revised != text
+                    && raw.starts_with(char::is_uppercase)
+                    && text.starts_with(char::is_lowercase)
+                {
+                    grammar::capitalize_sentence_starts(&revised, &self.mappings)
+                } else {
+                    revised
+                };
             }
             if level == CleanupLevel::High {
                 text = grammar::capitalize_sentence_starts(&text, &self.mappings);
@@ -434,17 +443,43 @@ fn replay_commands(
             } else {
                 replacement.to_string()
             };
+            // A spoken spelling can clarify a near-homophone, but only for
+            // an unambiguous name immediately preceding this command.
+            let nearby = if prose
+                && is_replace
+                && is_spelling_resolution
+                && recovered_span.is_none()
+                && has_clear_boundary_before(raw, command.start())
+                && !pattern
+                    .find_iter(&result)
+                    .any(|m| has_word_boundaries(&result, m.start(), m.end()))
+            {
+                spelling::nearby_name(&result, old.as_str(), &replacement)
+            } else {
+                None
+            };
+            let nearby_span = nearby.as_ref().and_then(|name| {
+                let start = result.rfind(name)?;
+                let end = start + name.len();
+                (has_word_boundaries(&result, start, end)
+                    && !is_protected_literal_or_comment(&result, start)
+                    && !is_dot_embedded_token(&result, start, end)
+                    && result[end..].trim().chars().all(|c| matches!(c, '.' | '!')))
+                .then_some((start, end))
+            });
             if followed_by_scratch && replacement.trim().is_empty() {
                 result.push_str(command.as_str());
-            } else if let Some((found_start, found_end)) = recovered_span.or_else(|| {
-                pattern
-                    .find_iter(&result)
-                    .filter(|m| has_word_boundaries(&result, m.start(), m.end()))
-                    .filter(|m| !is_dot_embedded_token(&result, m.start(), m.end()))
-                    .last()
-                    .filter(|m| !is_protected_literal_or_comment(&result, m.start()))
-                    .map(|m| (m.start(), m.end()))
-            }) {
+            } else if let Some((found_start, found_end)) =
+                recovered_span.or(nearby_span).or_else(|| {
+                    pattern
+                        .find_iter(&result)
+                        .filter(|m| has_word_boundaries(&result, m.start(), m.end()))
+                        .filter(|m| !is_dot_embedded_token(&result, m.start(), m.end()))
+                        .last()
+                        .filter(|m| !is_protected_literal_or_comment(&result, m.start()))
+                        .map(|m| (m.start(), m.end()))
+                })
+            {
                 let before_replace = followed_by_scratch.then(|| result.clone());
                 let correction_count = corrections.len();
                 let position_count = correction_positions.len();
@@ -456,7 +491,10 @@ fn replay_commands(
                     result.replace_range(found_start..found_end, &replacement);
                     unchanged_replacement = false;
                     if is_replace && recovered_span.is_none() {
-                        let correction = (old.as_str().trim().into(), replacement);
+                        let correction = (
+                            nearby.unwrap_or_else(|| old.as_str().trim().into()),
+                            replacement,
+                        );
                         if !corrections.contains(&correction) {
                             corrections.push(correction);
                             correction_positions.push(result.len());

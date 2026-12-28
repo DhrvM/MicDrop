@@ -79,3 +79,55 @@ fn narrative_keeps_words_removes_hesitations_and_starts_a_new_paragraph() {
         expected
     );
 }
+
+#[test]
+fn voice_session_replays() {
+    for level in [CleanupLevel::Medium, CleanupLevel::High] {
+        let engine = TextEngine::default();
+        for (raw,expected) in [
+            ("The number is plus nine one nine eight seven six five four three two one zero.","The number is +91 98765 43210."),
+            ("Uh let's meet Monday. Actually Wednesday.","Let's meet Wednesday."),
+            ("Let's meet on Friday, um uh actually no, let's meet on Tuesday.","Let's meet on Tuesday."),
+            ("We need ten, make that twelve people.","We need twelve people."),
+            ("Let's meet at three PM. Actually, um let's meet at four PM.","Let's meet at 4 PM."),
+            ("Hey Alex, uh let's meet on Monday, actually Wednesday. The revised budget is one lakh fifty thousand rupees. Send the proposal to alex.smith at example dot com.","Hey Alex, let's meet on Wednesday. The revised budget is ₹1,50,000. Send the proposal to alex.smith@example.com."),
+            ("Call Sarah. Replace Sara with spelled S A R A.","Call Sara."),
+            ("Called Sara. Replace Sarah with spelled S A R D.","Called Sara. Replace Sarah with spelled S A R D."),
+            ("Let's meet Monday. Actually Wednesday or Friday.","Let's meet Monday. Actually Wednesday or Friday."),
+            ("Visit github dot com slash spelled A B C D.","Visit github.com/abcd."),
+            ("Email alex plus sign work at example dot com.","Email alex+work@example.com."),
+            ("My email is alexpluswork at example dot com.","My email is alexpluswork@example.com."),
+            ("My email is alex plus work at example dot com.","My email is alex+work@example.com."),
+        ] {
+            assert_eq!(engine.process(raw,level,&AppContext::default()).text,expected,"{level:?}: {raw}");
+        }
+    }
+    assert_eq!(
+        micdrop_text::extract_corrections("Call Sarah. Replace Sara with spelled S A R A."),
+        vec![("Sarah".into(), "Sara".into())]
+    );
+    assert!(
+        micdrop_text::extract_corrections("Called Sara. Replace Sarah with spelled S A R D.")
+            .is_empty()
+    );
+}
+
+#[test]
+fn restarts_keep_questions_reported_speech_and_mismatched_units() {
+    for raw in [
+        "Let's meet on Friday, actually no, let's meet on Tuesday?",
+        "She said let's meet on Friday, actually no, let's meet on Tuesday.",
+        "Let's meet on Friday, actually no, let's meet at four PM.",
+        "Let's meet at three PM. Actually, let's meet at four PM or five PM.",
+        "Call @Sarah. Replace Sara with spelled S A R A.",
+        "Call Sarah. Replace Sara with spelled S A R D.",
+    ] {
+        assert_eq!(
+            TextEngine::default()
+                .process(raw, CleanupLevel::Medium, &AppContext::default())
+                .text,
+            raw
+        );
+        assert!(micdrop_text::extract_corrections(raw).is_empty());
+    }
+}

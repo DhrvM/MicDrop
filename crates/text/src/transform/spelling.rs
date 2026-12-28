@@ -115,6 +115,74 @@ pub(super) fn recover_nato(original: &str, target: &str) -> Option<String> {
     Some(render_name(original, &spelled))
 }
 
+/// Match a replacement spelling to a nearby name that was probably dictated
+/// correctly in the source text. Only a single spelling edit after a small
+/// set of direct name-taking cues is enough evidence to do this.
+pub(super) fn nearby_name(prefix: &str, requested: &str, replacement: &str) -> Option<String> {
+    let requested = requested.trim();
+    let replacement = replacement.trim();
+    if requested.is_empty()
+        || !requested.bytes().all(|b| b.is_ascii_alphabetic())
+        || !replacement.eq_ignore_ascii_case(requested)
+    {
+        return None;
+    }
+
+    let mut words = prefix
+        .trim_end()
+        .trim_end_matches(['.', '!'])
+        .split_whitespace()
+        .rev();
+    let actual = words.next()?;
+    let cue = words.next()?;
+    if !name_cue(cue)
+        || !actual.bytes().all(|b| b.is_ascii_alphabetic())
+        || actual.len() < 3
+        || !actual
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_uppercase)
+        || actual.eq_ignore_ascii_case(requested)
+    {
+        return None;
+    }
+    edit_distance_at_most_one(
+        &actual.to_ascii_lowercase(),
+        &requested.to_ascii_lowercase(),
+    )?;
+    Some(actual.to_owned())
+}
+
+fn name_cue(word: &str) -> bool {
+    matches!(
+        word.to_ascii_lowercase().as_str(),
+        "call"
+            | "calls"
+            | "called"
+            | "meet"
+            | "meets"
+            | "met"
+            | "email"
+            | "emails"
+            | "emailed"
+            | "text"
+            | "texts"
+            | "texted"
+            | "tell"
+            | "tells"
+            | "told"
+            | "ask"
+            | "asks"
+            | "asked"
+            | "invite"
+            | "invites"
+            | "invited"
+            | "contact"
+            | "contacts"
+            | "contacted"
+    )
+}
+
 fn v_ph_variant(a: &str, b: &str) -> bool {
     let (short, long) = if a.len() + 1 == b.len() {
         (a, b)
@@ -368,5 +436,22 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn nearby_name_requires_a_direct_unique_cued_name_match() {
+        use super::nearby_name;
+        assert_eq!(
+            nearby_name("Call Sarah. ", "Sara", "Sara"),
+            Some("Sarah".into())
+        );
+        assert_eq!(nearby_name("Meet Jon", "John", "John"), Some("Jon".into()));
+        assert_eq!(nearby_name("Email Sarah tomorrow", "Sara", "Sara"), None);
+        assert_eq!(nearby_name("Called Sara.", "Sarah", "Sard"), None);
+        assert_eq!(nearby_name("Call sara.", "Sarah", "Sarah"), None);
+        assert_eq!(nearby_name("Call home.", "hone", "hone"), None);
+        assert_eq!(nearby_name("Call Sarah.", "Sara", "Sard"), None);
+        assert_eq!(nearby_name("Summarize Sarah.", "Sara", "Sara"), None);
+        assert_eq!(nearby_name("Call Sara or Sarah.", "Sarah", "Sarah"), None);
     }
 }

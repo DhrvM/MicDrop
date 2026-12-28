@@ -15,7 +15,29 @@ pub(super) fn normalize(text: &str) -> String {
     let transition = TRANSITION.get_or_init(|| {
         Regex::new(r#"(?i)([.!?]["'”’)]*)[ \t]+((?:However|By contrast|On the other hand|Meanwhile|In addition|Additionally|Furthermore|Finally|In conclusion|For example|For instance|As a result|More importantly)\b)"#).unwrap()
     });
-    result = transition.replace_all(&result, "$1\n\n$2").into_owned();
+    result = transition
+        .replace_all(&result, |caps: &regex::Captures| {
+            let lead = &caps[2];
+            let tail = &result[caps.get(0).unwrap().end()..];
+            let comma = if matches!(lead.to_ascii_lowercase().as_str(), "however" | "finally")
+                && tail.split_whitespace().next().is_some_and(|w| {
+                    matches!(
+                        w.to_ascii_lowercase().as_str(),
+                        "i" | "we" | "they" | "you" | "it" | "he" | "she" | "the"
+                    )
+                }) {
+                ","
+            } else {
+                ""
+            };
+            format!(
+                "{}\n\n{}{}{comma}",
+                &caps[1],
+                lead[..1].to_ascii_uppercase(),
+                &lead[1..]
+            )
+        })
+        .into_owned();
 
     // Remove accidental spaces before punctuation and collapse repeated
     // horizontal spaces. Avoid broad sentence rewriting that can alter voice.
@@ -82,6 +104,13 @@ mod tests {
         assert!(!normalize(&messy).contains("comma ,"));
     }
 
+    #[test]
+    fn restores_transition_punctuation_after_filler_removal() {
+        let input =
+            "word ".repeat(41) + "here. However I have a new plan. finally I want to share it.";
+        assert!(normalize(&input)
+            .ends_with("here.\n\nHowever, I have a new plan.\n\nFinally, I want to share it."));
+    }
     #[test]
     fn leaves_short_or_explicitly_structured_text_alone() {
         let short = "A short note. However, keep its single paragraph.";
