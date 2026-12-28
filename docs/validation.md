@@ -2,6 +2,18 @@
 
 ## Local dictation and commands
 
+### Repeating the shortcut stress test
+
+Run `sh scripts/tests/carbon-handler.sh` on macOS. For each of the four
+shortcut presets, the test sends 1,000 hold cycles and 1,000 hands-free
+cycles directly to MicDrop's Carbon handler. It checks action counts after
+each press, repeat and release. It also exercises stale events, incorrect
+registration IDs and recovery after a lost release.
+
+The test uses synthetic events and a simulated primary key. It never registers
+a system shortcut or starts the microphone. Physical shortcut delivery and
+text insertion in the intended app remain separate checks.
+
 ### Manual recovery after a missing release in 0.1.29
 
 The headless shortcut test simulates a hold whose first physical key sample

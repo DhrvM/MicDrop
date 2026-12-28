@@ -48,7 +48,9 @@ sh scripts/tests/composer.sh
 sh scripts/tests/composer-transaction.sh
 sh scripts/tests/web-composer.sh
 sh scripts/tests/insertion-safety.sh
+sh scripts/tests/insertion-context.sh
 sh scripts/tests/panel-state.sh
+sh scripts/tests/carbon-handler.sh
 sh scripts/tests/library.sh
 sh scripts/tests/notch-preview.sh
 ```
@@ -57,3 +59,6 @@ Run `sh scripts/tests/composer-cross-process.sh` separately in a logged-in
 macOS desktop session with Accessibility access. It briefly brings a
 disposable editor to the foreground and targets that process with Command-V.
 Use it between dictations. The editor reads a private pasteboard.
+
+The [Chrome focus checks](validation.md#chrome-focus-and-insertion-in-0127)
+open disposable browser windows. Real paste requires an explicit opt-in.
