@@ -96,6 +96,38 @@ static AXUIElementRef focusedElement(pid_t expectedPid) {
     AXUIElementSetMessagingTimeout((AXUIElementRef)value, kMDAXTimeout);
     return (AXUIElementRef)value;
 }
+static BOOL mdRolePrimingHost(NSString *bundle) {
+    return [bundle isEqualToString:@"com.google.Chrome"] ||
+           [bundle isEqualToString:@"com.tinyspeck.slackmacgap"] ||
+           [bundle isEqualToString:@"com.anysphere.sand"] ||
+           [bundle isEqualToString:@"com.openai.codex"];
+}
+static BOOL mdFrontmostMatches(pid_t pid, NSString *bundle) {
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    return front && front.processIdentifier == pid &&
+        [(front.bundleIdentifier ?: @"") isEqualToString:bundle ?: @""];
+}
+static BOOL mdPrimeAccessibilityRole(pid_t pid, NSString *bundle, char **error) {
+    if (!mdRolePrimingHost(bundle)) return YES;
+    if (!mdFrontmostMatches(pid, bundle)) {
+        fail(error, @"The active app changed while focus was being checked.");
+        return NO;
+    }
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (app) {
+        AXUIElementSetMessagingTimeout(app, kMDAXTimeout);
+        // This read wakes the app's accessibility tree on Chromium-based apps.
+        // The role may be unavailable temporarily; focus readiness is checked
+        // independently below and is the only admission requirement.
+        (void)attribute(app, kAXRoleAttribute);
+        CFRelease(app);
+    }
+    if (!mdFrontmostMatches(pid, bundle)) {
+        fail(error, @"The active app changed while focus was being checked.");
+        return NO;
+    }
+    return YES;
+}
 static BOOL md_targetElementMatches(AXUIElementRef expected, AXUIElementRef focused) {
     return expected && focused && CFEqual(expected, focused);
 }
@@ -139,7 +171,28 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
         if (!AXIsProcessTrusted()) { fail(error, @"Accessibility is denied for this build. If already enabled, remove and re-add MicDrop.app in Accessibility, then relaunch."); return NULL; }
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
         if (!front || front.processIdentifier == NSProcessInfo.processInfo.processIdentifier) { fail(error, @"Focus an editable field in another app before dictating"); return NULL; }
-        AXUIElementRef focused = focusedElement(front.processIdentifier);
+        pid_t snapshotPid = front.processIdentifier;
+        NSString *snapshotBundle = front.bundleIdentifier ?: @"";
+        if (!mdPrimeAccessibilityRole(snapshotPid, snapshotBundle, error)) return NULL;
+        AXUIElementRef focused = NULL;
+        NSTimeInterval focusDeadline = NSProcessInfo.processInfo.systemUptime + 0.2;
+        do {
+            if (!mdFrontmostMatches(snapshotPid, snapshotBundle)) {
+                if (focused) CFRelease(focused);
+                fail(error, @"The active app changed while focus was being checked.");
+                return NULL;
+            }
+            focused = focusedElement(snapshotPid);
+            if (focused || !mdRolePrimingHost(snapshotBundle)) break;
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            if (now >= focusDeadline) break;
+            [NSThread sleepForTimeInterval:MIN(0.015, focusDeadline - now)];
+        } while (YES);
+        if (!mdFrontmostMatches(snapshotPid, snapshotBundle)) {
+            if (focused) CFRelease(focused);
+            fail(error, @"The active app changed while focus was being checked.");
+            return NULL;
+        }
         if (!focused) { fail(error, [NSString stringWithFormat:@"No focused text field in %@. Click inside a document before dictating.", front.localizedName ?: @"the active app"]); return NULL; }
         if (secureElement(focused)) { CFRelease(focused); fail(error, @"Dictation into protected fields is disabled"); return NULL; }
         NSString *role = attribute(focused, kAXRoleAttribute);
@@ -161,8 +214,8 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
             CFRelease(focused); fail(error, @"Focus an editable text field before dictating"); return NULL;
         }
         MDTarget *target = [MDTarget new];
-        target.pid = front.processIdentifier;
-        target.bundle = front.bundleIdentifier ?: @"";
+        target.pid = snapshotPid;
+        target.bundle = snapshotBundle;
         target.element = focused;
         AXUIElementSetMessagingTimeout(target.element, kMDAXTimeout);
         NSRange selection;

@@ -8,6 +8,14 @@ int main(void) {
                                   @"com.microsoft.Outlook", @"com.anysphere.sand"]) {
             assert(mdComposerHost(host));
         }
+        for (NSString *host in @[@"com.google.Chrome", @"com.tinyspeck.slackmacgap",
+                                  @"com.anysphere.sand", @"com.openai.codex"]) {
+            assert(mdRolePrimingHost(host));
+        }
+        for (NSString *host in @[@"com.microsoft.Outlook", @"com.openai.chat",
+                                  @"com.google.Chrome.helper", @"com.tinyspeck.slack"]) {
+            assert(!mdRolePrimingHost(host));
+        }
         assert(mdEditableFocusAdmission(NO, NO, NO, YES, YES));
         assert(!mdEditableFocusAdmission(NO, NO, NO, YES, NO));
         assert(!mdEditableFocusAdmission(NO, NO, NO, NO, YES));

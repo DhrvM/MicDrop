@@ -2,6 +2,21 @@
 
 ## Local dictation and commands
 
+### Chrome focus and insertion in 0.1.27
+
+In two new Chrome profiles, looking up the focused element returned
+`kAXErrorNoValue` for both a selected word in a contenteditable document
+and an empty textarea. Reading the application role first made both fields
+available. MicDrop now reads that role for Chrome, Slack, Grok Bot and
+Codex, then briefly retries missing focus while the same app stays active.
+It does not change accessibility settings.
+
+Run `sh scripts/tests/chrome-focus.sh` on a logged-in Mac with Google Chrome
+in Applications and Accessibility granted to the runner. It opens two
+disposable profiles in sequence. The check passed for both the empty field
+and the six-character Monday selection. It checks the proposed replacement
+in memory. It does not type, paste or send anything in Chrome.
+
 ### Presses during startup and delivery in 0.1.26
 
 The native callback timestamps start and toggle requests before putting them
