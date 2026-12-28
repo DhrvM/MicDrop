@@ -197,3 +197,13 @@ else. If you see “Check the cursor”, the text matched. Click where you want
 to keep typing. If the draft looks unchanged, check for a delayed paste.
 If the words are missing, click Copy, focus the draft and press ⌘V. For a
 partial paste, open History and copy only the missing words.
+
+UNSENT DRAFTS · 0.1.27
+Try Chrome, Slack, Outlook, Grok Bot and ChatGPT. Use an empty draft with
+no recipients. MicDrop temporarily uses your clipboard to paste on release.
+Dictate “The notebook is blue.” Release, wait for the text, then dictate
+“The table is green.” Check for one space between sentences. Undo once.
+Select “Monday” in “Meet 🍎 on Monday at 3 PM.” and dictate “Friday”.
+Expect “Meet 🍎 on Friday at 3 PM.” Nothing should be sent.
+Try switching fields before release. Neither field should change.
+Click the MicDrop menu bar icon to see your level beside Local Cleanup.

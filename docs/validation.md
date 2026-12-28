@@ -553,11 +553,11 @@ Both checks must match in the same field while MicDrop owns the clipboard.
 If the editor reverts the text or the user changes focus, MicDrop stops
 short of confirming delivery and never posts another paste.
 
-MicDrop uses one targeted Command-V on release for the ChatGPT and Codex
-desktop bundle IDs. This temporarily writes plain text to the general
+MicDrop uses one targeted Command-V on release for ChatGPT, Codex,
+Chrome, Slack, Microsoft Outlook and Grok Bot. This temporarily writes plain text to the general
 pasteboard. The prior items are restored unless clipboard ownership changes.
 History marks unconfirmed paste attempts as unverified and blocks replay.
-Browser tabs keep their existing insertion behavior.
+Chrome uses this route across tabs. Other browsers keep their existing insertion behavior.
 
 Run `scripts/tests/composer.sh` in a macOS desktop session. Injected
 Accessibility readings cover initially empty editors without a readable
@@ -577,9 +577,16 @@ Run `scripts/tests/native-self-insertion.sh` to test the delivery logic
 with an in-process NSTextView. The fixture replaces selected text with
 “café 🌱”, verifies the caret and undoes the edit. A simulated focus change
 after the write must stop verification before MicDrop reads the field.
-The test uses AppKit's insertText and a private undo manager. Cross-process
-Accessibility delivery and the receiving app's undo support still need
-live checks.
+The test uses AppKit's insertText and a private undo manager.
+
+Run `sh scripts/tests/composer-cross-process.sh` between dictations. It
+requires a logged-in macOS desktop and Accessibility access for the runner.
+It opens a temporary AppKit editor in front, snapshots the focused field
+with Accessibility and sends a real Command-V key pair to the child process.
+The editor's Paste action reads a named private pasteboard. This exercises
+the targeted event path without staging data on the system clipboard.
+The test selects the composer path explicitly for its own editor. The
+separate routing tests cover the production bundle IDs.
 
 Run `sh scripts/tests/web-composer.sh` for an inline WebKit contenteditable
 fixture. It runs the same transaction in empty and populated editors with
@@ -608,3 +615,21 @@ The 0.1.3 checks cover a repeated refresh, a narrow panel, long instructions,
 permissions, the return to normal controls, clipboard feedback and dismissal.
 The Rust workspace passed 100 tests. The macOS preview uses synthetic delivery
 states and does not reproduce a live ChatGPT paste.
+
+### Candidate routing and live verification in 0.1.27
+
+The additional bundle IDs are `com.google.Chrome`, `com.tinyspeck.slackmacgap`,
+`com.microsoft.Outlook` and `com.anysphere.sand`. Only the test fixture uses a
+private pasteboard. The cross-process AppKit fixture checks
+selected and blank drafts, stale selection and field changes, pasteboard
+restoration, undo and no submission. This does not confirm live behavior in
+those apps. Run `sh scripts/tests/insertion-context.sh` to check spacing
+in context, especially where the insertion point touches punctuation, emoji or
+existing text.
+
+For a live check, use an unsent disposable draft. Insert a short phrase, check
+that it appears once and remains after a second, then use Undo once. In a
+separate draft, select “Monday” in “Meet 🍎 on Monday at 3 PM.”, dictate “Friday”, and
+confirm the result is “Meet 🍎 on Friday at 3 PM.” with no submission. Switch fields
+before release in another attempt and confirm neither field changed. Find
+Local Cleanup · Medium in the menu bar before testing cleanup behavior.

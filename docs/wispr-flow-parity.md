@@ -18,7 +18,7 @@ The comparison covers the seven areas requested for MicDrop. Wispr Flow's docume
 | Local cleanup | [Command replays and literal safety checks](validation.md), local autocorrect, and spoken formatting | Compare corrections and unintended edits on matched spontaneous dictation. Test with Wi-Fi off and an older profile. |
 | Dictionary and snippets | Local editor, persisted changes, literal multiline snippets and explicit inline commands | Compare adding, finding, editing, deleting and invoking entries. In prose, say “insert snippet NAME finish snippet”. Test accidental expansion when discussing commands. Passive phrase triggers remain out of scope for this build. |
 | Crash recovery | Journal, history preview and copy, abrupt process exit and mismatched record tests | Terminate at first preview, release, cleanup, native write and receipt persistence. Verify copy after relaunch, no duplicate delivery, and retained audio when available. |
-| Insertion | Focus, value and UTF-16 selection checks, redundant live replacement avoidance | Verify real undo, selection restoration, rich text, IME, terminal and protected fields in the app matrix below. |
+| Insertion | Focus, value and UTF-16 selection checks. The 0.1.27 candidate adds targeted paste for Chrome, Slack, Outlook and Grok Bot. | Verify live insertion, spacing, undo, selection restoration, rich text, IME, terminal and protected fields. Use the unsent draft checks in [the stress guide](stress-test.txt). |
 | Shortcut | Four presets, hold and hands-free modes, press/release detection in setup and conflict recovery | Exercise 100 physical holds, rapid taps, modifier-first release, cancel while held, sleep and relaunch. Check one session per hold and no stuck microphone. Repeat with two presses per session in hands-free mode. |
 
 ## Paired trials
@@ -52,3 +52,8 @@ sh scripts/tests/panel-state.sh
 sh scripts/tests/library.sh
 sh scripts/tests/notch-preview.sh
 ```
+
+Run `sh scripts/tests/composer-cross-process.sh` separately in a logged-in
+macOS desktop session with Accessibility access. It briefly brings a
+disposable editor to the foreground and targets that process with Command-V.
+Use it between dictations. The editor reads a private pasteboard.
