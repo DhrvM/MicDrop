@@ -26,6 +26,7 @@ static NSDictionary *mdLibraryRequest(NSString *kind, NSString *action, NSString
 @property (strong) NSButton *saveButton;
 @property (strong) NSButton *removeButton;
 @property (strong) NSButton *clipboardButton;
+@property (strong) NSTextField *hintField;
 @property BOOL isNewItem;
 - (instancetype)initWithKind:(NSString *)kind;
 @end
@@ -35,7 +36,7 @@ static NSDictionary *mdLibraryRequest(NSString *kind, NSString *action, NSString
     NSWindow *window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0, 0, 820, 540) styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     if ((self = [super initWithWindow:window])) {
         _kind = [kind copy];
-        window.title = [kind isEqual:@"dictionary"] ? @"MicDrop Dictionary" : [kind isEqual:@"snippet"] ? @"MicDrop Snippets" : @"MicDrop Dictation History";
+        window.title = [kind isEqual:@"dictionary"] ? @"MicDrop Dictionary" : [kind isEqual:@"suggestion"] ? @"MicDrop Dictionary Suggestions" : [kind isEqual:@"snippet"] ? @"MicDrop Snippets" : @"MicDrop Dictation History";
         [self buildView];
         [self reloadItems];
         [window center];
@@ -43,11 +44,12 @@ static NSDictionary *mdLibraryRequest(NSString *kind, NSString *action, NSString
     return self;
 }
 - (BOOL)isHistory { return [self.kind isEqual:@"history"]; }
+- (BOOL)isSuggestion { return [self.kind isEqual:@"suggestion"]; }
 - (void)buildView {
     NSView *root = self.window.contentView;
     root.wantsLayer = YES;
     self.search = [[NSSearchField alloc] initWithFrame:NSMakeRect(18, 474, 330, 28)];
-    self.search.placeholderString = self.isHistory ? @"Search transcripts" : @"Search names and text";
+    self.search.placeholderString = self.isHistory ? @"Search transcripts" : self.isSuggestion ? @"Search suggestions" : @"Search names and text";
     self.search.target = self;
     self.search.action = @selector(filterItems:);
     self.search.sendsSearchStringImmediately = YES;
@@ -68,7 +70,12 @@ static NSDictionary *mdLibraryRequest(NSString *kind, NSString *action, NSString
     listScroll.documentView = self.table;
     [root addSubview:listScroll];
     self.keyField = [[NSTextField alloc] initWithFrame:NSMakeRect(375, 474, 425, 28)];
-    self.keyField.placeholderString = self.isHistory ? @"No saved dictations" : [self.kind isEqual:@"dictionary"] ? @"Spoken phrase" : @"Name";
+    self.keyField.placeholderString = self.isHistory ? @"No saved dictations" : [self.kind isEqual:@"dictionary"] || self.isSuggestion ? @"Spoken phrase" : @"Name";
+    if (self.isSuggestion) {
+        NSTextField *spokenLabel = [NSTextField labelWithString:@"Spoken phrase"];
+        spokenLabel.frame = NSMakeRect(375, 502, 425, 18);
+        [root addSubview:spokenLabel];
+    }
     [root addSubview:self.keyField];
     self.detailField = [[NSTextField alloc] initWithFrame:NSMakeRect(375, 444, 425, 22)];
     self.detailField.bezeled = NO;
@@ -77,7 +84,7 @@ static NSDictionary *mdLibraryRequest(NSString *kind, NSString *action, NSString
     self.detailField.lineBreakMode = NSLineBreakByTruncatingTail;
     self.detailField.textColor = NSColor.secondaryLabelColor;
     [root addSubview:self.detailField];
-    NSScrollView *textScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(375, 72, 425, 360)];
+    NSScrollView *textScroll = [[NSScrollView alloc] initWithFrame:NSMakeRect(375, 72, 425, self.isSuggestion ? 330 : 360)];
     textScroll.borderType = NSBezelBorder;
     textScroll.hasVerticalScroller = YES;
     self.valueView = [[NSTextView alloc] initWithFrame:NSMakeRect(0, 0, 425, 360)];
@@ -97,6 +104,11 @@ static NSDictionary *mdLibraryRequest(NSString *kind, NSString *action, NSString
     self.valueView.automaticTextReplacementEnabled = NO;
     textScroll.documentView = self.valueView;
     [root addSubview:textScroll];
+    if (self.isSuggestion) {
+        NSTextField *writtenLabel = [NSTextField labelWithString:@"Suggested written form"];
+        writtenLabel.frame = NSMakeRect(375, 410, 425, 18);
+        [root addSubview:writtenLabel];
+    }
     NSButton *(^button)(NSString *, SEL, CGFloat) = ^NSButton *(NSString *title, SEL action, CGFloat x) {
         NSButton *control = [NSButton buttonWithTitle:title target:self action:action];
         control.frame = NSMakeRect(x, 20, 126, 32);
@@ -105,18 +117,33 @@ static NSDictionary *mdLibraryRequest(NSString *kind, NSString *action, NSString
     };
     if (self.isHistory) {
         self.clipboardButton = button(@"Copy transcript", @selector(copyItem:), 674);
+    } else if (self.isSuggestion) {
+        self.saveButton = button(@"Add to Dictionary", @selector(acceptSuggestion:), 448);
+        self.saveButton.frame = NSMakeRect(448, 20, 184, 32);
+        self.removeButton = button(@"Dismiss", @selector(dismissSuggestion:), 650);
+        for (NSButton *actionButton in @[self.saveButton, self.removeButton]) {
+            actionButton.bezelStyle = NSBezelStyleRounded;
+            actionButton.bordered = YES;
+            actionButton.contentTintColor = NSColor.controlTextColor;
+            actionButton.attributedTitle = [[NSAttributedString alloc] initWithString:actionButton.title
+                attributes:@{NSForegroundColorAttributeName:NSColor.controlTextColor,
+                             NSFontAttributeName:[NSFont systemFontOfSize:NSFont.systemFontSize]}];
+        }
     } else {
         button(@"New", @selector(newItem:), 375);
         self.saveButton = button(@"Save", @selector(saveItem:), 513);
         self.removeButton = button(@"Remove…", @selector(removeItem:), 651);
     }
-    NSTextField *hint = [[NSTextField alloc] initWithFrame:NSMakeRect(18, 20, 330, 30)];
-    hint.bezeled = NO;
-    hint.drawsBackground = NO;
-    hint.editable = NO;
-    hint.textColor = NSColor.secondaryLabelColor;
-    hint.stringValue = [self isHistory] ? @"Select a saved dictation to preview it." : @"Select an entry to edit it.";
-    [root addSubview:hint];
+    self.hintField = [[NSTextField alloc] initWithFrame:NSMakeRect(18, 16, self.isSuggestion ? 398 : 330, 38)];
+    self.hintField.bezeled = NO;
+    self.hintField.drawsBackground = NO;
+    self.hintField.editable = NO;
+    self.hintField.textColor = NSColor.secondaryLabelColor;
+    self.hintField.lineBreakMode = NSLineBreakByWordWrapping;
+    self.hintField.usesSingleLineMode = NO;
+    self.hintField.maximumNumberOfLines = 2;
+    self.hintField.stringValue = self.isHistory ? @"Select a saved dictation to preview it." : self.isSuggestion ? @"After 3 matching voice edits, MicDrop may suggest a rule. It affects future dictations only after approval." : @"Select an entry to edit it.";
+    [root addSubview:self.hintField];
 }
 
 - (void)showError:(NSString *)message {
@@ -160,6 +187,19 @@ static NSDictionary *mdLibraryRequest(NSString *kind, NSString *action, NSString
 - (void)showRows:(NSArray *)items selecting:(NSString *)key {
     self.items = items;
     [self.table reloadData];
+    if (!items.count && self.isSuggestion) {
+        [self.table deselectAll:nil];
+        self.isNewItem = NO;
+        self.keyField.stringValue = @"";
+        self.valueView.string = @"";
+        self.keyField.editable = NO;
+        self.valueView.editable = NO;
+        self.detailField.stringValue = self.search.stringValue.length ? @"No matching suggestions." : @"No dictionary suggestions yet.";
+        self.saveButton.enabled = NO;
+        self.removeButton.enabled = NO;
+        self.hintField.stringValue = @"Suggestions appear after 3 matching voice edits. Rules affect future dictations only after approval.";
+        return;
+    }
     if (!items.count) { [self newItem:nil]; return; }
     NSUInteger row = key ? [[items valueForKey:@"key"] indexOfObject:key] : 0;
     if (row == NSNotFound) row = 0;
@@ -195,15 +235,16 @@ static NSDictionary *mdLibraryRequest(NSString *kind, NSString *action, NSString
     self.keyField.editable = NO;
     self.keyField.stringValue = self.isHistory ? item[@"detail"] : item[@"key"];
     self.keyField.toolTip = self.keyField.stringValue;
-    self.valueView.editable = !self.isHistory;
+    self.valueView.editable = !self.isHistory && !self.isSuggestion;
     self.valueView.string = item[@"value"];
     [self.valueView scrollRangeToVisible:NSMakeRange(0, 0)];
     [self.valueView.undoManager removeAllActions];
-    self.detailField.stringValue = self.isHistory ? (self.valueView.string.length ? @"Saved transcript" : @"No transcript saved") :
-        ([self.kind isEqual:@"snippet"] ? @"Say “insert snippet” followed by the name." : @"Written form");
+    self.detailField.stringValue = self.isHistory ? (self.valueView.string.length ? @"Saved transcript" : @"No transcript saved") : self.isSuggestion ? (item[@"detail"] ?: @"Suggested after 3 similar voice edits.") :
+        ([self.kind isEqual:@"snippet"] ? @"Say “insert snippet NAME” alone; add “finish snippet” inline." : @"Written form");
     self.saveButton.enabled = YES;
     self.removeButton.enabled = YES;
     self.clipboardButton.enabled = self.valueView.string.length > 0;
+    if (self.isSuggestion) self.hintField.stringValue = @"After 3 matching voice edits, a proposed rule appears here. It affects future dictations only after approval.";
 }
 
 - (void)newItem:(id)sender {
@@ -258,5 +299,36 @@ static NSDictionary *mdLibraryRequest(NSString *kind, NSString *action, NSString
     [pb clearContents];
     self.detailField.stringValue = [pb setString:self.valueView.string forType:NSPasteboardTypeString]
         ? @"Transcript copied to clipboard." : @"Could not copy the transcript.";
+}
+
+- (void)acceptSuggestion:(id)sender {
+    (void)sender;
+    [self performSuggestionAction:@"accept"];
+}
+
+- (void)dismissSuggestion:(id)sender {
+    (void)sender;
+    [self performSuggestionAction:@"dismiss"];
+}
+
+- (void)performSuggestionAction:(NSString *)action {
+    NSInteger row = self.table.selectedRow;
+    if (!self.isSuggestion || row < 0 || row >= (NSInteger)self.items.count) return;
+    NSDictionary *selected = [self.items[row] copy];
+    NSString *key = selected[@"key"];
+    NSString *value = selected[@"value"];
+    if (![key isKindOfClass:NSString.class] || ![value isKindOfClass:NSString.class]) {
+        [self showError:@"This suggestion is incomplete. Reopen Dictionary Suggestions and try again."];
+        [self reloadItems];
+        return;
+    }
+    NSString *error = nil;
+    NSDictionary *result = mdLibraryRequest(@"suggestion", action, key, value, &error);
+    if (!result) {
+        [self showError:error ?: @"This suggestion changed. Reopen it before choosing an action."];
+        [self reloadItems];
+        return;
+    }
+    [self reloadItems];
 }
 @end

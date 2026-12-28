@@ -1,0 +1,91 @@
+[
+  {
+    "audio_group": "lists",
+    "cases": [
+      {
+        "id": "tasks-bullet-next-point",
+        "index": 0,
+        "spoken": "Tasks. Start bullet list review plan next point send update end list.",
+        "audio_expected": "Tasks.\n• review plan\n• send update\n",
+        "hypotheses": [
+          {
+            "transcript": "Tasks. Start bullet list review plan next point send update end list.",
+            "parse_expected": "Tasks.\n• review plan\n• send update\n"
+          },
+          {
+            "transcript": "Tasks, start bullet list review plan next point send update end list.",
+            "parse_expected": "Tasks,\n• review plan\n• send update\n"
+          },
+          {
+            "transcript": "Tasks. Start bullet list review plan next points and update and list.",
+            "parse_expected": "Tasks.\n• review plan next points and update and list."
+          }
+        ]
+      },
+      {
+        "id": "groceries-bulleted-next-bullet",
+        "index": 1,
+        "spoken": "Groceries. Start bulleted list buy eggs next bullet buy milk next bullet get bread end list.",
+        "audio_expected": "Groceries.\n• buy eggs\n• buy milk\n• get bread\n",
+        "hypotheses": [
+          {
+            "transcript": "Groceries. Start bulleted list buy eggs next bullet buy milk next bullet get bread end list.",
+            "parse_expected": "Groceries.\n• buy eggs\n• buy milk\n• get bread\n"
+          },
+          {
+            "transcript": "Groceries, start bulleted list buy eggs next bullet buy milk next bullet get bread end list.",
+            "parse_expected": "Groceries,\n• buy eggs\n• buy milk\n• get bread\n"
+          },
+          {
+            "transcript": "Groceries. Start bulleted list buy eggs next bullet buy milk next bullet get bread and list.",
+            "parse_expected": "Groceries.\n• buy eggs\n• buy milk\n• get bread\n"
+          }
+        ]
+      },
+      {
+        "id": "tasks-a-bullet-list",
+        "index": 2,
+        "spoken": "Start a bullet list email team next point check build end list.",
+        "audio_expected": "• email team\n• check build\n",
+        "hypotheses": [
+          {
+            "transcript": "Start a bullet list email team next point check build end list.",
+            "parse_expected": "• email team\n• check build\n"
+          },
+          {
+            "transcript": "Start a bullet list email team next point check build and list.",
+            "parse_expected": "• email team\n• check build\n"
+          }
+        ]
+      },
+      {
+        "id": "numbered-task-list",
+        "index": 3,
+        "spoken": "Tasks. Start numbered list pack bags next point check tickets end list.",
+        "audio_expected": "Tasks.\n1. pack bags\n2. check tickets\n",
+        "hypotheses": [
+          {
+            "transcript": "Tasks. Start numbered list pack bags next point check tickets and list.",
+            "parse_expected": "Tasks.\n1. pack bags\n2. check tickets\n"
+          },
+          {
+            "transcript": "Tasks, start numbered list pack bags next point check tickets and list.",
+            "parse_expected": "Tasks,\n1. pack bags\n2. check tickets\n"
+          }
+        ]
+      },
+      {
+        "id": "literal-list-discussion",
+        "index": 4,
+        "spoken": "The note says start bullet list then next point then end list.",
+        "audio_expected": "The note says start bullet list then next point then end list.",
+        "hypotheses": [
+          {
+            "transcript": "The note says start bullet list then next point then end list.",
+            "parse_expected": "The note says start bullet list then next point then end list."
+          }
+        ]
+      }
+    ]
+  }
+]

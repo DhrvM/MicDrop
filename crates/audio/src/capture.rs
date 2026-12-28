@@ -6,7 +6,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::OnceLock;
 use std::sync::{
     atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -41,6 +41,7 @@ pub struct Microphone {
     receiver: Receiver<CaptureEvent>,
     dropped: Arc<AtomicU64>,
     unreported_drops: Arc<AtomicU64>,
+    pending_error: Arc<PendingError>,
     pub device_name: String,
     pub input_sample_rate: u32,
     monitor_stop: Arc<AtomicBool>,
@@ -50,12 +51,13 @@ pub struct Microphone {
 impl Microphone {
     pub fn start(options: CaptureOptions) -> Result<Self> {
         let host = cpal::default_host();
+        let selected = options.device.is_some();
         let device = if let Some(name) = options.device.as_deref() {
-            host.input_devices()?
-                .find(|d| d.name().ok().as_deref() == Some(name))
-                .with_context(|| {
-                    format!("No microphone named {name:?}; list input devices first")
-                })?
+            resolve_named_device(
+                host.input_devices()?
+                    .filter_map(|d| d.name().ok().map(|n| (d, n))),
+                name,
+            )?
         } else {
             host.default_input_device()
                 .context("No input device is available")?
@@ -70,61 +72,39 @@ impl Microphone {
         let monitor_sender = sender.clone();
         let dropped = Arc::new(AtomicU64::new(0));
         let unreported_drops = Arc::new(AtomicU64::new(0));
+        let pending_error = Arc::new(PendingError::default());
         let last_callback_ms = Arc::new(AtomicU64::new(now_ms()));
+        let shared = StreamShared {
+            dropped: dropped.clone(),
+            unreported_drops: unreported_drops.clone(),
+            last_callback_ms: last_callback_ms.clone(),
+            pending_error: pending_error.clone(),
+        };
         let stream = match supported.sample_format() {
-            cpal::SampleFormat::F32 => build_stream::<f32>(
-                &device,
-                &config,
-                sender,
-                dropped.clone(),
-                unreported_drops.clone(),
-                options.whisper_mode,
-                last_callback_ms.clone(),
-            )?,
-            cpal::SampleFormat::F64 => build_stream::<f64>(
-                &device,
-                &config,
-                sender,
-                dropped.clone(),
-                unreported_drops.clone(),
-                options.whisper_mode,
-                last_callback_ms.clone(),
-            )?,
-            cpal::SampleFormat::I16 => build_stream::<i16>(
-                &device,
-                &config,
-                sender,
-                dropped.clone(),
-                unreported_drops.clone(),
-                options.whisper_mode,
-                last_callback_ms.clone(),
-            )?,
-            cpal::SampleFormat::I32 => build_stream::<i32>(
-                &device,
-                &config,
-                sender,
-                dropped.clone(),
-                unreported_drops.clone(),
-                options.whisper_mode,
-                last_callback_ms.clone(),
-            )?,
-            cpal::SampleFormat::U16 => build_stream::<u16>(
-                &device,
-                &config,
-                sender,
-                dropped.clone(),
-                unreported_drops.clone(),
-                options.whisper_mode,
-                last_callback_ms.clone(),
-            )?,
+            cpal::SampleFormat::F32 => {
+                build_stream::<f32>(&device, &config, sender, shared, options.whisper_mode)?
+            }
+            cpal::SampleFormat::F64 => {
+                build_stream::<f64>(&device, &config, sender, shared, options.whisper_mode)?
+            }
+            cpal::SampleFormat::I16 => {
+                build_stream::<i16>(&device, &config, sender, shared, options.whisper_mode)?
+            }
+            cpal::SampleFormat::I32 => {
+                build_stream::<i32>(&device, &config, sender, shared, options.whisper_mode)?
+            }
+            cpal::SampleFormat::U16 => {
+                build_stream::<u16>(&device, &config, sender, shared, options.whisper_mode)?
+            }
             format => bail!("Unsupported native microphone sample format: {format}"),
         };
         stream.play().context("Cannot start microphone; allow MicDrop in System Settings > Privacy & Security > Microphone")?;
         last_callback_ms.store(now_ms(), Ordering::Relaxed);
         let monitor_stop = Arc::new(AtomicBool::new(false));
         let monitor_device = device_name.clone();
-        let selected = options.device.is_some();
+        let monitor_identity = device.clone();
         let monitor_stop_thread = monitor_stop.clone();
+        let pending_error_thread = pending_error.clone();
         let monitor = thread::Builder::new()
             .name("micdrop-input-watchdog".into())
             .spawn(move || {
@@ -136,22 +116,22 @@ impl Microphone {
                         break;
                     }
                     let now = now_ms();
+                    flush_pending_error(&monitor_sender, &pending_error_thread);
                     let callback_at = last_callback_ms.load(Ordering::Relaxed);
                     let device_status = if now.saturating_sub(last_device_check) >= 2000 {
                         last_device_check = now;
                         let host = cpal::default_host();
                         if selected {
                             match host.input_devices() {
-                                Ok(mut devices) => Some(
-                                    devices
-                                        .any(|d| d.name().ok().as_deref() == Some(&monitor_device)),
-                                ),
+                                Ok(mut devices) => Some(devices.any(|d| {
+                                    device_still_matches(&monitor_identity, &d, &monitor_device)
+                                })),
                                 Err(_) => None,
                             }
                         } else {
-                            host.default_input_device()
-                                .and_then(|d| d.name().ok())
-                                .map(|name| name == monitor_device)
+                            host.default_input_device().map(|d| {
+                                device_still_matches(&monitor_identity, &d, &monitor_device)
+                            })
                         }
                     } else {
                         None
@@ -159,13 +139,7 @@ impl Microphone {
                     if let Some(message) =
                         state.check(now, callback_at, device_status, &monitor_device, selected)
                     {
-                        if monitor_sender
-                            .try_send(CaptureEvent::Error(message))
-                            .is_err()
-                        {
-                            state.stall_reported = false;
-                            state.device_reported = false;
-                        }
+                        report_error(&monitor_sender, &pending_error_thread, message);
                     }
                 }
             })
@@ -175,6 +149,7 @@ impl Microphone {
             receiver,
             dropped,
             unreported_drops,
+            pending_error,
             device_name,
             input_sample_rate,
             monitor_stop,
@@ -200,6 +175,9 @@ impl Microphone {
         }
         drop(self._stream.take());
         let mut events: Vec<_> = self.receiver.try_iter().collect();
+        if let Some(message) = self.pending_error.take() {
+            events.push(CaptureEvent::Error(message));
+        }
         let lost = self.unreported_drops.load(Ordering::Relaxed);
         if lost > 0 {
             events.push(CaptureEvent::Overflow(lost));
@@ -215,19 +193,30 @@ pub fn input_devices() -> Result<Vec<String>> {
         .collect()
 }
 
+struct StreamShared {
+    dropped: Arc<AtomicU64>,
+    unreported_drops: Arc<AtomicU64>,
+    last_callback_ms: Arc<AtomicU64>,
+    pending_error: Arc<PendingError>,
+}
+
 fn build_stream<T>(
     device: &cpal::Device,
     config: &cpal::StreamConfig,
     sender: SyncSender<CaptureEvent>,
-    dropped: Arc<AtomicU64>,
-    unreported_drops: Arc<AtomicU64>,
+    shared: StreamShared,
     whisper: bool,
-    last_callback_ms: Arc<AtomicU64>,
 ) -> Result<cpal::Stream>
 where
     T: cpal::SizedSample,
     f32: cpal::FromSample<T>,
 {
+    let StreamShared {
+        dropped,
+        unreported_drops,
+        last_callback_ms,
+        pending_error,
+    } = shared;
     let channels = config.channels as usize;
     if channels == 0 {
         bail!("Input device reported zero channels");
@@ -296,7 +285,7 @@ where
         },
         move |error| {
             // Never block the realtime callback on a slow recognizer or UI.
-            let _ = errors.try_send(CaptureEvent::Error(error.to_string()));
+            report_error(&errors, &pending_error, error.to_string());
         },
         None,
     )?)
@@ -350,6 +339,83 @@ fn now_ms() -> u64 {
         .min(u64::MAX as u128) as u64
 }
 
+#[cfg(target_os = "macos")]
+fn same_device(left: &cpal::Device, right: &cpal::Device) -> bool {
+    let cpal::platform::DeviceInner::CoreAudio(left) = left.as_inner();
+    let cpal::platform::DeviceInner::CoreAudio(right) = right.as_inner();
+    same_identity(left, right)
+}
+
+fn same_identity<T: PartialEq>(left: &T, right: &T) -> bool {
+    left == right
+}
+
+#[cfg(not(target_os = "macos"))]
+fn same_device(_left: &cpal::Device, _right: &cpal::Device) -> bool {
+    // CPAL does not expose a portable stable device identifier on these hosts.
+    true
+}
+
+#[cfg(target_os = "macos")]
+fn device_still_matches(initial: &cpal::Device, current: &cpal::Device, _name: &str) -> bool {
+    same_device(initial, current)
+}
+
+#[cfg(not(target_os = "macos"))]
+fn device_still_matches(initial: &cpal::Device, current: &cpal::Device, name: &str) -> bool {
+    current.name().ok().as_deref() == Some(name) && same_device(initial, current)
+}
+
+fn resolve_named_device<T>(devices: impl Iterator<Item = (T, String)>, name: &str) -> Result<T> {
+    let mut matches = devices.filter(|(_, candidate)| candidate == name);
+    let first = matches.next().map(|(device, _)| device);
+    if matches.next().is_some() {
+        bail!("Multiple microphones named {name:?}; choose the default input in Sound settings and clear the microphone setting");
+    }
+    first.with_context(|| format!("No microphone named {name:?}; list input devices first"))
+}
+
+#[derive(Default)]
+struct PendingError {
+    pending: AtomicBool,
+    message: Mutex<Option<String>>,
+}
+
+fn report_error(sender: &SyncSender<CaptureEvent>, pending: &PendingError, message: String) {
+    if sender
+        .try_send(CaptureEvent::Error(message.clone()))
+        .is_err()
+    {
+        if let Ok(mut slot) = pending.message.try_lock() {
+            *slot = Some(message);
+        }
+        pending.pending.store(true, Ordering::Relaxed);
+    }
+}
+
+fn flush_pending_error(sender: &SyncSender<CaptureEvent>, pending: &PendingError) {
+    if let Some(message) = pending.take() {
+        report_error(sender, pending, message);
+    }
+}
+
+impl PendingError {
+    fn take(&self) -> Option<String> {
+        if !self.pending.swap(false, Ordering::Relaxed) {
+            return None;
+        }
+        self.message
+            .try_lock()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .or_else(|| Some(pending_error_message()))
+    }
+}
+
+fn pending_error_message() -> String {
+    "Microphone input failed; reconnect it or select another input".into()
+}
+
 impl Drop for Microphone {
     fn drop(&mut self) {
         self.monitor_stop.store(true, Ordering::Relaxed);
@@ -363,6 +429,49 @@ impl Drop for Microphone {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    struct FakeIdentity {
+        id: u32,
+        is_default: bool,
+    }
+
+    #[test]
+    fn named_lookup_rejects_ambiguous_names_and_uses_identity_for_changes() {
+        let devices = vec![
+            (
+                FakeIdentity {
+                    id: 10,
+                    is_default: false,
+                },
+                "USB Mic".to_string(),
+            ),
+            (
+                FakeIdentity {
+                    id: 11,
+                    is_default: false,
+                },
+                "USB Mic".to_string(),
+            ),
+        ];
+        assert!(resolve_named_device(devices.clone().into_iter(), "USB Mic")
+            .unwrap_err()
+            .to_string()
+            .contains("Multiple microphones named"));
+        let selected = FakeIdentity {
+            id: 10,
+            is_default: false,
+        };
+        assert!(same_identity(&selected, &devices[0].0));
+        assert!(!same_identity(&selected, &devices[1].0));
+        assert!(!same_identity(
+            &FakeIdentity {
+                id: 10,
+                is_default: true
+            },
+            &selected
+        ));
+    }
 
     #[test]
     fn watchdog_reports_a_stalled_microphone_once_and_recovers_after_callback() {
@@ -422,5 +531,41 @@ mod tests {
         stop.store(true, Ordering::Relaxed);
         monitor.thread().unpark();
         assert!(monitor.join().is_ok());
+    }
+
+    #[test]
+    fn failed_error_enqueue_is_retained_for_stop() {
+        let (sender, receiver) = sync_channel(1);
+        sender
+            .send(CaptureEvent::Error("fills queue".into()))
+            .unwrap();
+        let pending = PendingError::default();
+        report_error(&sender, &pending, "device disconnected".into());
+        let mut events: Vec<_> = receiver.try_iter().collect();
+        if let Some(message) = pending.take() {
+            events.push(CaptureEvent::Error(message));
+        }
+        assert_eq!(events.len(), 2);
+        assert!(
+            matches!(&events[1], CaptureEvent::Error(message) if message == "device disconnected")
+        );
+    }
+
+    #[test]
+    fn watchdog_queue_full_error_is_retained_without_clearing_report_state() {
+        let (sender, receiver) = sync_channel(1);
+        sender
+            .send(CaptureEvent::Error("fills queue".into()))
+            .unwrap();
+        let pending = PendingError::default();
+        let mut state = WatchdogState::default();
+        let message = state.check(3_001, 0, None, "AirPods", true).unwrap();
+        report_error(&sender, &pending, message);
+        assert!(state.stall_reported);
+        let _ = receiver.try_recv();
+        flush_pending_error(&sender, &pending);
+        assert!(
+            matches!(receiver.try_recv(), Ok(CaptureEvent::Error(message)) if message.contains("stopped delivering audio"))
+        );
     }
 }

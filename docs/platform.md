@@ -29,11 +29,15 @@ it. Reduce Motion freezes the rainbow. It never hides the system pointer or
 intercepts clicks. The current drawing uses native AppKit/CoreGraphics paths;
 no external UI toolkit is involved.
 
-The global **Control–Option–Space** shortcut uses Carbon's registered hotkey API:
-key-down starts dictation, key-up stops it. The panel button separately toggles
-hands-free recording.
-A conflicting shortcut produces an explicit startup error. It does not install a
-global keyboard event tap or collect unrelated keystrokes. Whole-word deletion is
+The global shortcut uses Carbon’s registered hotkey API. The default is
+**Control–Option–Space**. Users can choose Space or D with Control and Option,
+with or without Shift. By default, key-down starts dictation and key-up stops
+it. In hands-free mode, successive presses start and stop recording. Release
+rearms the shortcut so key repeats do not toggle recording.
+
+MicDrop checks the requested shortcut before releasing a working registration.
+Setup can test both modes without recording. MicDrop does not install a global
+keyboard event tap or collect unrelated keystrokes. Whole-word deletion is
 available through `delete_word`, which sends Option–Delete only to a freshly
 validated captured target through the “Delete previous word” menu command.
 
@@ -46,13 +50,40 @@ at the start of dictation, before processing. `inject_text` checks that the same
 app and same AX element still have focus at completion. When exposed by the app,
 the selected range and field value must also match the capture-start snapshot.
 
-Insertion first attempts the element's `AXSelectedText` setter. If the app does not
+For ChatGPT and Codex desktop composers, MicDrop keeps the draft in its panel
+until release. Some editors advertise a writable Accessibility selection even
+when a write leaves their internal document unchanged. MicDrop sends a single
+targeted Command–V after checking focus and the available draft and selection
+again. It never sends Return. A changed destination stops insertion.
+
+MicDrop can read plain or attributed text. If the editor only exposes a
+character count and a range query, MicDrop checks the count before and after
+reading and requires an exact UTF-16 length match. Some blank editors expose
+no text at all. Two consistent integer counts of zero with no conflicting
+value can establish that the original draft was empty. The editor still has
+to expose a single selection. MicDrop checks the entire draft and caret
+after insertion, even when the editor changes how it exposes the text.
+
+A slow editor can take several checks to show the pasted text and update
+the cursor. MicDrop waits for those updates without sending another paste.
+If the app or focused field changes, verification stops.
+
+The temporary clipboard item is marked transient, concealed and local to this
+Mac. MicDrop saves the existing representations before it writes, then attempts
+to restore them only if the clipboard is still under its control. A newer copy
+wins. If the prior contents cannot be saved safely, MicDrop leaves them alone
+and offers manual recovery.
+
+An unconfirmed paste may already have landed. Inspect the original field before
+using Copy or History. MicDrop keeps the transcript and disables automatic retry
+for that attempt. It does not try another insertion method after sending Paste.
+
+In other applications, insertion first attempts the element's `AXSelectedText` setter. If the app does not
 support that setter, single-line text is sent as Unicode CoreGraphics keyboard
 events. Every chunk rechecks the target. Events have no modifier flags and do not
 emit the Return key. The fallback refuses newlines, tabs, and control characters.
 Recognized terminal apps also reject multiline AX insertion. The transcript stays
-available for explicit Copy when safe insertion is unsupported. No clipboard
-replacement is used as an automatic insertion fallback.
+available for explicit Copy when safe insertion is unsupported.
 
 This cannot guarantee compatibility with every application. Password fields,
 inaccessible editors, read-only/custom controls, and multiline controls without a
@@ -85,10 +116,7 @@ System Settings → Privacy & Security to enable text insertion. Development CLI
 runs may inherit the launching terminal's microphone permission; use the bundle
 for the clearest permission identity.
 
-API key helpers use a local generic-password Keychain item under service
-`com.bombaylabs.micdrop.openai`, account `api-key`. The item is marked
-`AfterFirstUnlockThisDeviceOnly`, so it is not a cloud-sync mechanism. Key text is
-never included in native errors or bundle resources.
+`micdrop key clear` removes a credential saved by an earlier build. Dictation does not read Keychain credentials.
 
 ### Signing troubleshooting
 

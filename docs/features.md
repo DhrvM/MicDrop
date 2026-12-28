@@ -6,15 +6,15 @@ Implemented does not mean verified in every macOS app. The bundled smoke tests e
 
 | Requested feature | Current behavior |
 | --- | --- |
-| AI editing | Local cleanup on live previews; OpenAI Responses final cleanup on release, four levels, bounded responses, literal/duplication validation and timeout fallback |
-| Filler removal | Local conservative removal; retains meaningful “like”; LLM also handles prose |
+| Text editing | Local processing for live previews and final text. No API credentials required. |
+| Filler removal | Local conservative removal; retains meaningful “like” |
 | Backtracking | Draft-local `scratch that` and explicit `replace X with Y`; quoted source commands are protected |
 | Pause punctuation | Energy VAD, model punctuation, continued silence upgrades only controller-added punctuation; code/None and model punctuation are preserved |
 | Numbered lists | Explicit start/next point/end commands |
-| Personal dictionary | Searchable menu-bar editor backed by SQLite, promotion after three matching applied spoken/manual corrections; per-draft deduplication, discarded correction removal and Forget clearing |
+| Personal dictionary | Searchable local editor. Three matching spoken replacements suggest a rule for review. Accept to reuse it or dismiss to clear the suggestion. |
 | Manual hotwords | Actual Parakeet modified-beam decoder boosts plus whole-word replacement; up to 512 supported phrases |
 | Team dictionary/snippets/sync | Skipped as requested |
-| Snippets | Searchable menu-bar editor, exact verbal macro invocation; byte-preserved contents bypass LLM |
+| Snippets | Searchable menu-bar editor, exact verbal macro invocation; byte-preserved contents |
 | Context-aware style | Local bundle/window-title tone selection; title never leaves Mac |
 | Microphone changes | A three-second callback watchdog and periodic device checks stop capture on faults. Restart to use a changed input. |
 | Quiet speech | Bounded AGC and silence floor; environment calibration remains necessary |
@@ -23,16 +23,16 @@ Implemented does not mean verified in every macOS app. The bundled smoke tests e
 | 100+ languages | Not delivered: Parakeet has 25 languages; optional Whisper offers broader coverage |
 | Language detection | Native model automatic detection; no separate 1–2 second routing classifier |
 | Code-switching | Models can attempt it; no token-level language router or correctness guarantee |
-| 500 ms latency | Target, not an end-to-end guarantee; resident inference, bounded final-priority queue and latest-only queued previews; cleanup starts after release |
-| Coding/CLI syntax | App-specific LLM prompts, deterministic casing commands, no automatic Enter; terminal multiline requires copy |
-| Whitespace | Local transforms preserve code, API parser preserves returned whitespace, snippets remain literal |
+| 500 ms latency | Target, not an end-to-end guarantee; resident inference, bounded final-priority queue and latest-only queued previews |
+| Coding/CLI syntax | Deterministic casing commands, no automatic Enter; terminal multiline requires copy |
+| Whitespace | Local transforms preserve code, snippets remain literal |
 | Editor file tags | Spoken explicit file reference → @path in Cursor/Windsurf; file existence not resolved via AX |
 | Developer vocabulary | Local jargon spellings plus vocabulary/decoder bias; no custom acoustic fine-tuning |
 | Virtual microphone | Not implemented; no installed audio output driver |
 | Desktop meeting recording | Native system audio plus optional microphone, timestamp alignment, separate aligned source WAVs alongside the mix, CLI control |
 | Speakers | Real local neural diarization into anonymous labels; no speaker identity recognition |
 | Meeting summaries/action items | Local Ollama adapter, action evidence IDs/exact quotes validated against original spans; per-chunk transcript checkpoints with --output; requires separate model/runtime |
-| Cleanup levels | None/Light/Medium/High, conservative through polished; temperatures 0.0/0.1/0.2 |
+| Cleanup levels | None/Light/Medium/High, all local |
 | Failure recovery/retry | Durable delivery intent/outcomes prevent ambiguous replay; local WAV/JSON journal, startup notice, searchable history with copy, one-tap retry and saved-text Copy CLI |
 | Timer/bubble/opacity | Native notch panel and timer; click-through animated rainbow cursor halo; opacity slider and amplitude width are absent from the current UI |
 | Whole-word delete | Native Option-Delete through menu command; no global key-repeat acceleration hook |

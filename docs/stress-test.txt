@@ -1,36 +1,156 @@
 MicDrop Stress   /   Apple silicon   /   macOS 13.3 or later
 
 INSTALL
-1. Quit regular MicDrop first to use Control–Option–Space.
+1. If regular MicDrop uses Control–Option–Space, choose a different
+   shortcut for Stress or quit regular MicDrop to free those keys.
 2. Drag MicDrop Stress to Applications. Eject the disk image and open the
    installed copy. It runs in the menu bar. This is a local test build.
 3. In Permissions & Shortcut, click Allow Microphone and Allow Accessibility.
    Enable MicDrop Stress in System Settings. Both rows should say Allowed.
-4. With setup in front, hold and release the displayed shortcut to test it
-   without recording. Click Done and focus a disposable TextEdit document.
-   If regular MicDrop is open, use Control–Option–Shift–Space for Stress.
-   Quit regular MicDrop and click Retry Primary Shortcut to switch back.
+4. Click Test Shortcut. Keep setup in front and press and release the keys.
+   Check for confirmation. Click Done and focus a disposable TextEdit document.
+   If regular MicDrop is open, check the active shortcut in the menu.
+   If no shortcut is active, click Find Shortcut. Press and release the
+   keys shown in setup. This temporary choice keeps your saved preference.
    Reopen Permissions & Shortcut from the menu bar at any time.
 
 DICTATE
-Hold the shortcut shown in the menu while speaking. Release to finish. Try the
-menu-bar Start and Stop controls for hands-free use. This build includes
-Parakeet v3 and runs local dictation and cleanup without an OpenAI key.
+By default, hold the displayed shortcut and release to finish. In “Press to
+start and stop” mode, press once to start, release, then press again to stop.
+Check that the recording indicator goes away. This build includes
+Parakeet v3 and runs dictation and cleanup entirely on your Mac.
 Use synthetic sentences. Keep sensitive information out of test recordings.
 
 STRESS CHECKS
+• Click Test Shortcut, switch to TextEdit without closing setup and press
+  the shortcut. Setup should confirm the press and release. No recording
+  should start. Click Done, focus TextEdit and try a normal dictation.
+• Click Test Shortcut and close setup before pressing any keys. The next
+  press in TextEdit should start dictation. If you close setup while
+  holding the test keys, releasing them should have no effect.
+• Select another shortcut. Test it in setup, then close setup and dictate.
+  Reopen MicDrop Stress and check that the shortcut and mode are remembered.
+• In hands-free mode, hold the first press through several key repeats.
+  Check that recording continues after release and stops on the next press.
+  Switch back to Hold to dictate for the remaining release tests.
 • Repeat 100 holds, mixing quick taps, long pauses and rapid restarts.
   Check for lost releases, duplicate text or a microphone that stays active.
+• Hold the shortcut while the model is loading. If MicDrop says “Shortcut
+  received”, release the keys. Check that recording does not begin by
+  itself when loading finishes. Try a fresh hold once the app is ready.
+• In an unsent ChatGPT draft, finish a take and immediately tap the shortcut
+  during transcription or paste. Check for a single insertion, no delayed
+  recording and a working next hold. A press after completion starts a
+  new take normally.
+• Try releasing Option before Space, then try the reverse order. After
+  releasing all keys, check that recording ends once and the next hold works.
+  Repeat with Control–Option–D. Restore your preferred shortcut afterward.
+• In hold mode, start recording with the panel button. Press and release
+  the shortcut. Recording should continue until you click Stop or Cancel.
+  Then start with the shortcut, click Cancel while holding it, start a
+  new take from the panel and release the keys. The new take should continue.
 • Select text beside an emoji. Speak, cancel, then repeat and release.
   Check selection restoration and what happens after one Undo.
 • Move the caret, type or switch apps mid-sentence. Check both documents
   for unintended changes. Inspect the destination before using Copy.
 • Switch inputs and disconnect a Bluetooth mic mid-dictation. Check for a
   clear alert and try a new session. Retry can recover captured audio only.
+• If two microphones have the same name, use the system default. Switch
+  between them in Sound → Input during a long sentence. Expect capture
+  to stop. Check for a partial draft before retrying in an empty document.
+  Confirm the last few words you spoke before the switch appear only once.
 • Add a dictionary entry and a multiline snippet. Say “insert snippet”
   followed by its name. Check capitalization, whitespace and punctuation.
+• Save “office address” as “42 Maple Street”. In Notes, say “Meet me at
+  insert snippet office address finish snippet tomorrow.” Check that the
+  address appears only after stopping. Repeat with “What does insert
+  snippet office address finish snippet mean?” and check it stays literal.
 • Quit during a test dictation and relaunch. Search Dictation History and
   check for duplicate delivery. Repeat in Notes, a browser and your editor.
+
+LOCAL EDITS
+• Say “Start bullet list pack socks next bullet bring water end list.”
+  Check for two bullets. Repeat with a pause after each command. Say
+  “The guide says start bullet list before adding items.” That sentence
+  should stay intact.
+• With dictation idle, choose Local Cleanup in the menu bar. Start with
+  Medium. Switch to High and say “Um, could you check the report?”
+  Look for a capital C after the hesitation disappears. Try “Um, she have
+  two meetings.” High should produce “She has two meetings.” Then try
+  “We, we has time.” Check for “We have time.”
+• In High, say “Meet at three thirty PM. Actually four fifteen PM.”
+  Check that only 4:15 PM remains. Then say “We close at five PM.
+  Actually six PM is when the doors lock.” Both times should remain.
+• Say “Schedule a meeting for three thirty PM, actually four fifteen PM.”
+  Expect “Schedule a meeting for 4:15 PM.” Repeat with “The guide says”
+  at the start. This time both times should remain.
+• In TextEdit, say “Call me by two thirty PM. Actually three fifteen PM.”
+  Pause after “actually” and after “three”. The first time should remain
+  until the new time is complete. Check for a single 3:15 PM when you stop.
+• Confirm that the cleanup setting stays fixed during recording. Quit and
+  relaunch to check that your choice survived. Restore your preferred level.
+• In TextEdit, try “Meet on Tuesday, no, I mean Wednesday.” Check that
+  “Meet on” survives and only Wednesday remains.
+• With Medium or High, say “The meeting is Monday, no, I mean Wednesday,
+  no, I mean Friday.” Expect “The meeting is Friday.” Pause after the first
+  correction and check the final draft again.
+• Try “Meet on Tuesday, sorry, I mean Wednesday.” Then try “We need 10,
+  make that 12 chairs.” Check the new date and quantity. Say “We can make
+  that decision in June.” The whole sentence should stay intact.
+• Pause after “Call Emma.” Then say “No, I mean Alice tomorrow.”
+  Check for “Call Alice tomorrow.” Try a dollar amount and check the digits.
+• With Medium or High, say “Move it to March 12, no, I mean April 15.”
+  Check that only April 15 remains. Then try “Meet at 3 PM, no, I mean
+  4 PM.” Pause before the second “PM” and check the final time on release.
+• With High, say “Meet Monday at three PM.” Pause, then add “Actually,
+  make that Wednesday at four PM.” Check for “Meet Wednesday at 4 PM.”
+  Repeat without saying the last “PM”. Check that the original time
+  survives the incomplete correction. Try “Meet Monday at three PM and
+  Wednesday at four PM.” Both appointments should remain.
+• Try “Move it to February 12, no, I mean 31.” Check that MicDrop leaves
+  both parts for review instead of silently changing the date to February 31.
+• Compare “Um. We should go.” with “The word um is a filler.”
+  The second sentence should keep the word if the recognizer heard it.
+• Say “We should we should go.” Medium and High should keep one “We should”.
+  Then try “very very good” and check that the emphasis survives.
+• Say “Hello insert comma Sam insert period” and check for “Hello, Sam.”
+• Try “First insert new paragraph Second” and check for a blank line.
+• Say “The meeting insert open parenthesis tomorrow insert close parenthesis
+  is confirmed.” Check that only tomorrow is inside parentheses.
+• Say “Keep this. Insert open quote scratch that insert close quote.”
+  Check that both “Keep this” and “scratch that” survive. Repeat with an
+  unfinished quote. The command inside it should never delete the draft.
+• Say “We need a plan insert em dash today.” Look for a single long dash.
+• Say “The trial period ends today.” The word “period” should stay intact.
+• In an empty code editor, say “Pascal case order history end name” and
+  “Kebab case order history end name” in separate dictations. Expect
+  OrderHistory and order-history. Check for stray sentence punctuation.
+• Repeat offline with Wi-Fi off. Compare the recognized words in History
+  with the intended edit before reporting a suspected command failure.
+
+REVIEW A CORRECTION
+• In a single hold, say “Meet on Monday. Change the last word to Friday.”
+  Expect “Meet on Friday.” Then try “We should leave. Replace the last
+  word with stay.” Expect “We should stay.”
+• Say “How do I change the last word to Tuesday?” Check that the full
+  question survives. Try “The guide says replace the last word with Friday.”
+• Say “Call Sarah. Replace Sarah with Sarah.” If both spellings match and
+  insertion is confirmed, look for a spelling tip. Start a new dictation
+  and check that the tip disappears.
+• In a disposable document, say “Please call Sarah. Replace the last word
+  with spelled S A R A.” Expect “Please call Sara.” Try “Email John, replace
+  last word with letters Juliet Oscar November.” Expect “Email Jon.”
+  These edits should never create dictionary suggestions.
+• Use a disposable TextEdit document. In three separate dictations say
+  “Call Sarah. Replace Sarah with spelled S A R A.” Check for “Call Sara.”
+  Each dictation must have a verified insertion to count.
+• Open Dictionary Suggestions in the menu bar. Review the spoken phrase
+  and proposed spelling. Dismiss clears the suggestion. Add to Dictionary
+  makes it available to future dictations, including in other apps.
+• Only accept a test mapping if you want it applied. To undo an acceptance,
+  open Dictionary and remove the test entry. Leave existing entries alone.
+• Say “Book a room for Monday, replace Monday with Friday, scratch that.”
+  Check that the sentence disappears and no rule is suggested for Monday.
 
 REPORT
 Record app name and version, microphone, action, expected result, actual
@@ -43,13 +163,51 @@ TEST DATA
 Finder > Go > Go to Folder
 ~/Library/Application Support/MicDrop Stress/
 
-This profile is separate from regular MicDrop. Transcripts and interrupted
-audio persist locally. Successful audio is removed by default. To uninstall,
+This profile is separate from regular MicDrop. Transcripts, interrupted
+audio and correction observations persist locally. Successful audio is
+removed by default. To uninstall,
 quit the test app and move it to Trash. Keep the profile until you are done
 reviewing test results. Removing the profile permanently discards that history.
 
 CHATGPT DESKTOP
-The desktop composer receives one paste on release. The draft stays out
-of the field while you speak. MicDrop temporarily uses the clipboard and
-restores it unless another copy has taken its place. It never presses Return.
-If verification fails, inspect the draft before copying from History.
+Start with a blank, unsent draft. Say “First test” and release. Wait for
+the notch to finish, then check for one copy of the text and a cursor at
+the end. Use Undo once. Repeat with “First line insert new line second
+line” and check that both lines stay in the draft. Never press Return.
+
+Repeat in a fresh draft with “Café in Montréal”. Check that the text
+remains after a second and the cursor is at the end. If the notch asks
+you to check the field, look for the text before using Copy. Report the
+notch title and whether the words appeared once, twice or disappeared.
+
+In an unsent draft, type “Meet 🍎 on Monday” and select “Monday”. Hold the
+shortcut, say “Friday” and release. Check that the selection changed once,
+the emoji survived and nothing was sent. Try Undo. Repeat while switching
+apps before release and check that neither field was changed.
+
+If the editor reports placeholder text as its draft, MicDrop needs two
+matching zero character counts to treat the placeholder as empty. If the
+editor hides its selection range, MicDrop can recover a unique selected
+phrase. When the draft or cursor is ambiguous, check the field before
+using Copy. Do not retry a paste that might already have landed.
+
+If recording stays active after releasing the shortcut, hover over the
+notch and choose Stop to finish or Cancel to discard the current insertion.
+Let go of all keys, then retry with a fresh hold.
+
+MicDrop keeps the draft in its panel until release. It uses the clipboard
+for one targeted paste and tries to restore it unless you copied something
+else. If you see “Check the cursor”, the text matched. Click where you want
+to keep typing. If the draft looks unchanged, check for a delayed paste.
+If the words are missing, click Copy, focus the draft and press ⌘V. For a
+partial paste, open History and copy only the missing words.
+
+UNSENT DRAFTS · 0.1.27
+Try Chrome, Slack, Outlook, Grok Bot and ChatGPT. Use an empty draft with
+no recipients. MicDrop temporarily uses your clipboard to paste on release.
+Dictate “The notebook is blue.” Release, wait for the text, then dictate
+“The table is green.” Check for one space between sentences. Undo once.
+Select “Monday” in “Meet 🍎 on Monday at 3 PM.” and dictate “Friday”.
+Expect “Meet 🍎 on Friday at 3 PM.” Nothing should be sent.
+Try switching fields before release. Neither field should change.
+Click the MicDrop menu bar icon to see your level beside Local Cleanup.

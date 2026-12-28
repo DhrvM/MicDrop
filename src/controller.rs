@@ -9,12 +9,10 @@ use micdrop_audio::{
     Segmenter, VadConfig,
 };
 use micdrop_platform::{self as platform, TargetSnapshot, UiPhase, UiUpdate, UserAction};
-use micdrop_text::{
-    AppContext, CleanupLevel, EditOutcome, OpenAiConfig, OpenAiEditor, Store, TextEngine,
-};
+use micdrop_text::{AppContext, CleanupLevel, Store, TextEngine};
 use std::{
-    collections::HashMap,
-    path::PathBuf,
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
     sync::{
         mpsc::{self, Receiver, Sender},
         Arc,
@@ -33,6 +31,37 @@ pub fn level(config: &Config) -> CleanupLevel {
     }
 }
 
+fn cleanup_ui_value(config: &Config) -> i32 {
+    match config.cleanup.as_str() {
+        "none" => 1,
+        "light" => 2,
+        "medium" => 3,
+        "high" => 4,
+        _ => 3,
+    }
+}
+
+fn cleanup_name_from_ui(value: i32) -> Option<&'static str> {
+    match value {
+        1 => Some("none"),
+        2 => Some("light"),
+        3 => Some("medium"),
+        4 => Some("high"),
+        _ => None,
+    }
+}
+
+fn persist_cleanup_level(config: &mut Config, path: &Path, value: i32) -> Result<()> {
+    let name = cleanup_name_from_ui(value).context("Cleanup menu sent an invalid level")?;
+    let mut persisted = Config::load(path).context("Could not load saved configuration")?;
+    persisted.cleanup = name.to_owned();
+    persisted
+        .save(path)
+        .context("Could not save the cleanup setting")?;
+    config.cleanup = name.to_owned();
+    Ok(())
+}
+
 pub fn recognizer_options(config: &Config) -> RecognizerOptions {
     RecognizerOptions {
         model_dir: config.model_dir.clone(),
@@ -46,53 +75,10 @@ pub fn recognizer_options(config: &Config) -> RecognizerOptions {
     }
 }
 
-pub fn api_key() -> Option<String> {
-    if config::stress_model().is_some() {
-        return None;
-    }
-    std::env::var("OPENAI_API_KEY")
-        .ok()
-        .and_then(|value| crate::config::configured_api_key(&value))
-        .or_else(|| {
-            platform::keychain_get_api_key()
-                .ok()
-                .flatten()
-                .and_then(|value| crate::config::configured_api_key(&value))
-        })
-}
-
-pub fn editor(config: &Config) -> Option<OpenAiEditor> {
-    api_key().and_then(|key| {
-        OpenAiEditor::new(
-            key,
-            OpenAiConfig {
-                model: config.openai_model.clone(),
-                timeout_ms: config.cleanup_timeout_ms,
-                ..Default::default()
-            },
-        )
-        .ok()
-    })
-}
-
 pub fn engine(store: &Store) -> Result<TextEngine> {
     Ok(TextEngine::new(store.vocabulary()?, store.snippets()?))
 }
 
-#[derive(Clone)]
-struct EditJob {
-    generation: u64,
-    revision: u64,
-    text: String,
-    protected: bool,
-    context: AppContext,
-}
-struct Edited {
-    generation: u64,
-    revision: u64,
-    outcome: EditOutcome,
-    millis: u64,
-}
 struct Work {
     generation: u64,
     segment_id: u64,
@@ -100,6 +86,7 @@ struct Work {
     pause_ms: u64,
     hotwords: Vec<String>,
     preview_revision: Option<u64>,
+    clock_review: bool,
 }
 enum SttEvent {
     Ready,
@@ -123,12 +110,17 @@ struct Session {
     raw: String,
     pending: usize,
     revision: u64,
-    edited: Option<Edited>,
+    edited: Option<String>,
+    snippet_expanded: bool,
+    unchanged_replacement: bool,
+    cleanup_ms: u64,
     started: Instant,
     stopped: bool,
     is_retry: bool,
+    started_by_hold: bool,
     retry_source: Option<String>,
     hotwords: Vec<String>,
+    clock_review: bool,
     preview_pending: bool,
     last_preview: Instant,
     stop_requested: Option<Instant>,
@@ -137,6 +129,14 @@ struct Session {
     pause_by_segment: HashMap<u64, u32>,
     last_segment_id: Option<u64>,
     auto_pause_segment: Option<u64>,
+}
+
+fn should_stop_for_action(action: UserAction, session_started_by_hold: Option<bool>) -> bool {
+    match action {
+        UserAction::Toggle => session_started_by_hold.is_some(),
+        UserAction::Stop => session_started_by_hold == Some(true),
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,32 +168,175 @@ fn final_write(live: LiveState, text: &str) -> FinalWrite {
     }
 }
 
+fn should_observe_spoken_corrections(
+    is_retry: bool,
+    snippet_expanded: bool,
+    context: &AppContext,
+    write: FinalWrite,
+    text: &str,
+    delivery_state: Option<recovery::DeliveryState>,
+) -> bool {
+    !is_retry
+        && !snippet_expanded
+        && !text.is_empty()
+        && !context.preserves_whitespace()
+        && matches!(write, FinalWrite::ReplaceLive | FinalWrite::InjectFinal)
+        && delivery_state == Some(recovery::DeliveryState::Verified)
+}
+
+fn spoken_correction_observations(raw: &str) -> Vec<(String, String)> {
+    let corrections = micdrop_text::extract_corrections(raw);
+    let mut by_key: HashMap<String, (String, String)> = HashMap::new();
+    let mut conflicts = HashSet::new();
+    let mut source_keys = HashSet::new();
+    let mut normalized_pairs = Vec::new();
+
+    for (spoken, corrected) in corrections {
+        let key = spoken.trim().to_lowercase();
+        let target_key = corrected.trim().to_lowercase();
+        if key.is_empty() || target_key.is_empty() || spoken.trim() == corrected.trim() {
+            continue;
+        }
+        source_keys.insert(key.clone());
+        normalized_pairs.push((key.clone(), target_key));
+        if let Some((_, existing)) = by_key.get(&key) {
+            if existing.trim() != corrected.trim() {
+                conflicts.insert(key);
+            }
+        } else {
+            by_key.insert(key, (spoken, corrected));
+        }
+    }
+
+    // Skip chains because their intermediate values are parser edits, not a
+    // stable dictionary choice. Case-only corrections remain valid self-maps.
+    let mut chained = HashSet::new();
+    for (key, target) in normalized_pairs {
+        if key != target && source_keys.contains(&target) {
+            chained.insert(key);
+            chained.insert(target);
+        }
+    }
+
+    by_key
+        .into_iter()
+        .filter(|(key, _)| !conflicts.contains(key) && !chained.contains(key))
+        .map(|(_, pair)| pair)
+        .collect()
+}
+
 fn live_status() -> String {
     "Dictating in the focused field…".into()
 }
 
-const SPEAKING_RMS_THRESHOLD: f32 = 0.012;
-const SUCCESS_PHASE_DURATION: Duration = Duration::from_millis(750);
+fn publishable_preview(processed: &micdrop_text::ProcessedText) -> Option<&str> {
+    (!processed.snippet_expanded && !processed.text.is_empty()).then_some(processed.text.as_str())
+}
 
-fn cleanup_notice(reason: &str) -> &'static str {
-    match reason {
-        "OpenAI cleanup returned HTTP 401" | "OpenAI cleanup returned HTTP 403" => {
-            "AI cleanup denied. Check your OpenAI key and project access."
-        }
-        "OpenAI cleanup returned HTTP 429" => {
-            "AI cleanup limit reached. Check your quota or try later."
-        }
-        "OpenAI cleanup deadline exceeded" => "AI cleanup timed out. Local edits kept.",
-        "OpenAI cleanup connection failed" => "AI cleanup offline. Check your connection.",
-        "OpenAI key is not configured; used local cleanup" => {
-            "To enable AI cleanup, set your OpenAI key with micdrop key set."
-        }
-        _ => "AI cleanup unavailable. Local edits kept.",
+/// Context is sampled from the session's frozen AX target. Always apply it to
+/// a fresh TextEngine result, never to the previous preview or journal value.
+/// Snippets and code/terminal text carry deliberate bytes and bypass rewriting.
+fn apply_contextual_dictation(
+    target: &TargetSnapshot,
+    processed: &mut micdrop_text::ProcessedText,
+    context: &AppContext,
+) {
+    if !should_contextualize(&processed.text, processed.snippet_expanded, context) {
+        return;
+    }
+    if let Some(contextual) = platform::contextual_dictation(target, &processed.text) {
+        processed.text = contextual;
     }
 }
 
+fn should_contextualize(text: &str, snippet_expanded: bool, context: &AppContext) -> bool {
+    !snippet_expanded && !text.is_empty() && !context.preserves_whitespace()
+}
+
+const SPEAKING_RMS_THRESHOLD: f32 = 0.012;
+const SUCCESS_PHASE_DURATION: Duration = Duration::from_millis(750);
+const SUCCESS_HINT_DURATION: Duration = Duration::from_secs(4);
+const ACTION_HINT_DURATION: Duration = Duration::from_secs(3);
+
+#[derive(Clone)]
+struct ActionHint {
+    until: Instant,
+}
+
+fn ignored_press_notice(phase: UiPhase) -> platform::Notice {
+    let body = match phase {
+        UiPhase::Loading => {
+            "The speech model is loading. No recording started. Try again when ready."
+        }
+        UiPhase::Transcribing | UiPhase::Cleaning => {
+            "Still finishing the last take. No new recording started."
+        }
+        _ => "Ready now. Press the shortcut again to dictate.",
+    };
+    platform::Notice {
+        title: "Shortcut received".into(),
+        body: body.into(),
+        actions: 0,
+    }
+}
+
+fn presentation_update(state: &UiUpdate, hint: Option<&ActionHint>, now: Instant) -> UiUpdate {
+    let mut outgoing = state.clone();
+    if state.error.is_none()
+        && !state.recording
+        && !matches!(
+            state.phase,
+            UiPhase::Success | UiPhase::LocalSuccess | UiPhase::Copied
+        )
+        && hint.is_some_and(|hint| now < hint.until)
+    {
+        outgoing.error = Some(ignored_press_notice(state.phase));
+        outgoing.phase = UiPhase::Error;
+    }
+    outgoing
+}
+
+fn should_hint_ignored_press(
+    action: &UserAction,
+    ready: bool,
+    session_stopped: Option<bool>,
+) -> bool {
+    if !matches!(action, UserAction::Start | UserAction::Toggle) {
+        return false;
+    }
+    if !ready {
+        return true;
+    }
+    session_stopped.unwrap_or_default()
+}
+
+fn is_stale_shortcut_press(
+    action: &UserAction,
+    pressed_at: Option<Instant>,
+    cutoff: Option<Instant>,
+) -> bool {
+    matches!(action, UserAction::Start | UserAction::Toggle)
+        && pressed_at
+            .zip(cutoff)
+            .is_some_and(|(pressed, cutoff)| pressed <= cutoff)
+}
+
+fn is_new_take_action(action: &UserAction, ready: bool, session_exists: bool) -> bool {
+    matches!(
+        action,
+        UserAction::Toggle | UserAction::Start | UserAction::Retry
+    ) && ready
+        && !session_exists
+}
+
 fn ui_phase(state: &UiUpdate, ready: bool, cleaning: bool, success: Option<UiPhase>) -> UiPhase {
-    if state.error.is_some() {
+    if state
+        .error
+        .as_ref()
+        .is_some_and(notice::is_unchanged_replacement_hint)
+    {
+        success.unwrap_or(UiPhase::Success)
+    } else if state.error.is_some() {
         UiPhase::Error
     } else if state.recording {
         if state.rms >= SPEAKING_RMS_THRESHOLD {
@@ -212,6 +355,14 @@ fn ui_phase(state: &UiUpdate, ready: bool, cleaning: bool, success: Option<UiPha
     } else {
         success.unwrap_or(UiPhase::Idle)
     }
+}
+
+fn should_show_unchanged_replacement_hint(
+    unchanged_replacement: bool,
+    verified_original_delivery: bool,
+    had_error: bool,
+) -> bool {
+    unchanged_replacement && verified_original_delivery && !had_error
 }
 
 pub fn launch(config: Config, config_path: PathBuf) -> Result<()> {
@@ -270,7 +421,13 @@ fn start_stt(
                             Recognizer::load_with_hotwords(options.clone(), &work.hotwords)?;
                         current_hotwords = work.hotwords;
                     }
-                    recognizer.transcribe(&work.samples)
+                    let original = recognizer.transcribe(&work.samples)?;
+                    Ok(crate::clock_review::review(
+                        original,
+                        &work.samples,
+                        work.clock_review && work.preview_revision.is_none(),
+                        |samples| recognizer.transcribe(samples),
+                    ))
                 })();
                 if result_tx
                     .send(SttEvent::Text {
@@ -288,46 +445,6 @@ fn start_stt(
         })
         .expect("create STT worker");
     (work_queue, result_rx)
-}
-
-fn start_editor(
-    config: &Config,
-) -> (
-    tokio::sync::watch::Sender<Option<EditJob>>,
-    Receiver<Edited>,
-) {
-    let remote = editor(config);
-    let cleanup_level = level(config);
-    let (tx, mut rx) = tokio::sync::watch::channel::<Option<EditJob>>(None);
-    let (result_tx, result_rx) = mpsc::channel();
-    std::thread::Builder::new().name("micdrop-cleanup".into()).spawn(move || {
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("cleanup runtime");
-        runtime.block_on(async move {
-            while rx.changed().await.is_ok() {
-                loop {
-                    let Some(job) = rx.borrow_and_update().clone() else { break; };
-                    let started = Instant::now();
-                    let future = async {
-                        if job.protected || cleanup_level == CleanupLevel::None || job.text.trim().is_empty() {
-                            EditOutcome { text: job.text.clone(), used_llm: false, fallback_reason: None, elapsed_ms: 0 }
-                        } else if let Some(ref editor) = remote {
-                            editor.cleanup(&job.text, cleanup_level, &job.context).await
-                        } else {
-                            EditOutcome { text: job.text.clone(), used_llm: false, fallback_reason: config::stress_model().is_none().then(|| "OpenAI key is not configured; used local cleanup".into()), elapsed_ms: 0 }
-                        }
-                    };
-                    tokio::select! {
-                        outcome = future => {
-                            let _ = result_tx.send(Edited { generation: job.generation, revision: job.revision, outcome, millis: started.elapsed().as_millis() as u64 });
-                            break;
-                        }
-                        changed = rx.changed() => { if changed.is_err() { return; } }
-                    }
-                }
-            }
-        });
-    }).expect("create cleanup worker");
-    (tx, result_rx)
 }
 
 fn queue_segment(
@@ -348,6 +465,7 @@ fn queue_segment(
             pause_ms,
             hotwords: session.hotwords.clone(),
             preview_revision: None,
+            clock_review: session.clock_review,
         },
         weight,
     );
@@ -384,11 +502,23 @@ fn stop_session(
     session.stop_requested.get_or_insert_with(Instant::now);
     jobs.drop_preview();
     let mut capture_error = None;
+    let mut queue_failed = false;
     if let Some(microphone) = session.microphone.take() {
-        for event in microphone.stop() {
+        let events = microphone.stop();
+        for event in &events {
+            if let CaptureEvent::Frame(frame) = event {
+                session
+                    .journal
+                    .append_audio(&frame.samples)
+                    .context("Audio recovery write failed while appending captured audio")?;
+            }
+        }
+        for event in events {
             match event {
                 CaptureEvent::Frame(frame) => {
-                    session.journal.append_audio(&frame.samples)?;
+                    if queue_failed {
+                        continue;
+                    }
                     for event in session.segmenter.push_events(&frame.samples) {
                         match event {
                             SegmentEvent::Utterance(utterance) => {
@@ -402,46 +532,82 @@ fn stop_session(
                                     utterance.samples,
                                     utterance.pause_ms as u64,
                                 ) {
-                                    anyhow::bail!(
+                                    queue_failed = true;
+                                    capture_error.get_or_insert_with(|| {
                                         "Speech work queue is full; recording saved for retry"
-                                    );
+                                            .into()
+                                    });
+                                    break;
                                 }
                             }
                             SegmentEvent::Silence {
                                 segment_id,
                                 duration_ms,
                             } => {
-                                update_segment_pause(session, segment_id, duration_ms)?;
+                                update_segment_pause(session, segment_id, duration_ms).context(
+                                    "Audio recovery write failed while updating recovery metadata",
+                                )?;
                             }
                         }
                     }
                 }
                 CaptureEvent::Error(error) => {
-                    capture_error = Some(error);
+                    capture_error.get_or_insert(error);
+                    queue_failed = true;
                 }
                 CaptureEvent::Overflow(count) => {
-                    capture_error = Some(format!(
-                        "Microphone lost {count} samples; recording saved for retry"
-                    ));
+                    capture_error.get_or_insert_with(|| {
+                        format!("Microphone lost {count} samples; recording saved for retry")
+                    });
+                    queue_failed = true;
                 }
             }
         }
     }
-    if let Some(tail) = session.segmenter.flush() {
-        if !queue_segment(
-            session,
-            jobs,
-            tail.segment_id,
-            tail.samples,
-            tail.pause_ms as u64,
-        ) {
-            anyhow::bail!("Speech work queue is full; recording saved for retry");
+    if !queue_failed {
+        if let Some(tail) = session.segmenter.flush() {
+            if !queue_segment(
+                session,
+                jobs,
+                tail.segment_id,
+                tail.samples,
+                tail.pause_ms as u64,
+            ) {
+                capture_error.get_or_insert_with(|| {
+                    "Speech work queue is full; recording saved for retry".into()
+                });
+            }
         }
     }
     session.stopped = true;
-    session.journal.stop()?;
+    session
+        .journal
+        .stop()
+        .context("Audio recovery write failed while closing the journal")?;
     if let Some(error) = capture_error {
         anyhow::bail!(error);
+    }
+    Ok(())
+}
+
+/// Stop capture after a fault and append every frame already buffered by the
+/// microphone. This path deliberately does not segment or enqueue speech work.
+fn drain_capture_to_recovery(session: &mut Session) -> Result<()> {
+    if let Some(microphone) = session.microphone.take() {
+        append_frames_to_recovery(&mut session.journal, microphone.stop())?;
+    }
+    session.stopped = true;
+    Ok(())
+}
+
+fn append_frames_to_recovery(
+    journal: &mut Journal,
+    events: impl IntoIterator<Item = CaptureEvent>,
+) -> Result<()> {
+    for event in events {
+        if let CaptureEvent::Frame(frame) = event {
+            journal.append_audio(&frame.samples)?;
+        }
     }
     Ok(())
 }
@@ -474,11 +640,11 @@ fn control(
     let store = Store::open(data.join("dictionary.sqlite"))?;
     let mut text_engine = engine(&store)?;
     let (work_queue, stt_rx) = start_stt(&config, hotwords(&store, &config)?);
-    let (edit_tx, edit_rx) = start_editor(&config);
     let mut state = UiUpdate {
         phase: UiPhase::Loading,
         busy: true,
         opacity: Some(config.overlay_opacity),
+        cleanup_level: Some(cleanup_ui_value(&config)),
         transcript: Some("Loading local speech model…".into()),
         ..Default::default()
     };
@@ -493,6 +659,8 @@ fn control(
         .unwrap_or_default();
     let mut last_ui = Instant::now();
     let mut success_until = None;
+    let mut action_hint: Option<ActionHint> = None;
+    let mut completed_take_cutoff: Option<Instant> = None;
     let mut prompted_for_accessibility = false;
     let mut last_permission_check = Instant::now();
     loop {
@@ -509,11 +677,39 @@ fn control(
                 if state.error.as_ref() == Some(&notice::describe(ACCESSIBILITY_GUIDANCE)) {
                     state.error = None;
                     state.transcript =
-                        Some("Accessibility ready. Focus a text field and hold ⌃⌥Space.".into());
+                        Some("Accessibility ready. Focus a text field to dictate.".into());
                 }
             }
         }
-        while let Ok(action) = actions.try_recv() {
+        while let Ok(queued_action) = actions.try_recv() {
+            let (action, pressed_at) = queued_action.into_timed_action();
+            let finishing_press =
+                is_stale_shortcut_press(&action, pressed_at, completed_take_cutoff);
+            if finishing_press {
+                action_hint = Some(ActionHint {
+                    until: Instant::now() + ACTION_HINT_DURATION,
+                });
+                continue;
+            }
+            if should_hint_ignored_press(
+                &action,
+                ready,
+                session.as_ref().map(|active| active.stopped),
+            ) {
+                action_hint = Some(ActionHint {
+                    until: Instant::now() + ACTION_HINT_DURATION,
+                });
+            } else if matches!(action, UserAction::Cancel)
+                || is_new_take_action(&action, ready, session.is_some())
+                || matches!(action, UserAction::Toggle | UserAction::Stop)
+                    && should_stop_for_action(
+                        action.clone(),
+                        session.as_ref().map(|active| active.started_by_hold),
+                    )
+                    && session.as_ref().is_some_and(|active| !active.stopped)
+            {
+                action_hint = None;
+            }
             match action {
                 UserAction::Quit => {
                     if let Some(mut active) = session.take() {
@@ -542,7 +738,6 @@ fn control(
                     };
                     let _ = stop_session(&mut active, &work_queue);
                     work_queue.stop(active.generation);
-                    let _ = edit_tx.send(None);
                     let mut unsafe_to_retry = active.live == LiveState::Blocked;
                     if active.live == LiveState::Active {
                         if platform::cancel_live_text(&active.target).is_err() {
@@ -569,7 +764,7 @@ fn control(
                     } else {
                         platform::Notice {
                             title: "Dictation cancelled".into(),
-                            body: "Hold the shortcut to start a new dictation.".into(),
+                            body: "Use the selected shortcut to start another dictation.".into(),
                             actions: 0,
                         }
                     });
@@ -604,6 +799,27 @@ fn control(
                     }
                     state.opacity = Some(config.overlay_opacity);
                 }
+                UserAction::SetCleanupLevel(value) => {
+                    if !ready || session.is_some() || state.busy || state.recording {
+                        continue;
+                    }
+                    if persist_cleanup_level(&mut config, &config_path, value).is_err() {
+                        state.error = Some(platform::Notice {
+                            title: "Cleanup setting not saved".into(),
+                            body: "Check that config.toml is valid and writable. The previous setting remains active.".into(),
+                            actions: 0,
+                        });
+                    } else {
+                        if state
+                            .error
+                            .as_ref()
+                            .is_some_and(|notice| notice.title == "Cleanup setting not saved")
+                        {
+                            state.error = None;
+                        }
+                        state.cleanup_level = Some(value);
+                    }
+                }
                 UserAction::DeleteWord => {
                     if let Err(error) =
                         platform::snapshot_focus().and_then(|target| platform::delete_word(&target))
@@ -611,7 +827,12 @@ fn control(
                         state.error = Some(notice::describe(&error.to_string()));
                     }
                 }
-                UserAction::Toggle | UserAction::Stop if session.is_some() => {
+                action @ (UserAction::Toggle | UserAction::Stop)
+                    if should_stop_for_action(
+                        action.clone(),
+                        session.as_ref().map(|active| active.started_by_hold),
+                    ) =>
+                {
                     if let Some(active) = session.as_mut().filter(|s| !s.stopped) {
                         if let Err(error) = stop_session(active, &work_queue) {
                             failure = Some(error.to_string());
@@ -669,6 +890,12 @@ fn control(
                                 whisper_mode: config.whisper_mode,
                             })?)
                         };
+                        let clock_review = crate::clock_review::enabled(
+                            &config.backend,
+                            &config.cleanup,
+                            &context,
+                            true,
+                        );
                         let mut active = Session {
                             generation,
                             microphone,
@@ -680,11 +907,16 @@ fn control(
                             pending: 0,
                             revision: 0,
                             edited: None,
+                            snippet_expanded: false,
+                            unchanged_replacement: false,
+                            cleanup_ms: 0,
                             started: Instant::now(),
                             stopped: false,
                             is_retry: retry,
+                            started_by_hold: matches!(action, UserAction::Start),
                             retry_source: retry_audio.as_ref().map(|(id, _)| id.clone()),
                             hotwords: hotwords(&store, &config)?,
+                            clock_review,
                             preview_pending: false,
                             last_preview: Instant::now(),
                             stop_requested: None,
@@ -738,6 +970,7 @@ fn control(
                                 recording: !active.stopped,
                                 busy: active.stopped,
                                 opacity: Some(config.overlay_opacity),
+                                cleanup_level: Some(cleanup_ui_value(&config)),
                                 transcript: Some(String::new()),
                                 ..Default::default()
                             };
@@ -759,7 +992,8 @@ fn control(
                 .as_ref()
                 .map(|mic| mic.receiver().try_iter().take(64).collect())
                 .unwrap_or_default();
-            for event in events {
+            let mut events = events.into_iter();
+            while let Some(event) = events.next() {
                 match event {
                     CaptureEvent::Frame(frame) => {
                         state.rms = frame.rms;
@@ -799,7 +1033,9 @@ fn control(
                                     if let Err(error) =
                                         update_segment_pause(active, segment_id, duration_ms)
                                     {
-                                        failure = Some(error.to_string());
+                                        failure = Some(format!(
+                                            "Audio recovery write failed while updating recovery metadata: {error:#}"
+                                        ));
                                         break;
                                     }
                                 }
@@ -811,9 +1047,18 @@ fn control(
                     }
                     CaptureEvent::Overflow(count) => {
                         failure = Some(format!(
-                            "Microphone overflow ({count} frames); recording saved for retry"
+                            "Microphone lost {count} samples; recording saved for retry"
                         ));
                     }
+                }
+                if failure.is_some() {
+                    if let Err(error) = append_frames_to_recovery(&mut active.journal, events) {
+                        failure = Some(format!(
+                            "{}; Audio recovery write failed: {error:#}",
+                            failure.as_deref().unwrap_or("Capture failed")
+                        ));
+                    }
+                    break;
                 }
             }
             state.elapsed_seconds = if active.stopped {
@@ -821,7 +1066,9 @@ fn control(
             } else {
                 active.started.elapsed().as_secs_f64()
             };
-            if !active.stopped && active.started.elapsed().as_secs() >= config.max_recording_seconds
+            if failure.is_none()
+                && !active.stopped
+                && active.started.elapsed().as_secs() >= config.max_recording_seconds
             {
                 if let Err(error) = stop_session(active, &work_queue) {
                     failure = Some(error.to_string());
@@ -829,7 +1076,8 @@ fn control(
                 state.recording = false;
                 state.busy = true;
             }
-            if !active.stopped
+            if failure.is_none()
+                && !active.stopped
                 && active.pending == 0
                 && active.last_preview.elapsed() >= Duration::from_millis(700)
             {
@@ -841,6 +1089,7 @@ fn control(
                         pause_ms: 0,
                         hotwords: active.hotwords.clone(),
                         preview_revision: Some(active.revision),
+                        clock_review: false,
                     };
                     let weight = work.samples.len();
                     if work_queue.replace_preview(active.generation, work, weight) {
@@ -851,12 +1100,15 @@ fn control(
             }
         }
 
-        while let Ok(event) = stt_rx.try_recv() {
+        while failure.is_none() {
+            let Ok(event) = stt_rx.try_recv() else {
+                break;
+            };
             match event {
                 SttEvent::Ready => {
                     ready = true;
                     state.busy = false;
-                    state.transcript = Some("Hold ⌃⌥Space to dictate; release to finish".into());
+                    state.transcript = Some("Ready to dictate".into());
                     let saved = recovery::list(&recovery_dir)?;
                     // An old failed paste in History is not a new incident.
                     // Only announce the latest interrupted session at startup.
@@ -900,18 +1152,25 @@ fn control(
                                     if micdrop_text::hold_edit_preview(&partial, active.raw.len()) {
                                         continue;
                                     }
-                                    let processed = text_engine.process(
+                                    let mut processed = text_engine.process(
                                         &partial,
                                         level(&config),
                                         &active.context,
                                     );
-                                    if processed.text.is_empty() {
+                                    apply_contextual_dictation(
+                                        &active.target,
+                                        &mut processed,
+                                        &active.context,
+                                    );
+                                    active.journal.record.raw_text = active.raw.clone();
+                                    let Some(preview_text) = publishable_preview(&processed) else {
+                                        active.journal.persist()?;
                                         continue;
-                                    }
-                                    last_text = processed.text.clone();
+                                    };
+                                    last_text = preview_text.to_owned();
                                     // Keep the current draft copyable after a crash, including
                                     // sessions where live insertion is later blocked.
-                                    active.journal.record.final_text = processed.text.clone();
+                                    active.journal.record.final_text = preview_text.to_owned();
                                     active.journal.persist()?;
                                     match active.live {
                                         LiveState::Pending | LiveState::Active => {
@@ -929,7 +1188,7 @@ fn control(
                                             }
                                             match platform::replace_live_text(
                                                 &active.target,
-                                                &processed.text,
+                                                preview_text,
                                             ) {
                                                 Ok(platform::LiveUpdate::Applied) => {
                                                     active.live = LiveState::Active;
@@ -938,7 +1197,8 @@ fn control(
                                                 Ok(platform::LiveUpdate::Unsupported) => {
                                                     active.live = LiveState::Unsupported;
                                                     active.journal.enable_auto_retry()?;
-                                                    state.transcript = Some(processed.text);
+                                                    state.transcript =
+                                                        Some(preview_text.to_owned());
                                                 }
                                                 Err(error) => {
                                                     active.live = LiveState::Blocked;
@@ -950,7 +1210,7 @@ fn control(
                                             }
                                         }
                                         LiveState::Unsupported => {
-                                            state.transcript = Some(processed.text)
+                                            state.transcript = Some(preview_text.to_owned())
                                         }
                                         LiveState::Blocked => {}
                                     }
@@ -1005,14 +1265,23 @@ fn control(
                                         active.journal.persist()?;
                                         continue;
                                     }
-                                    let processed = text_engine.process(
+                                    let mut processed = text_engine.process(
                                         &active.raw,
                                         level(&config),
                                         &active.context,
                                     );
-                                    last_text = processed.text.clone();
+                                    apply_contextual_dictation(
+                                        &active.target,
+                                        &mut processed,
+                                        &active.context,
+                                    );
                                     active.journal.record.raw_text = active.raw.clone();
-                                    active.journal.record.final_text = processed.text.clone();
+                                    let Some(preview_text) = publishable_preview(&processed) else {
+                                        active.journal.persist()?;
+                                        continue;
+                                    };
+                                    last_text = preview_text.to_owned();
+                                    active.journal.record.final_text = preview_text.to_owned();
                                     active.journal.persist()?;
                                     match active.live {
                                         LiveState::Pending | LiveState::Active => {
@@ -1028,7 +1297,7 @@ fn control(
                                             }
                                             match platform::replace_live_text(
                                                 &active.target,
-                                                &processed.text,
+                                                preview_text,
                                             ) {
                                                 Ok(platform::LiveUpdate::Applied) => {
                                                     active.live = LiveState::Active;
@@ -1037,7 +1306,8 @@ fn control(
                                                 Ok(platform::LiveUpdate::Unsupported) => {
                                                     active.live = LiveState::Unsupported;
                                                     active.journal.enable_auto_retry()?;
-                                                    state.transcript = Some(processed.text.clone());
+                                                    state.transcript =
+                                                        Some(preview_text.to_owned());
                                                 }
                                                 Err(error) => {
                                                     active.live = LiveState::Blocked;
@@ -1049,7 +1319,7 @@ fn control(
                                             }
                                         }
                                         LiveState::Unsupported => {
-                                            state.transcript = Some(processed.text.clone())
+                                            state.transcript = Some(preview_text.to_owned())
                                         }
                                         LiveState::Blocked => {}
                                     }
@@ -1062,90 +1332,109 @@ fn control(
                     }
                 }
             }
-        }
-        while let Ok(edit) = edit_rx.try_recv() {
-            if let Some(active) = session
-                .as_mut()
-                .filter(|s| s.generation == edit.generation && s.revision == edit.revision)
-            {
-                if active.live != LiveState::Active && active.live != LiveState::Blocked {
-                    state.transcript = Some(edit.outcome.text.clone());
-                }
-                active.edited = Some(edit);
+            if failure.is_some() {
+                break;
             }
         }
         if let Some(error) = failure {
             let mut reported_error = notice::describe(&error);
             if let Some(mut active) = session.take() {
-                let _ = stop_session(&mut active, &work_queue);
+                let drain_result = drain_capture_to_recovery(&mut active);
                 work_queue.stop(active.generation);
-                let error = match platform::cancel_live_text(&active.target) {
+                let mut recovery_errors = Vec::new();
+                if let Err(drain) = drain_result {
+                    recovery_errors.push(format!(
+                        "Audio recovery write failed while draining capture: {drain:#}"
+                    ));
+                }
+                let mut rollback_error = None;
+                match platform::cancel_live_text(&active.target) {
                     Ok(()) => {
                         if active.live == LiveState::Active {
-                            active.journal.enable_auto_retry()?;
+                            if let Err(persist) = active.journal.enable_auto_retry() {
+                                recovery_errors.push(format!(
+                                    "Audio recovery write failed while saving rollback status: {persist:#}"
+                                ));
+                            }
                         }
-                        error
                     }
                     Err(rollback) => {
-                        active.journal.disable_auto_retry()?;
-                        format!("{error}; live draft may remain because restoration was unsafe: {rollback}")
+                        if let Err(persist) = active.journal.disable_auto_retry() {
+                            recovery_errors.push(format!(
+                                "Audio recovery write failed while saving unsafe rollback status: {persist:#}"
+                            ));
+                        }
+                        rollback_error = Some(rollback.to_string());
                     }
-                };
-                active.journal.fail(&error)?;
-                reported_error = notice::describe(&error);
-                if active.journal.record.needs_retry() {
-                    reported_error.actions |= notice::RETRY;
-                } else {
-                    reported_error.actions &= !notice::RETRY;
                 }
-                if active.journal.record.final_text.is_empty() {
-                    reported_error.actions &= !notice::COPY;
+                let mut failure_message = error.clone();
+                if let Some(rollback) = rollback_error.as_deref() {
+                    failure_message.push_str(&format!(
+                        "; live draft may remain because restoration was unsafe: {rollback}"
+                    ));
+                } else if active.live == LiveState::Blocked {
+                    failure_message.push_str("; live draft may remain because the field changed");
                 }
+                if !recovery_errors.is_empty() {
+                    failure_message.push_str("; ");
+                    failure_message.push_str(&recovery_errors.join("; "));
+                }
+                if let Err(close_error) = active.journal.fail(&failure_message) {
+                    let close_error = format!(
+                        "Audio recovery write failed while closing the journal: {close_error:#}"
+                    );
+                    recovery_errors.push(close_error.clone());
+                    failure_message.push_str("; ");
+                    failure_message.push_str(&close_error);
+                }
+                let saved = recovery_errors.is_empty()
+                    && rollback_error.is_none()
+                    && !error.contains("Audio recovery write failed");
+                reported_error = notice::session_failure(
+                    &failure_message,
+                    saved && active.journal.record.needs_retry(),
+                    !active.journal.record.final_text.is_empty(),
+                );
             }
             work_queue.stop(generation);
-            let _ = edit_tx.send(None);
             state.error = Some(reported_error);
             state.recording = false;
             state.busy = false;
             state.rms = 0.0;
         }
 
-        // Remote cleanup runs only once, after the audio has stopped. Earlier
-        // revisions are already visible through the local deterministic engine;
-        // this prevents an old LLM reply from erasing a newer live partial.
+        // Finalize the stopped transcript locally after all recognition work has completed.
         if let Some(active) = session
             .as_mut()
             .filter(|s| s.stopped && s.pending == 0 && s.revision > 0 && !s.cleanup_queued)
         {
-            let processed = text_engine.process(&active.raw, level(&config), &active.context);
+            let cleanup_started = Instant::now();
+            let mut processed = text_engine.process(&active.raw, level(&config), &active.context);
+            apply_contextual_dictation(&active.target, &mut processed, &active.context);
+            active.cleanup_ms = cleanup_started.elapsed().as_millis() as u64;
             active.cleanup_queued = true;
-            let _ = edit_tx.send(Some(EditJob {
-                generation: active.generation,
-                revision: active.revision,
-                protected: processed.skip_remote_cleanup(),
-                text: processed.text,
-                context: active.context.clone(),
-            }));
+            if active.live != LiveState::Active && active.live != LiveState::Blocked {
+                state.transcript = Some(processed.text.clone());
+            }
+            active.snippet_expanded = processed.snippet_expanded;
+            active.unchanged_replacement = processed.unchanged_replacement;
+            active.edited = Some(processed.text);
         }
 
         let finished = session.as_ref().is_some_and(|active| {
             active.stopped
                 && active.pending == 0
-                && (active.revision == 0
-                    || active
-                        .edited
-                        .as_ref()
-                        .is_some_and(|e| e.revision == active.revision))
+                && (active.revision == 0 || active.edited.is_some())
         });
         if finished {
             let mut active = session.take().unwrap();
-            let (text, warning) = if let Some(edit) = active.edited {
-                active.journal.record.cleanup_ms = edit.millis;
-                active.journal.record.used_llm = edit.outcome.used_llm;
-                active.journal.record.cleanup_fallback = edit.outcome.fallback_reason.clone();
-                (edit.outcome.text, edit.outcome.fallback_reason)
+            let text = if let Some(text) = active.edited {
+                active.journal.record.cleanup_ms = active.cleanup_ms;
+                active.journal.record.used_llm = false;
+                active.journal.record.cleanup_fallback = None;
+                text
             } else {
-                (String::new(), None)
+                String::new()
             };
             if !text.is_empty() {
                 last_text = text.clone();
@@ -1207,19 +1496,43 @@ fn control(
                     active.journal.record.stop_to_insert_ms = active
                         .stop_requested
                         .map(|time| time.elapsed().as_millis() as u64);
-                    if !active.is_retry {
-                        for (spoken, corrected) in micdrop_text::extract_corrections(&active.raw) {
-                            store.record_correction(&spoken, &corrected)?;
+                    active.journal.complete(&text, config.retain_audio)?;
+                    let verified_original_delivery = should_observe_spoken_corrections(
+                        active.is_retry,
+                        active.snippet_expanded,
+                        &active.context,
+                        final_write,
+                        &text,
+                        active
+                            .journal
+                            .record
+                            .delivery
+                            .as_ref()
+                            .map(|attempt| attempt.state.clone()),
+                    );
+                    if verified_original_delivery {
+                        for (spoken, corrected) in spoken_correction_observations(&active.raw) {
+                            // Learning is noncritical. A store error must never
+                            // alter a completed delivery or expose transcript text.
+                            let _ = store.observe_spoken_correction(&spoken, &corrected);
                         }
                     }
-                    active.journal.complete(&text, config.retain_audio)?;
                     // A silent retry must leave the original audio available.
                     if let Some(id) = active.retry_source.filter(|_| !text.is_empty()) {
                         recovery::mark_recovered(&recovery_dir, &id, &text, config.retain_audio)?;
                     }
-                    state.error = text
-                        .is_empty()
-                        .then(|| notice::describe("No speech detected"));
+                    let show_replacement_hint = should_show_unchanged_replacement_hint(
+                        active.unchanged_replacement,
+                        verified_original_delivery,
+                        state.error.is_some(),
+                    );
+                    state.error = if text.is_empty() {
+                        Some(notice::describe("No speech detected"))
+                    } else if show_replacement_hint {
+                        Some(notice::unchanged_replacement_hint())
+                    } else {
+                        None
+                    };
                 }
                 Err(error) => {
                     let saved = active.journal.fail(error.to_string()).is_ok();
@@ -1250,30 +1563,47 @@ fn control(
             state.rms = 0.0;
             let verified = delivered
                 && !text.is_empty()
-                && state.error.is_none()
+                && (state.error.is_none()
+                    || state
+                        .error
+                        .as_ref()
+                        .is_some_and(notice::is_unchanged_replacement_hint))
                 && matches!(
                     final_write,
                     FinalWrite::ReplaceLive | FinalWrite::InjectFinal
                 );
+            let hint_active = state
+                .error
+                .as_ref()
+                .is_some_and(notice::is_unchanged_replacement_hint);
             success_until = verified.then(|| {
-                if warning.is_some() {
-                    (
-                        Instant::now() + Duration::from_secs(2),
-                        UiPhase::LocalSuccess,
-                    )
-                } else {
-                    (Instant::now() + SUCCESS_PHASE_DURATION, UiPhase::Success)
-                }
+                (
+                    Instant::now()
+                        + if hint_active {
+                            SUCCESS_HINT_DURATION
+                        } else {
+                            SUCCESS_PHASE_DURATION
+                        },
+                    UiPhase::Success,
+                )
             });
             state.transcript = Some(if text.is_empty() {
                 "No speech detected".into()
-            } else if let Some(reason) = warning.as_deref().filter(|_| verified) {
-                cleanup_notice(reason).into()
             } else if delivered && final_write == FinalWrite::ReplaceLive {
                 "Dictation complete in the focused field.".into()
             } else {
                 text
             });
+            completed_take_cutoff = Some(Instant::now());
+        }
+        if state
+            .error
+            .as_ref()
+            .is_some_and(notice::is_unchanged_replacement_hint)
+            && success_until.is_some_and(|(until, _)| Instant::now() >= until)
+        {
+            state.error = None;
+            success_until = None;
         }
         if last_ui.elapsed() >= Duration::from_millis(50) {
             state.phase = ui_phase(
@@ -1284,7 +1614,8 @@ fn control(
                     .filter(|(until, _)| Instant::now() < *until)
                     .map(|(_, phase)| phase),
             );
-            if ui.send(state.clone()).is_err() {
+            let outgoing = presentation_update(&state, action_hint.as_ref(), Instant::now());
+            if ui.send(outgoing).is_err() {
                 break;
             }
             last_ui = Instant::now();
@@ -1327,6 +1658,250 @@ fn should_auto_pause(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contextual_dictation_skips_exact_and_whitespace_sensitive_text() {
+        let prose = AppContext::default();
+        assert!(should_contextualize("hello", false, &prose));
+        assert!(!should_contextualize("", false, &prose));
+        assert!(!should_contextualize("literal", true, &prose));
+
+        for bundle_id in [
+            "com.apple.Terminal",
+            "com.microsoft.VSCode",
+            "com.apple.dt.Xcode",
+        ] {
+            let code = AppContext {
+                bundle_id: bundle_id.into(),
+                window_title: String::new(),
+            };
+            assert!(!should_contextualize("let x = 1", false, &code));
+        }
+    }
+
+    fn capture_frame(samples: Vec<f32>) -> CaptureEvent {
+        CaptureEvent::Frame(micdrop_audio::AudioFrame {
+            rms: 0.0,
+            samples,
+            captured_at: Instant::now(),
+        })
+    }
+
+    #[test]
+    fn capture_fault_drain_keeps_frames_after_the_fault_once() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("micdrop-drain-{}", uuid::Uuid::new_v4()));
+        let mut journal = Journal::create(&root)?;
+        append_frames_to_recovery(
+            &mut journal,
+            vec![
+                capture_frame(vec![0.1; 160]),
+                CaptureEvent::Error("synthetic capture fault".into()),
+                capture_frame(vec![0.2; 320]),
+                CaptureEvent::Overflow(7),
+                capture_frame(vec![0.3; 80]),
+            ],
+        )?;
+        assert!((journal.record.audio_seconds - 560.0 / 16_000.0).abs() < f64::EPSILON);
+        let id = journal.record.id.clone();
+        journal.fail("synthetic capture fault")?;
+        let audio = micdrop_audio::read_wav(recovery::audio_path(&root, &id)?)?;
+        assert_eq!(audio.len(), 560);
+        drop(journal);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_menu_saves_only_the_fresh_disk_setting() -> Result<()> {
+        let root =
+            std::env::temp_dir().join(format!("micdrop-cleanup-ui-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir(&root)?;
+        let path = root.join("config.toml");
+        let persisted_model = root.join("saved-model");
+        Config {
+            model_dir: persisted_model.clone(),
+            cleanup: "light".into(),
+            ..Config::default()
+        }
+        .save(&path)?;
+        let mut runtime = Config {
+            model_dir: root.join("transient-cli-model"),
+            cleanup: "medium".into(),
+            ..Config::default()
+        };
+        persist_cleanup_level(&mut runtime, &path, 4)?;
+        assert_eq!(runtime.cleanup, "high");
+        assert!(runtime.model_dir.ends_with("transient-cli-model"));
+        let saved = Config::load(&path)?;
+        assert_eq!(saved.cleanup, "high");
+        assert_eq!(saved.model_dir, persisted_model);
+
+        let before_invalid = std::fs::read(&path)?;
+        for invalid in [0, 5, -1] {
+            assert!(persist_cleanup_level(&mut runtime, &path, invalid).is_err());
+            assert_eq!(runtime.cleanup, "high");
+            assert_eq!(std::fs::read(&path)?, before_invalid);
+        }
+
+        let blocked_parent = root.join("not-a-directory");
+        std::fs::write(&blocked_parent, "block")?;
+        let save_failure = blocked_parent.join("config.toml");
+        assert!(persist_cleanup_level(&mut runtime, &save_failure, 1).is_err());
+        assert_eq!(runtime.cleanup, "high");
+
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_menu_value_mapping_matches_the_native_contract() {
+        for (name, value) in [("none", 1), ("light", 2), ("medium", 3), ("high", 4)] {
+            assert_eq!(cleanup_name_from_ui(value), Some(name));
+            assert_eq!(
+                cleanup_ui_value(&Config {
+                    cleanup: name.into(),
+                    ..Config::default()
+                }),
+                value
+            );
+        }
+        for invalid in [0, 5, -1] {
+            assert_eq!(cleanup_name_from_ui(invalid), None);
+        }
+    }
+
+    #[test]
+    fn snippet_expansions_are_hidden_from_previews_but_keep_exact_final_bytes() {
+        let body = "\n  let value = 1;  \n\n";
+        let engine = TextEngine::new(
+            Vec::new(),
+            vec![micdrop_text::Snippet {
+                trigger: "signature".into(),
+                body: body.into(),
+            }],
+        );
+        for command in [
+            "insert snippet signature",
+            "insert snippet signature end snippet",
+        ] {
+            let processed = engine.process(command, CleanupLevel::Light, &AppContext::default());
+            assert!(processed.snippet_expanded);
+            assert_eq!(processed.text, body);
+            assert_eq!(publishable_preview(&processed), None);
+        }
+
+        let ordinary = engine.process("hello there", CleanupLevel::Light, &AppContext::default());
+        assert_eq!(publishable_preview(&ordinary), Some(ordinary.text.as_str()));
+    }
+
+    #[test]
+    fn spoken_suggestion_observations_are_unique_and_skip_conflicts_or_chains() {
+        assert_eq!(
+            spoken_correction_observations("Meet sam. replace sam with Sam."),
+            vec![("sam".into(), "Sam".into())]
+        );
+        assert!(spoken_correction_observations(
+            "Meet Sam. replace Sam with Samantha. replace Samantha with Emma."
+        )
+        .is_empty());
+        assert!(spoken_correction_observations(
+            "Meet Friday. replace Friday with Thursday. replace Thursday with Friday."
+        )
+        .is_empty());
+        assert!(spoken_correction_observations(
+            "Meet sam. replace sam with Sam. replace Sam with Samuel."
+        )
+        .is_empty());
+        assert!(spoken_correction_observations("Meet sam. replace sam with sam.").is_empty());
+    }
+
+    #[test]
+    fn correction_observation_gate_requires_verified_original_prose_delivery() {
+        let prose = AppContext::default();
+        let verified = Some(recovery::DeliveryState::Verified);
+        let eligible = |retry, snippet, context: &AppContext, write, text, state| {
+            should_observe_spoken_corrections(retry, snippet, context, write, text, state)
+        };
+        assert!(eligible(
+            false,
+            false,
+            &prose,
+            FinalWrite::InjectFinal,
+            "corrected text",
+            verified.clone()
+        ));
+        assert!(!eligible(
+            false,
+            false,
+            &prose,
+            FinalWrite::InjectFinal,
+            "corrected text",
+            Some(recovery::DeliveryState::AttemptedUnverified)
+        ));
+        assert!(!eligible(
+            true,
+            false,
+            &prose,
+            FinalWrite::InjectFinal,
+            "corrected text",
+            verified.clone()
+        ));
+        assert!(!eligible(
+            false,
+            true,
+            &prose,
+            FinalWrite::InjectFinal,
+            "corrected text",
+            verified.clone()
+        ));
+        for bundle in ["com.apple.Terminal", "com.todesktop.cursor"] {
+            let context = AppContext {
+                bundle_id: bundle.into(),
+                window_title: String::new(),
+            };
+            assert!(!eligible(
+                false,
+                false,
+                &context,
+                FinalWrite::InjectFinal,
+                "corrected text",
+                verified.clone()
+            ));
+        }
+        assert!(!eligible(
+            false,
+            false,
+            &prose,
+            FinalWrite::Skip,
+            "corrected text",
+            verified.clone()
+        ));
+        assert!(!eligible(
+            false,
+            false,
+            &prose,
+            FinalWrite::RestoreLive,
+            "",
+            verified
+        ));
+    }
+
+    #[test]
+    fn reviewed_suggestions_enter_hotwords_only_after_acceptance() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let store = Store::open(root.join("dictionary.sqlite"))?;
+        for _ in 0..3 {
+            store.observe_spoken_correction("n cube", "NCube")?;
+        }
+        let config = Config::default();
+        assert!(!hotwords(&store, &config)?.contains(&"NCube".into()));
+        assert!(store.review_suggestion("n cube", "NCube", true)?);
+        assert!(hotwords(&store, &config)?.contains(&"NCube".into()));
+        drop(store);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
     #[test]
     fn phase_reflects_work_and_never_masks_an_error_with_success() {
         let mut state = UiUpdate {
@@ -1360,9 +1935,179 @@ mod tests {
         assert_eq!(ui_phase(&state, true, false, local), UiPhase::LocalSuccess);
         state.error = Some(notice::describe("Delivery unconfirmed"));
         assert_eq!(ui_phase(&state, true, false, local), UiPhase::Error);
-        assert!(cleanup_notice("OpenAI cleanup returned HTTP 401").contains("key"));
-        assert!(cleanup_notice("OpenAI cleanup returned HTTP 429").contains("quota"));
-        assert!(!cleanup_notice("untrusted response content").contains("untrusted"));
+    }
+
+    #[test]
+    fn release_stops_only_a_session_started_by_the_hold_shortcut() {
+        // A Start press ignored during manual recording must not let its
+        // unmatched release stop that recording.
+        assert!(!should_stop_for_action(UserAction::Stop, None));
+        assert!(!should_stop_for_action(UserAction::Stop, Some(false)));
+        assert!(should_stop_for_action(UserAction::Stop, Some(true)));
+
+        // Toggle remains able to stop hold sessions, and a retry/manual
+        // session remains protected from a stale hold release.
+        assert!(should_stop_for_action(UserAction::Toggle, Some(true)));
+        assert!(should_stop_for_action(UserAction::Toggle, Some(false)));
+        assert!(!should_stop_for_action(UserAction::Stop, Some(false)));
+    }
+
+    #[test]
+    fn ignored_shortcut_feedback_is_actionless_and_presentation_only() {
+        let now = Instant::now();
+        let hint = ActionHint {
+            until: now + ACTION_HINT_DURATION,
+        };
+        let state = UiUpdate {
+            phase: UiPhase::Loading,
+            busy: true,
+            transcript: Some("Loading local speech model…".into()),
+            ..Default::default()
+        };
+        let overlay = presentation_update(&state, Some(&hint), now);
+        assert_eq!(overlay.error.as_ref().unwrap().actions, 0);
+        assert_eq!(overlay.error.as_ref().unwrap().title, "Shortcut received");
+        assert_eq!(overlay.phase, UiPhase::Error);
+        assert_eq!(overlay.transcript, state.transcript);
+        assert!(state.error.is_none());
+        assert!(presentation_update(&state, Some(&hint), hint.until)
+            .error
+            .is_none());
+    }
+
+    #[test]
+    fn ignored_shortcut_notices_match_loading_busy_and_ready_copy() {
+        assert_eq!(
+            ignored_press_notice(UiPhase::Loading).body,
+            "The speech model is loading. No recording started. Try again when ready."
+        );
+        for phase in [UiPhase::Transcribing, UiPhase::Cleaning] {
+            assert_eq!(
+                ignored_press_notice(phase).body,
+                "Still finishing the last take. No new recording started."
+            );
+        }
+        assert_eq!(
+            ignored_press_notice(UiPhase::Idle).body,
+            "Ready now. Press the shortcut again to dictate."
+        );
+    }
+
+    #[test]
+    fn ignored_shortcut_feedback_yields_to_recording_and_real_errors() {
+        let now = Instant::now();
+        let hint = ActionHint {
+            until: now + ACTION_HINT_DURATION,
+        };
+        let recording = UiUpdate {
+            recording: true,
+            ..Default::default()
+        };
+        assert!(presentation_update(&recording, Some(&hint), now)
+            .error
+            .is_none());
+        let success = UiUpdate {
+            phase: UiPhase::Success,
+            ..Default::default()
+        };
+        assert!(presentation_update(&success, Some(&hint), now)
+            .error
+            .is_none());
+        let error = UiUpdate {
+            error: Some(notice::describe("Delivery failed")),
+            ..Default::default()
+        };
+        assert_eq!(
+            presentation_update(&error, Some(&hint), now).error,
+            error.error
+        );
+    }
+
+    #[test]
+    fn ignored_shortcut_classifier_preserves_manual_controls_and_reports_busy_states() {
+        assert!(should_hint_ignored_press(&UserAction::Start, false, None));
+        assert!(should_hint_ignored_press(
+            &UserAction::Toggle,
+            true,
+            Some(true)
+        ));
+        assert!(!should_hint_ignored_press(
+            &UserAction::Start,
+            true,
+            Some(false)
+        ));
+        assert!(!should_hint_ignored_press(
+            &UserAction::Toggle,
+            true,
+            Some(false)
+        ));
+        assert!(!should_hint_ignored_press(&UserAction::Stop, false, None));
+    }
+
+    #[test]
+    fn queued_press_during_finalization_is_stale_but_later_press_is_valid() {
+        let start = Instant::now();
+        let cutoff = start + Duration::from_millis(500);
+        assert!(is_stale_shortcut_press(
+            &UserAction::Start,
+            Some(start),
+            Some(cutoff)
+        ));
+        assert!(is_stale_shortcut_press(
+            &UserAction::Toggle,
+            Some(cutoff),
+            Some(cutoff)
+        ));
+        assert!(!is_stale_shortcut_press(
+            &UserAction::Start,
+            Some(cutoff + Duration::from_nanos(1)),
+            Some(cutoff)
+        ));
+        assert!(!is_stale_shortcut_press(
+            &UserAction::Stop,
+            Some(start),
+            Some(cutoff)
+        ));
+
+        let queued = UserAction::StartAt(start);
+        let (action, pressed_at) = queued.into_timed_action();
+        assert_eq!(action, UserAction::Start);
+        assert!(is_stale_shortcut_press(&action, pressed_at, Some(cutoff)));
+        let (retry, retry_at) = UserAction::Retry.into_timed_action();
+        assert_eq!(retry, UserAction::Retry);
+        assert_eq!(retry_at, None);
+        assert!(is_new_take_action(&retry, true, false));
+        assert!(!is_new_take_action(&retry, true, true));
+    }
+
+    #[test]
+    fn unchanged_replacement_hint_requires_verified_prose_insertion() {
+        assert!(should_show_unchanged_replacement_hint(true, true, false));
+        for (verified, had_error) in [(false, false), (true, true)] {
+            assert!(!should_show_unchanged_replacement_hint(
+                true, verified, had_error
+            ));
+        }
+        assert!(!should_show_unchanged_replacement_hint(false, true, false));
+    }
+
+    #[test]
+    fn unchanged_replacement_hint_uses_success_phase_then_clears_cleanly() {
+        let mut state = UiUpdate {
+            error: Some(notice::unchanged_replacement_hint()),
+            ..Default::default()
+        };
+        assert_eq!(
+            ui_phase(&state, true, false, Some(UiPhase::Success)),
+            UiPhase::Success
+        );
+        state.error = None;
+        assert_eq!(ui_phase(&state, true, false, None), UiPhase::Idle);
+        state.error = Some(notice::describe("Delivery failed"));
+        assert_eq!(
+            ui_phase(&state, true, false, Some(UiPhase::Success)),
+            UiPhase::Error
+        );
     }
 
     #[test]

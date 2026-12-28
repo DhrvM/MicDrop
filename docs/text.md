@@ -11,59 +11,66 @@ Local commands work without an API key:
 | `scratch that` | Remove the previous clause or sentence from this draft. A clause without punctuation is removed in full. |
 | `replace Tuesday with Wednesday` | Replace the last whole-word `Tuesday` earlier in this draft. End the correction with sentence punctuation before continuing. |
 | `start numbered list buy milk next point buy tea end list Thanks.` | A two-item numbered Markdown list followed by `Thanks.` |
-| `insert snippet signature` | Insert the stored `signature` exactly, including whitespace. The entire draft must be this invocation, with optional terminal punctuation. Skip LLM editing when `snippet_expanded` is true. |
+| `insert snippet signature` | Insert the stored `signature` exactly, including whitespace. The entire draft must be this invocation, with optional terminal punctuation. |
 | `camel case user account id end name` | `userAccountId` in a developer/terminal application. |
 | `snake case user account id end name` | `user_account_id` in a developer/terminal application. |
+| `pascal case user account id end name` | `UserAccountId` in a developer or terminal application. |
+| `kebab case user account id end name` | `user-account-id` in a developer or terminal application. |
 | `mention file src/main.rs end file` | `@src/main.rs` in Cursor or Windsurf. The path must already be transcribed literally. |
+
+For identifiers, say “end name” to close the command. When the recognizer hears “and name” instead, MicDrop accepts it only at the end of a standalone identifier command with at least two words. It drops a single trailing sentence mark in that case. Inline code requires the explicit ending.
 
 These are reserved spoken phrases. The parser does not infer arbitrary natural
 language corrections or know which files exist. `next point` has no effect outside
 an explicitly started numbered list. Corrections edit the current draft, not text
-already present in another application. Natural-language correction interpretation
-can additionally occur in optional LLM cleanup.
+already present in another application.
 
-None bypasses filler removal and OpenAI editing, while explicit commands and
-vocabulary still apply. Light removes obvious English `um`, `uh`, and `erm` fillers
-and asks for minimal punctuation/capitalization fixes. Medium additionally fixes
-grammar and repetitions. High allows sentence-flow polishing without adding facts.
-The word `like` is kept by deterministic cleanup because it frequently carries
-meaning; the LLM is instructed to remove only discourse fillers. Local filler
-stripping is skipped in code/terminal contexts to protect code identifiers and
-whitespace. Unknown applications use neutral style.
+All cleanup is local. None retains fillers. Light, Medium and High remove common English fillers such as `um`, `uh` and `erm` in prose. The engine keeps `like` because it can carry meaning. Code and terminal contexts skip filler removal.
+
+“Um. We should go.” becomes “We should go.” In “The word um is a filler.” the word stays. The same protection applies to recognized quotations, inline code and comments. Speech recognition can omit a literal word before the text engine sees it.
+
+### Spoken corrections
+
+For names that sound alike, say the original name and spell the replacement.
+“Call Sarah. Replace Sarah with spelled S A R A.” produces “Call Sara.”
+You can also say “Call John. Replace John with letters Juliet Oscar November.”
+to get “Call Jon.” These commands operate on the last matching phrase in the
+current prose draft. Pause after the command before dictating more text.
+
+Spelling accepts 2–32 English letters, using individual letters or the phonetic
+alphabet. The result starts with a capital letter. An all-capital acronym stays
+in capitals. Use the Dictionary editor for exact mixed case or accented names.
+If the original phrase is missing or an explicit spelling is incomplete, review
+the draft before sending. MicDrop can only match the words the recognizer heard.
+
+“Book a room for Monday, replace Monday with Friday, scratch that.” removes
+the booking sentence. The discarded change does not count toward a suggestion.
+
+Light, Medium and High recognize short English corrections with “no, I mean” when the words on either side look like dates, times, numbers or capitalized names. For example, “Meet on Tuesday, no, I mean Wednesday.” becomes “Meet on Wednesday.” The command revises the previous word only. To change a longer phrase, use `replace X with Y`.
+
+The recognizer may add sentence breaks inside a correction. “Call Emma. No, I mean Alice tomorrow.” becomes “Call Alice tomorrow.” A dollar sign stays with the corrected amount. During live dictation, the previous preview stays in place while the correction cue or replacement is still provisional.
+
+Medium and High also remove short repeated starts such as “We should we should go.” They preserve common emphasis such as “very very” and grammatical repetition such as “had had”. The recognition rules are conservative heuristics. Use None for verbatim repetitions and review names and numbers before sending.
+
+High additionally checks a small set of English present-tense agreement errors at the beginning of a sentence. “She have two meetings.” becomes “She has two meetings.” and “They is waiting.” becomes “They are waiting.” The agreement check skips questions, recognized quotations, code and terminals.
+
+High also capitalizes common lowercase English sentence starters after cleanup. For example, “Um, could you check the report?” becomes “Could you check the report?” The rule leaves unfamiliar words alone, so a missed proper name may still need a dictionary entry. Existing profiles keep their chosen level.
+
+### Dictionary
 
 The SQLite `Store` persists manual vocabulary, snippets, and explicit correction
 observations locally. Whole-word mappings respect Unicode boundaries and apply in
-one pass (a replacement never cascades into another mapping). Three consecutive
-matching explicit corrections promote a learned mapping; conflicting observations
-reset the evidence. Manual vocabulary takes precedence. LLM output is never used as
-training evidence. This is a text override dictionary, not acoustic-model training
-or decoder hotword weighting; decoder support is the transcription engine's job.
-`extract_corrections(raw)` replays the draft and returns only explicit replacement
-commands whose prior phrase matched. The orchestrator may pass these pairs to
-`record_correction` once per original completed session; retrying the same cached
-audio must not count as another observation.
+one pass (a replacement never cascades into another mapping).
 
-`OpenAiEditor` uses a reusable connection-pooled HTTP client and the OpenAI Responses
-API with `store: false`, no tools, no conversation history, and a configurable model
-(default `gpt-4.1-mini`). It receives transcript text and the locally derived tone
-profile. Window titles and bundle IDs are not sent. Credentials come from an
-explicit constructor argument or `OPENAI_API_KEY`, are sensitive HTTP headers, and
-are neither persisted nor logged. `store: false` disables response storage; it is
-not a promise that a provider retains no data under its applicable API policy.
+The controller collects explicit replacements after verified delivery in prose.
+Each spoken key counts at most once per original dictation. Retries, snippets,
+automatic edits, and ambiguous correction chains are excluded. Three matching
+observations make a pair visible in **Dictionary Suggestions**. A different
+replacement starts a fresh count. Dismiss clears the evidence for that pair.
+Accept saves a manual entry for the next dictation. An existing vocabulary
+entry takes precedence, including entries learned on earlier builds.
 
-The default 1,800 ms total request deadline includes reading the body. API failures,
-timeouts, refusals, incomplete responses, empty output, and obviously oversized
-output return the local transcript with a short fallback reason. There are no
-automatic retries in the latency-critical path. None and empty drafts make no API
-call. Drafts over 32 KB retain local cleanup. The code preserves returned code
-whitespace exactly; LLM fidelity is prompted but cannot be guaranteed. The caller
-should not inject a speculative result until the draft has been finalized.
-
-The Responses wire parser walks typed assistant message content instead of assuming
-the first output item contains text. See the official [OpenAI text generation
-guide](https://developers.openai.com/api/docs/guides/text) and [Responses migration
-guide](https://developers.openai.com/api/docs/guides/migrate-to-responses).
-
-Tests cover cross-segment backtracking, correction boundaries, list activation,
-Unicode mappings, literal snippets, code whitespace, correction promotion, typed
-API responses, an actual local HTTP mock, rate limits, and deadline fallback.
+Until accepted, suggestions stay out of text replacement and decoder hotwords.
+The database stores spoken and written forms and a count locally, even before
+the third observation. The separate CLI command `dictionary learn` promotes
+three matching manual observations without going through the review window.

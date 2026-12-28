@@ -46,6 +46,8 @@ void md_free(void *value) { free(value); }
 @property NSRange liveCaret;
 @property BOOL liveStarted;
 @property BOOL liveWriteAttempted;
+@property NSInteger composerValueMethod;
+@property NSInteger composerSelectionMethod;
 @end
 @implementation MDTarget
 - (void)dealloc { if (_element) CFRelease(_element); }
@@ -94,6 +96,41 @@ static AXUIElementRef focusedElement(pid_t expectedPid) {
     AXUIElementSetMessagingTimeout((AXUIElementRef)value, kMDAXTimeout);
     return (AXUIElementRef)value;
 }
+static BOOL mdRolePrimingHost(NSString *bundle) {
+    return [bundle isEqualToString:@"com.google.Chrome"] ||
+           [bundle isEqualToString:@"com.tinyspeck.slackmacgap"] ||
+           [bundle isEqualToString:@"com.anysphere.sand"] ||
+           [bundle isEqualToString:@"com.openai.codex"];
+}
+static BOOL mdFrontmostMatches(pid_t pid, NSString *bundle) {
+    NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
+    return front && front.processIdentifier == pid &&
+        [(front.bundleIdentifier ?: @"") isEqualToString:bundle ?: @""];
+}
+static BOOL mdPrimeAccessibilityRole(pid_t pid, NSString *bundle, char **error) {
+    if (!mdRolePrimingHost(bundle)) return YES;
+    if (!mdFrontmostMatches(pid, bundle)) {
+        fail(error, @"The active app changed while focus was being checked.");
+        return NO;
+    }
+    AXUIElementRef app = AXUIElementCreateApplication(pid);
+    if (app) {
+        AXUIElementSetMessagingTimeout(app, kMDAXTimeout);
+        // This read wakes the app's accessibility tree on Chromium-based apps.
+        // The role may be unavailable temporarily; focus readiness is checked
+        // independently below and is the only admission requirement.
+        (void)attribute(app, kAXRoleAttribute);
+        CFRelease(app);
+    }
+    if (!mdFrontmostMatches(pid, bundle)) {
+        fail(error, @"The active app changed while focus was being checked.");
+        return NO;
+    }
+    return YES;
+}
+static BOOL md_targetElementMatches(AXUIElementRef expected, AXUIElementRef focused) {
+    return expected && focused && CFEqual(expected, focused);
+}
 static BOOL validateTarget(MDTarget *target, char **error) {
     if (!AXIsProcessTrusted()) { fail(error, @"Accessibility is denied for this build. If already enabled, remove and re-add MicDrop.app in Accessibility, then relaunch."); return NO; }
     NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
@@ -101,19 +138,62 @@ static BOOL validateTarget(MDTarget *target, char **error) {
         fail(error, @"The active app changed. Copy the transcript into the intended field."); return NO;
     }
     AXUIElementRef current = focusedElement(target.pid);
-    BOOL same = current && CFEqual(current, target.element);
+    BOOL same = md_targetElementMatches(target.element, current);
     BOOL secure = current && secureElement(current);
     if (current) CFRelease(current);
     if (!same || secure) { fail(error, secure ? @"Text insertion into a protected field is disabled" : @"The focused field changed. Copy the transcript into the intended field."); return NO; }
     return YES;
 }
+
+#import "ComposerPaste.inc"
+#import "InsertionContext.inc"
+
+char *md_contextual_dictation(void *token, const char *text) {
+    @autoreleasepool {
+        MDTarget *target = (__bridge MDTarget *)token;
+        NSString *spoken = text ? [NSString stringWithUTF8String:text] : nil;
+        if (!target || !spoken || !target.originalValue || !target.hasSelection ||
+            !mdComposerRangeIsValid(target.selection, target.originalValue.length)) return NULL;
+        NSString *contextual = mdContextualDictation(target.originalValue, target.selection, spoken);
+        return contextual ? strdup(contextual.UTF8String ?: "") : NULL;
+    }
+}
+
+static BOOL mdEditableFocusAdmission(BOOL textRole, BOOL selectedTextSettable,
+                                     BOOL selectionReadable, BOOL composerHost,
+                                     BOOL editable) {
+    return textRole || selectedTextSettable ||
+        (composerHost ? editable : selectionReadable);
+}
+
 void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
     @autoreleasepool {
         if (!AXIsProcessTrusted()) { fail(error, @"Accessibility is denied for this build. If already enabled, remove and re-add MicDrop.app in Accessibility, then relaunch."); return NULL; }
         NSRunningApplication *front = NSWorkspace.sharedWorkspace.frontmostApplication;
         if (!front || front.processIdentifier == NSProcessInfo.processInfo.processIdentifier) { fail(error, @"Focus an editable field in another app before dictating"); return NULL; }
-        AXUIElementRef focused = focusedElement(front.processIdentifier);
-        if (!focused) { fail(error, [NSString stringWithFormat:@"No focused text field in %@. Click inside a document, then press Control–Option–Space.", front.localizedName ?: @"the active app"]); return NULL; }
+        pid_t snapshotPid = front.processIdentifier;
+        NSString *snapshotBundle = front.bundleIdentifier ?: @"";
+        if (!mdPrimeAccessibilityRole(snapshotPid, snapshotBundle, error)) return NULL;
+        AXUIElementRef focused = NULL;
+        NSTimeInterval focusDeadline = NSProcessInfo.processInfo.systemUptime + 0.2;
+        do {
+            if (!mdFrontmostMatches(snapshotPid, snapshotBundle)) {
+                if (focused) CFRelease(focused);
+                fail(error, @"The active app changed while focus was being checked.");
+                return NULL;
+            }
+            focused = focusedElement(snapshotPid);
+            if (focused || !mdRolePrimingHost(snapshotBundle)) break;
+            NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+            if (now >= focusDeadline) break;
+            [NSThread sleepForTimeInterval:MIN(0.015, focusDeadline - now)];
+        } while (YES);
+        if (!mdFrontmostMatches(snapshotPid, snapshotBundle)) {
+            if (focused) CFRelease(focused);
+            fail(error, @"The active app changed while focus was being checked.");
+            return NULL;
+        }
+        if (!focused) { fail(error, [NSString stringWithFormat:@"No focused text field in %@. Click inside a document before dictating.", front.localizedName ?: @"the active app"]); return NULL; }
         if (secureElement(focused)) { CFRelease(focused); fail(error, @"Dictation into protected fields is disabled"); return NULL; }
         NSString *role = attribute(focused, kAXRoleAttribute);
         Boolean selectedTextSettable = false;
@@ -122,23 +202,41 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
         // Terminal and custom code editors expose text input as AXTextArea or
         // an element with a selected-text attribute. Arbitrary buttons do not.
         BOOL selectionReadable = attribute(focused, kAXSelectedTextAttribute) != nil;
-        if (!textRole && !selectedTextSettable && !selectionReadable) {
+        // Chromium/Electron editors may expose a real contenteditable as a
+        // generic web accessibility node. Require an explicit AXEditable bit
+        // for that path; a readable value alone also occurs on static labels.
+        BOOL composerCandidate = mdComposerHost(front.bundleIdentifier ?: @"");
+        BOOL genericComposer = composerCandidate && !textRole && !selectedTextSettable;
+        BOOL editable = genericComposer &&
+            [attribute(focused, CFSTR("AXEditable")) boolValue];
+        if (!mdEditableFocusAdmission(textRole, selectedTextSettable,
+                                      selectionReadable, composerCandidate, editable)) {
             CFRelease(focused); fail(error, @"Focus an editable text field before dictating"); return NULL;
         }
         MDTarget *target = [MDTarget new];
-        target.pid = front.processIdentifier;
-        target.bundle = front.bundleIdentifier ?: @"";
+        target.pid = snapshotPid;
+        target.bundle = snapshotBundle;
         target.element = focused;
         AXUIElementSetMessagingTimeout(target.element, kMDAXTimeout);
         NSRange selection;
-        target.hasSelection = selectedRange(focused,&selection);
-        if (target.hasSelection) target.selection = selection;
-        id originalValue = attribute(focused, kAXValueAttribute);
-        if ([originalValue isKindOfClass:NSString.class]) {
-            target.originalValue = originalValue;
-            if (target.hasSelection && NSMaxRange(selection) <= target.originalValue.length) {
-                target.originalSelectedText = [target.originalValue substringWithRange:selection];
-            }
+        if (mdComposerHost(target.bundle)) {
+            NSInteger valueMethod = target.composerValueMethod;
+            target.originalValue = mdComposerReadWholeValue(target, &valueMethod);
+            target.composerValueMethod = valueMethod;
+            NSInteger selectionMethod = target.composerSelectionMethod;
+            target.hasSelection = mdComposerReadSelection(focused, &selectionMethod,
+                                                           target.originalValue, &selection);
+            target.composerSelectionMethod = selectionMethod;
+            if (target.hasSelection) target.selection = selection;
+        } else {
+            target.hasSelection = selectedRange(focused,&selection);
+            if (target.hasSelection) target.selection = selection;
+            id originalValue = attribute(focused, kAXValueAttribute);
+            if ([originalValue isKindOfClass:NSString.class]) target.originalValue = originalValue;
+        }
+        if (target.originalValue && target.hasSelection
+            && mdComposerRangeIsValid(target.selection, target.originalValue.length)) {
+            target.originalSelectedText = [target.originalValue substringWithRange:target.selection];
         }
         AXUIElementRef app = AXUIElementCreateApplication(front.processIdentifier);
         if (app) AXUIElementSetMessagingTimeout(app, kMDAXTimeout);
@@ -157,7 +255,45 @@ static BOOL terminalTarget(NSString *bundle) {
     return [lower containsString:@"terminal"] || [lower containsString:@"iterm"] || [lower containsString:@"warp"] || [lower containsString:@"alacritty"] || [lower containsString:@"kitty"] || [lower containsString:@"ghostty"] || [lower containsString:@"wezterm"];
 }
 
-#import "ComposerPaste.inc"
+typedef AXError (^MDSetSelectedText)(NSString *text);
+typedef id (^MDReadTextValue)(void);
+typedef BOOL (^MDReadTextSelection)(NSRange *range);
+
+// Shared production mutation/readback sequence. The self-insertion fixture
+// supplies local AppKit accessibility accessors, so it never needs HID, the
+// system clipboard, or permission to target another process.
+static int md_applySelectedTextUsing(id originalValue, BOOL hasSelection, NSRange selection,
+                                     NSString *text, MDSetSelectedText setText,
+                                     MDReadTextValue readValue,
+                                     MDReadTextSelection readSelection,
+                                     BOOL (^validateAfterWrite)(void)) {
+    if (!setText || setText(text) != kAXErrorSuccess) return MD_DELIVERY_AMBIGUOUS_AX;
+    if (validateAfterWrite && !validateAfterWrite()) return MD_DELIVERY_AMBIGUOUS_AX;
+    if ([originalValue isKindOfClass:NSString.class] && hasSelection &&
+        NSMaxRange(selection) <= [originalValue length]) {
+        id after = readValue ? readValue() : nil;
+        NSString *expected = [originalValue stringByReplacingCharactersInRange:selection
+                                                                     withString:text];
+        NSRange caret = NSMakeRange(selection.location + text.length, 0);
+        NSRange actual = NSMakeRange(0, 0);
+        if ([expected isEqual:after] && readSelection && readSelection(&actual) &&
+            NSEqualRanges(actual, caret)) return MD_DELIVERY_VERIFIED_AX;
+    }
+    return MD_DELIVERY_UNVERIFIED_AX;
+}
+
+static int md_applySelectedTextByAX(AXUIElementRef element, NSString *text,
+                                    id originalValue, BOOL hasSelection, NSRange selection,
+                                    BOOL (^validateAfterWrite)(void)) {
+    return md_applySelectedTextUsing(originalValue, hasSelection, selection, text,
+        ^AXError(NSString *replacement) {
+            return AXUIElementSetAttributeValue(element, kAXSelectedTextAttribute,
+                                                (__bridge CFStringRef)replacement);
+        },
+        ^id { return attribute(element, kAXValueAttribute); },
+        ^BOOL(NSRange *range) { return selectedRange(element, range); },
+        validateAfterWrite);
+}
 
 static BOOL liveAttributesSettable(MDTarget *target) {
     if (mdComposerHost(target.bundle)) return NO;
@@ -361,6 +497,14 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
         NSString *string = text ? [NSString stringWithUTF8String:text] : nil;
         if (!string) { fail(error, @"Transcript is not valid UTF-8"); return 0; }
         if (!validateTarget(target, error)) return MD_DELIVERY_NOT_ATTEMPTED;
+        BOOL multiline = [string rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound;
+        if (multiline && terminalTarget(target.bundle)) { fail(error, @"Multiline terminal text was held for copy to avoid running a command"); return MD_DELIVERY_COPY_REQUIRED; }
+        // Control characters are never turned into keyboard shortcuts or shell
+        // control sequences. Newlines may be inserted only through AX below.
+        NSMutableCharacterSet *controls = [NSCharacterSet.controlCharacterSet mutableCopy];
+        [controls removeCharactersInString:@"\n\r\t"];
+        if ([string rangeOfCharacterFromSet:controls].location != NSNotFound) { fail(error, @"Transcript contains unsupported control characters"); return MD_DELIVERY_COPY_REQUIRED; }
+        if (mdComposerHost(target.bundle)) return mdPasteComposer(target, string, error);
         // A slow cleanup must not insert at a caret the user moved, or overwrite
         // manual edits made while the microphone was active. Compare only here,
         // before our own events begin to change the field.
@@ -371,14 +515,6 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
             (target.originalValue && ![target.originalValue isEqual:currentValue])) {
             fail(error, @"The text or cursor changed during dictation. Use Copy to insert the saved transcript."); return MD_DELIVERY_NOT_ATTEMPTED;
         }
-        BOOL multiline = [string rangeOfCharacterFromSet:NSCharacterSet.newlineCharacterSet].location != NSNotFound;
-        if (multiline && terminalTarget(target.bundle)) { fail(error, @"Multiline terminal text was held for copy to avoid running a command"); return MD_DELIVERY_COPY_REQUIRED; }
-        // Control characters are never turned into keyboard shortcuts or shell
-        // control sequences. Newlines may be inserted only through AX below.
-        NSMutableCharacterSet *controls = [NSCharacterSet.controlCharacterSet mutableCopy];
-        [controls removeCharactersInString:@"\n\r\t"];
-        if ([string rangeOfCharacterFromSet:controls].location != NSNotFound) { fail(error, @"Transcript contains unsupported control characters"); return MD_DELIVERY_COPY_REQUIRED; }
-        if (mdComposerHost(target.bundle)) return mdPasteComposer(target, string, error);
         Boolean settable = false;
         if (AXUIElementIsAttributeSettable(target.element, kAXSelectedTextAttribute, &settable) == kAXErrorSuccess && settable) {
             if ([currentValue isKindOfClass:NSString.class] && hasSelection
@@ -396,24 +532,20 @@ int md_inject_text(void *snapshot, const char *text, char **error) {
                 fail(error, @"The focused field changed while MicDrop was verifying insertion. Use Copy to preserve the transcript.");
                 return MD_DELIVERY_AMBIGUOUS_AX;
             }
-            AXError result = AXUIElementSetAttributeValue(target.element, kAXSelectedTextAttribute, (__bridge CFStringRef)string);
-            if (result == kAXErrorSuccess) {
-                if (!validateTarget(target, error)) return MD_DELIVERY_AMBIGUOUS_AX;
-                // A readable value proves the mutation. If the target does not
-                // expose one, retain the receipt as unverified and never fall
-                // through to HID after AX has had a chance to mutate it.
-                id after = attribute(target.element, kAXValueAttribute);
-                if ([after isKindOfClass:NSString.class] && [currentValue isKindOfClass:NSString.class] && hasSelection
-                    && NSMaxRange(selection) <= [currentValue length]) {
-                    NSString *expected = [currentValue stringByReplacingCharactersInRange:selection withString:string];
-                    NSRange caret;
-                    if ([expected isEqual:after] && selectedRange(target.element, &caret)
-                        && NSEqualRanges(caret, NSMakeRange(selection.location + string.length, 0))) return MD_DELIVERY_VERIFIED_AX;
+            int delivery = md_applySelectedTextByAX(target.element, string, currentValue,
+                                                    hasSelection, selection, ^BOOL {
+                return validateTarget(target, error);
+            });
+            if (delivery == MD_DELIVERY_AMBIGUOUS_AX) {
+                if (!error || !*error) {
+                    fail(error, @"Accessibility insertion was requested, but verification did not complete. The text may have changed; check before using Copy.");
                 }
-                return MD_DELIVERY_UNVERIFIED_AX;
+                return delivery;
             }
-            fail(error, @"Accessibility insertion failed; the target may have changed. Use Copy and do not retry automatically.");
-            return MD_DELIVERY_AMBIGUOUS_AX;
+            // A readable value proves the mutation. If the target does not
+            // expose one, retain the receipt as unverified and never fall
+            // through to HID after AX has had a chance to mutate it.
+            return delivery;
         }
         if (multiline || [string containsString:@"\t"]) { fail(error, @"This field requires manual paste for multiline or tabbed text. Use Copy."); return MD_DELIVERY_COPY_REQUIRED; }
         CGEventSourceRef source = CGEventSourceCreate(kCGEventSourceStatePrivate);
@@ -517,36 +649,6 @@ static NSMutableDictionary *keyQuery(void) {
 static void keychainError(char **error, OSStatus status) {
     NSString *detail = CFBridgingRelease(SecCopyErrorMessageString(status, NULL));
     fail(error, [NSString stringWithFormat:@"Keychain operation failed (%d): %@", (int)status, detail ?: @"unknown error"]);
-}
-int md_keychain_set(const char *key, char **error) {
-    @autoreleasepool {
-        NSData *data = [[NSString stringWithUTF8String:key] dataUsingEncoding:NSUTF8StringEncoding];
-        NSMutableDictionary *query = keyQuery();
-        NSDictionary *update = @{(__bridge id)kSecValueData:data};
-        OSStatus status = SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)update);
-        if (status == errSecItemNotFound) {
-            [query addEntriesFromDictionary:update];
-            query[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
-            status = SecItemAdd((__bridge CFDictionaryRef)query, NULL);
-        }
-        if (status != errSecSuccess) { keychainError(error, status); return 0; }
-        return 1;
-    }
-}
-char *md_keychain_get(char **error) {
-    @autoreleasepool {
-        NSMutableDictionary *query = keyQuery();
-        query[(__bridge id)kSecReturnData] = @YES;
-        query[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
-        CFTypeRef result = NULL;
-        OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, &result);
-        if (status == errSecItemNotFound) return NULL;
-        if (status != errSecSuccess) { keychainError(error, status); return NULL; }
-        NSData *data = CFBridgingRelease(result);
-        NSString *key = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-        if (!key) { fail(error, @"Stored API key is not valid UTF-8"); return NULL; }
-        return strdup(key.UTF8String);
-    }
 }
 int md_keychain_delete(char **error) {
     @autoreleasepool {

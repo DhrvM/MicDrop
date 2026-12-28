@@ -1,3 +1,4 @@
+mod clock_review;
 mod config;
 mod controller;
 mod delivery;
@@ -20,7 +21,7 @@ use std::{path::PathBuf, time::Instant};
 #[derive(Parser)]
 #[command(
     version,
-    about = "Native macOS dictation with local Parakeet and optional OpenAI cleanup"
+    about = "Native macOS dictation with local Parakeet and local text cleanup"
 )]
 struct Cli {
     #[arg(long, global = true)]
@@ -49,7 +50,7 @@ enum Command {
         #[command(subcommand)]
         action: ConfigAction,
     },
-    /// Manage your OpenAI key in macOS Keychain.
+    /// Remove a legacy MicDrop API key from macOS Keychain.
     Key {
         #[command(subcommand)]
         action: KeyAction,
@@ -66,7 +67,7 @@ enum Command {
         #[arg(long)]
         inject: bool,
     },
-    /// Transform raw text; --remote adds configured OpenAI cleanup.
+    /// Transform raw text locally. The legacy --remote flag is accepted and ignored.
     Text {
         text: String,
         #[arg(long, default_value = "")]
@@ -79,7 +80,7 @@ enum Command {
         #[command(subcommand)]
         action: DictionaryAction,
     },
-    /// Manage macros invoked by saying "insert snippet <name>".
+    /// Manage macros invoked by saying "insert snippet <name>" alone, or "insert snippet <name> finish snippet" inline.
     Snippet {
         #[command(subcommand)]
         action: SnippetAction,
@@ -148,9 +149,7 @@ enum ConfigAction {
 }
 #[derive(Subcommand)]
 enum KeyAction {
-    Set,
     Clear,
-    Status,
 }
 #[derive(Subcommand)]
 enum DictionaryAction {
@@ -215,7 +214,6 @@ fn run(cli: Cli) -> Result<()> {
         };
         return preview::run(state, *r#loop, display, *reduce_motion);
     }
-    config::load_project_env();
     let config_path = cli.config.unwrap_or_else(config::default_path);
     let mut config = Config::load(&config_path)?;
     if let Some(path) = cli.model_dir {
@@ -260,26 +258,10 @@ fn run(cli: Cli) -> Result<()> {
         }
         Command::Key { action } => {
             match action {
-                KeyAction::Set => {
-                    let key = rpassword::prompt_password("OpenAI API key (hidden): ")?;
-                    if !key.starts_with("sk-") || key.trim() != key {
-                        bail!("Expected an OpenAI secret key without surrounding whitespace");
-                    }
-                    platform::keychain_set_api_key(&key)?;
-                    println!("Stored in macOS Keychain. Restart MicDrop to load the new key.");
-                }
                 KeyAction::Clear => {
                     platform::keychain_delete_api_key()?;
-                    println!("Removed Keychain entry.");
+                    println!("Removed legacy Keychain entry.");
                 }
-                KeyAction::Status => println!(
-                    "OpenAI key: {}",
-                    if controller::api_key().is_some() {
-                        "configured"
-                    } else {
-                        "not configured"
-                    }
-                ),
             }
             Ok(())
         }
@@ -307,7 +289,7 @@ fn run(cli: Cli) -> Result<()> {
                 None
             };
             let context = target.as_ref().map(context).unwrap_or_default();
-            let (raw, report) = transcribe_file(&config, &input)?;
+            let (raw, report) = transcribe_file(&config, &input, &context, clean)?;
             let text = if clean {
                 cleanup(&config, &open_store()?, &raw, &context, true)?
             } else {
@@ -418,8 +400,13 @@ fn run(cli: Cli) -> Result<()> {
                     } else {
                         None
                     };
-                    let (raw, _) = transcribe_file(&config, &recovery::audio_path(&root, &id)?)?;
                     let context = target.as_ref().map(context).unwrap_or_default();
+                    let (raw, _) = transcribe_file(
+                        &config,
+                        &recovery::audio_path(&root, &id)?,
+                        &context,
+                        true,
+                    )?;
                     let text = cleanup(&config, &open_store()?, &raw, &context, true)?;
                     println!("{text}");
                     if copy {
@@ -504,23 +491,10 @@ fn cleanup(
     store: &Store,
     raw: &str,
     context: &AppContext,
-    remote: bool,
+    _legacy_remote: bool,
 ) -> Result<String> {
     let local = controller::engine(store)?.process(raw, controller::level(config), context);
-    if !remote || local.skip_remote_cleanup() || config.cleanup == "none" {
-        return Ok(local.text);
-    }
-    if let Some(editor) = controller::editor(config) {
-        let result =
-            runtime()?.block_on(editor.cleanup(&local.text, controller::level(config), context));
-        if let Some(reason) = result.fallback_reason {
-            eprintln!("Cleanup fallback: {reason}");
-        }
-        Ok(result.text)
-    } else {
-        eprintln!("OpenAI key is not configured; used local cleanup. Run micdrop key set.");
-        Ok(local.text)
-    }
+    Ok(local.text)
 }
 
 fn doctor(config: &Config) -> Result<()> {
@@ -540,10 +514,10 @@ fn doctor(config: &Config) -> Result<()> {
     );
     println!("Backend: {} ({} threads)", config.backend, config.threads);
     println!("Accessibility: {}", platform::accessibility_granted(false));
-    println!("OpenAI key: {}", controller::api_key().is_some());
+    println!("Text cleanup: {} (local)", config.cleanup);
     println!(
-        "Cleanup: {} · deadline {} ms",
-        config.cleanup, config.cleanup_timeout_ms
+        "Meeting summary: {} ({})",
+        config.local_summary_model, config.local_summary_url
     );
     println!("Data: {}", config::data_dir().display());
     for device in micdrop_audio::input_devices()? {
@@ -555,6 +529,8 @@ fn doctor(config: &Config) -> Result<()> {
 fn transcribe_file(
     config: &Config,
     path: &std::path::Path,
+    context: &AppContext,
+    cleaned: bool,
 ) -> Result<(String, Vec<micdrop_audio::Transcript>)> {
     let samples = micdrop_audio::read_wav(path)?;
     let recognizer = Recognizer::load_with_hotwords(
@@ -565,11 +541,23 @@ fn transcribe_file(
     let mut reports = Vec::new();
     for chunk in samples.chunks(1600) {
         for utterance in segmenter.push(chunk) {
-            reports.push(recognizer.transcribe(&utterance.samples)?);
+            let original = recognizer.transcribe(&utterance.samples)?;
+            reports.push(review_segment(
+                &recognizer,
+                original,
+                &utterance.samples,
+                clock_review::enabled(&config.backend, &config.cleanup, context, cleaned),
+            ));
         }
     }
     if let Some(tail) = segmenter.flush() {
-        reports.push(recognizer.transcribe(&tail.samples)?);
+        let original = recognizer.transcribe(&tail.samples)?;
+        reports.push(review_segment(
+            &recognizer,
+            original,
+            &tail.samples,
+            clock_review::enabled(&config.backend, &config.cleanup, context, cleaned),
+        ));
     }
     let text = reports
         .iter()
@@ -578,6 +566,17 @@ fn transcribe_file(
         .collect::<Vec<_>>()
         .join(" ");
     Ok((text, reports))
+}
+
+fn review_segment(
+    recognizer: &Recognizer,
+    original: micdrop_audio::Transcript,
+    samples: &[f32],
+    enabled: bool,
+) -> micdrop_audio::Transcript {
+    clock_review::review(original, samples, enabled, |audio| {
+        recognizer.transcribe(audio)
+    })
 }
 
 fn benchmark(config: &Config, input: &std::path::Path, iterations: usize) -> Result<()> {
@@ -607,7 +606,7 @@ fn benchmark(config: &Config, input: &std::path::Path, iterations: usize) -> Res
             "audio_seconds":audio.len() as f64/16_000.0,"model_load_ms":load_ms,"cold_inference_ms":cold.inference_ms,
             "warm_median_ms":median,"warm_p95_ms":p95,"iterations":iterations,
             "real_time_factor":median as f64/(audio.len() as f64/16.0),"text":text,
-            "scope":"STT only; excludes VAD endpoint, network cleanup, and text insertion"
+            "scope":"STT only; excludes VAD endpoint, local text cleanup, and text insertion"
         }),
         None,
     )

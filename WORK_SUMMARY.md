@@ -1,5 +1,35 @@
 # MicDrop work handoff
 
+## December 27, 2026 · MicDrop Stress 0.1.30
+
+The voice-tested baseline is commit `3d8caf7` (build 31). Dictation, commands and cleanup run locally with Parakeet as the default speech model. No OpenAI key is required. The main-branch README was preserved during integration.
+
+### Run the tested build
+
+On the test Mac, open `/Applications/MicDrop Stress.app`. It has its own dictionary, settings and recovery history under `~/Library/Application Support/MicDrop Stress`. The regular app was left untouched. The installed Stress build passed its Accessibility check.
+
+Focus a text field, hold **Control + Option + Space**, speak and release. The menu bar’s **Local Cleanup** submenu shows the active level. Medium is the tested default. Medium and High format spoken times, email addresses, arithmetic and contextual product names in prose. Use the personal dictionary for individual name corrections.
+
+### What was verified
+
+- The user confirmed insertion in ChatGPT, Chrome, Outlook, Slack and Grok Bot on 0.1.29. Version 0.1.30 adds formatting and spacing for consecutive dictations. The full app matrix has yet to be repeated on this build.
+- Five live voice samples on 0.1.30 produced the intended names, email structure, two clock times and arithmetic expression. The email username retained an initial capital. The name test used a personal dictionary entry.
+- All 232 Rust tests passed, along with formatting, Clippy, native insertion and panel tests. The Carbon harness passed 8,000 simulated shortcut cycles across four presets and two modes.
+- The signed disk image passed checksum and signature checks. Its executable passed seven text cases at both Medium and High. All 100 parser fixtures matched. Two of 150 recognition replays differed from the prior baseline because the same time was reformatted in both. Another 208 cached outputs were unchanged.
+
+### Next checks
+
+1. Complete 100 physical shortcut holds and releases. Watch for missed starts, stuck recording and duplicate pastes.
+2. Repeat the app matrix with focus changes and undo. Check the destination before retrying an unconfirmed paste to avoid duplicates.
+3. Test unfamiliar names, spelled addresses and longer natural speech. Decide how to handle email casing without changing intentional spelling.
+
+See [validation details](docs/validation.md) and the [stress checklist](docs/stress-test.txt). Rebuild the local test image with `scripts/package-stress.sh` on a configured Mac. The user tests above do not establish parity with Wispr Flow.
+
+---
+
+<details>
+<summary>Historical October notes, including superseded setup and recovery instructions</summary>
+
 ## October 17 permission and panel repair
 
 This section supersedes the earlier signing/launch state below. The user reported an enabled Accessibility toggle with a denial in MicDrop, and a panel stuck open. A stable **MicDrop Local Development** identity was installed in the login Keychain with explicit user approval, trusted for code signing only. `scripts/bundle.sh` now selects it automatically and protects the existing bundle during builds. Two rebuilt executables with different hashes retained the same certificate-based designated requirement. Details and diagnostics are in [docs/local-signing.md](docs/local-signing.md).
@@ -172,3 +202,5 @@ MICDROP_DATA_DIR="$PWD/.runtime" ./dist/MicDrop.app/Contents/MacOS/micdrop run
 For normal app launch instead, `open /Users/dhruv/BombayLabs/MicDrop/dist/MicDrop.app` uses Application Support data. Make the chosen environment clear so previous recovery records are not mistaken for missing data. Source-only handoff recipients should run setup on their own Mac.
 
 Use short progress updates and avoid unnecessary permission questions. Preserve the user's minimal-UI preference. Continue making focused Git commits, and distinguish implementation, automated verification, and actual device validation in reports.
+
+</details>

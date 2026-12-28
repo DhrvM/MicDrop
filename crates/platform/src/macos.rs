@@ -1,5 +1,5 @@
 use super::*;
-use anyhow::{anyhow, bail, Context};
+use anyhow::{anyhow, Context};
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::{Arc, Mutex};
 
@@ -15,6 +15,7 @@ struct NativeUpdate {
     opacity: f64,
     error_title: *const c_char,
     error_actions: i32,
+    cleanup_level: i32,
 }
 
 extern "C" {
@@ -33,6 +34,7 @@ extern "C" {
         title: *mut *mut c_char,
         error: *mut *mut c_char,
     ) -> *mut c_void;
+    fn md_contextual_dictation(token: *mut c_void, text: *const c_char) -> *mut c_char;
     fn md_release_snapshot(snapshot: *mut c_void);
     fn md_inject_text(snapshot: *mut c_void, text: *const c_char, error: *mut *mut c_char) -> i32;
     fn md_replace_live_text(
@@ -45,8 +47,6 @@ extern "C" {
     fn md_copy_text(text: *const c_char, error: *mut *mut c_char) -> i32;
     fn md_accessibility_granted(prompt: i32) -> i32;
     fn md_microphone_permission(error: *mut *mut c_char) -> i32;
-    fn md_keychain_set(key: *const c_char, error: *mut *mut c_char) -> i32;
-    fn md_keychain_get(error: *mut *mut c_char) -> *mut c_char;
     fn md_keychain_delete(error: *mut *mut c_char) -> i32;
     fn md_free(value: *mut c_void);
 }
@@ -111,17 +111,21 @@ extern "C" fn action_callback(context: *mut c_void, action: i32, value: f64) {
     // No panics may cross the C ABI. A closed channel merely means shutdown.
     let context = unsafe { &*(context.cast::<UiContext>()) };
     let action = match action {
-        0 => UserAction::Toggle,
+        0 => UserAction::ToggleAt(std::time::Instant::now()),
         1 => UserAction::Copy,
         2 => UserAction::Retry,
         3 => UserAction::DeleteWord,
         4 => UserAction::Quit,
         5 => UserAction::SetOpacity(value),
         6 => UserAction::Cancel,
-        7 => UserAction::Start,
+        7 => UserAction::StartAt(std::time::Instant::now()),
         8 => UserAction::Stop,
         9 => UserAction::NextState,
         10 => UserAction::PreviousState,
+        11 => match cleanup_level_from_ui(value) {
+            Some(level) => UserAction::SetCleanupLevel(level),
+            None => return,
+        },
         _ => return,
     };
     let _ = context.actions.send(action);
@@ -147,6 +151,7 @@ extern "C" fn poll_callback(context: *mut c_void) {
             error: error.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
             error_title: title.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
             error_actions: notice.map_or(0, |n| n.actions),
+            cleanup_level: update.cleanup_level.unwrap_or(0),
             opacity: update.opacity.map_or(-1.0, |v| v.clamp(0.25, 1.0)),
         };
         unsafe { md_update_ui(&native) };
@@ -206,6 +211,20 @@ pub fn snapshot_focus() -> Result<TargetSnapshot> {
         window_title,
         native: Arc::new(NativeSnapshot(Mutex::new(ptr))),
     })
+}
+
+/// Ask the frozen focus snapshot for a contextual dictation rewrite. A NULL
+/// result means the native context was unavailable and the original survives.
+/// Returned strings are allocated by native code and released with `md_free`.
+pub fn contextual_dictation(target: &TargetSnapshot, text: &str) -> Option<String> {
+    let text = CString::new(text).ok()?;
+    let native = target.native.0.lock().ok()?;
+    let value = unsafe { md_contextual_dictation(*native, text.as_ptr()) };
+    if value.is_null() {
+        None
+    } else {
+        Some(unsafe { take_string(value) })
+    }
 }
 
 /// Replace the target's selected text through AX when supported. Otherwise send
@@ -329,27 +348,6 @@ pub fn request_microphone_permission() -> Result<bool> {
         native_result(0, error)?;
     }
     Ok(result == 1)
-}
-pub fn keychain_set_api_key(key: &str) -> Result<()> {
-    if key.trim().is_empty() {
-        bail!("The API key cannot be empty");
-    }
-    let key = cstring(key)?;
-    let mut error = std::ptr::null_mut();
-    let result = unsafe { md_keychain_set(key.as_ptr(), &mut error) };
-    native_result(result, error)
-}
-pub fn keychain_get_api_key() -> Result<Option<String>> {
-    let mut error = std::ptr::null_mut();
-    let value = unsafe { md_keychain_get(&mut error) };
-    if !error.is_null() {
-        return Err(anyhow!(unsafe { take_string(error) }));
-    }
-    if value.is_null() {
-        Ok(None)
-    } else {
-        Ok(Some(unsafe { take_string(value) }))
-    }
 }
 pub fn keychain_delete_api_key() -> Result<()> {
     let mut error = std::ptr::null_mut();

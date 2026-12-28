@@ -57,7 +57,9 @@ impl Store {
                trigger TEXT PRIMARY KEY, body TEXT NOT NULL);
              CREATE TABLE IF NOT EXISTS corrections (
                spoken TEXT NOT NULL, corrected TEXT NOT NULL, observations INTEGER NOT NULL,
-               PRIMARY KEY(spoken, corrected));",
+               PRIMARY KEY(spoken, corrected));
+             CREATE TABLE IF NOT EXISTS spoken_corrections (
+               spoken TEXT PRIMARY KEY, corrected TEXT NOT NULL, observations INTEGER NOT NULL);",
         )?;
         Ok(Self { connection })
     }
@@ -65,11 +67,14 @@ impl Store {
     pub fn set_vocabulary(&self, spoken: &str, written: &str) -> Result<()> {
         let spoken = normalized_key(spoken)?;
         validate_value(written)?;
-        self.connection.execute(
+        let transaction = self.connection.unchecked_transaction()?;
+        transaction.execute(
             "INSERT INTO vocabulary(spoken,written,source) VALUES(?1,?2,'manual')
              ON CONFLICT(spoken) DO UPDATE SET written=excluded.written,source='manual'",
             params![spoken, written],
         )?;
+        transaction.execute("DELETE FROM spoken_corrections WHERE spoken=?1", [&spoken])?;
+        transaction.commit()?;
         Ok(())
     }
 
@@ -80,6 +85,7 @@ impl Store {
         // Forget is durable: stale correction evidence must not promote the
         // same mapping again immediately after the user removes it.
         transaction.execute("DELETE FROM corrections WHERE spoken=?1", [&spoken])?;
+        transaction.execute("DELETE FROM spoken_corrections WHERE spoken=?1", [&spoken])?;
         transaction.commit()?;
         Ok(removed)
     }
@@ -164,6 +170,94 @@ impl Store {
         transaction.commit()?;
         Ok(changed)
     }
+
+    /// Record local user-confirmed spoken replacement evidence. Evidence stays
+    /// separate from vocabulary until explicitly reviewed after three matches.
+    pub fn observe_spoken_correction(&self, spoken: &str, corrected: &str) -> Result<()> {
+        let spoken = normalized_key(spoken)?;
+        validate_value(corrected)?;
+        if same_text(&spoken, corrected) {
+            self.connection
+                .execute("DELETE FROM spoken_corrections WHERE spoken=?1", [&spoken])?;
+            return Ok(());
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        // An existing mapping always wins; do not accumulate evidence that could
+        // later compete with a manual or learned vocabulary entry.
+        let already_mapped: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM vocabulary WHERE spoken=?1)",
+            [&spoken],
+            |row| row.get(0),
+        )?;
+        if !already_mapped {
+            transaction.execute(
+                "INSERT INTO spoken_corrections(spoken,corrected,observations) VALUES(?1,?2,1)
+                 ON CONFLICT(spoken) DO UPDATE SET
+                   corrected=excluded.corrected,
+                   observations=CASE WHEN spoken_corrections.corrected=excluded.corrected
+                                     THEN spoken_corrections.observations+1 ELSE 1 END",
+                params![spoken, corrected],
+            )?;
+        }
+        transaction.commit()?;
+        Ok(())
+    }
+
+    /// Return only reviewable voice suggestions. These entries never enter the
+    /// active vocabulary or affect hotwords before the user accepts them.
+    pub fn suggestions(&self) -> Result<Vec<VocabularyEntry>> {
+        let mut stmt = self.connection.prepare(
+            "SELECT evidence.spoken,evidence.corrected FROM spoken_corrections AS evidence
+             WHERE evidence.observations>=3
+               AND NOT EXISTS (SELECT 1 FROM vocabulary WHERE vocabulary.spoken=evidence.spoken)
+             ORDER BY length(evidence.spoken) DESC,evidence.spoken",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(VocabularyEntry {
+                spoken: row.get(0)?,
+                written: row.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    }
+
+    /// Accept or dismiss an eligible suggestion only if its evidence still
+    /// matches and no vocabulary entry has appeared since it was displayed.
+    pub fn review_suggestion(&self, spoken: &str, corrected: &str, accept: bool) -> Result<bool> {
+        let spoken = normalized_key(spoken)?;
+        validate_value(corrected)?;
+        if same_text(&spoken, corrected) {
+            return Ok(false);
+        }
+        let transaction = self.connection.unchecked_transaction()?;
+        let changed = if accept {
+            let inserted = transaction.execute(
+                "INSERT INTO vocabulary(spoken,written,source)
+                 SELECT evidence.spoken,evidence.corrected,'manual'
+                 FROM spoken_corrections AS evidence
+                 WHERE evidence.spoken=?1 AND evidence.corrected=?2 AND evidence.observations>=3
+                   AND NOT EXISTS (SELECT 1 FROM vocabulary WHERE vocabulary.spoken=evidence.spoken)",
+                params![spoken, corrected],
+            )? > 0;
+            if inserted {
+                transaction.execute("DELETE FROM spoken_corrections WHERE spoken=?1", [&spoken])?;
+            }
+            inserted
+        } else {
+            transaction.execute(
+                "DELETE FROM spoken_corrections
+                 WHERE spoken=?1 AND corrected=?2 AND observations>=3
+                   AND NOT EXISTS (SELECT 1 FROM vocabulary WHERE vocabulary.spoken=spoken_corrections.spoken)",
+                params![spoken, corrected],
+            )? > 0
+        };
+        transaction.commit()?;
+        Ok(changed)
+    }
+}
+
+fn same_text(left: &str, right: &str) -> bool {
+    left == right.trim()
 }
 
 fn normalized_key(value: &str) -> Result<String> {
@@ -231,5 +325,153 @@ mod tests {
         assert!(!store.remove_vocabulary("bee").unwrap());
         store.record_correction("bee", "Bea").unwrap();
         assert!(store.vocabulary().unwrap().is_empty());
+    }
+
+    #[test]
+    fn spoken_evidence_requires_three_matches_and_explicit_review() {
+        let store = Store::in_memory().unwrap();
+        for _ in 0..2 {
+            store.observe_spoken_correction("N cube", "Ncube").unwrap();
+            assert!(store.suggestions().unwrap().is_empty());
+            assert!(store.vocabulary().unwrap().is_empty());
+        }
+        store.observe_spoken_correction("N cube", "Ncube").unwrap();
+        assert_eq!(
+            store.suggestions().unwrap(),
+            vec![VocabularyEntry {
+                spoken: "n cube".into(),
+                written: "Ncube".into()
+            }]
+        );
+        assert!(store.vocabulary().unwrap().is_empty());
+        assert!(store.review_suggestion("N cube", "Ncube", true).unwrap());
+        assert_eq!(store.vocabulary().unwrap()[0].written, "Ncube");
+        assert!(store.suggestions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn spoken_evidence_persists_across_local_reopen_and_ignores_legacy_cli_rows() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("micdrop-store-{nonce}.sqlite"));
+        {
+            let store = Store::open(&path).unwrap();
+            store.observe_spoken_correction("API", "API").unwrap();
+            store.observe_spoken_correction("api", "API").unwrap();
+            // CLI correction history remains separate and never becomes a voice suggestion.
+            for _ in 0..3 {
+                store.record_correction("legacy", "Legacy").unwrap();
+            }
+        }
+        {
+            let store = Store::open(&path).unwrap();
+            assert!(store.suggestions().unwrap().is_empty());
+            store.observe_spoken_correction("api", "API").unwrap();
+            assert_eq!(store.suggestions().unwrap()[0].written, "API");
+            assert_eq!(store.vocabulary().unwrap()[0].written, "Legacy");
+        }
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn spoken_conflicts_reset_streak_and_case_only_changes_are_suggested() {
+        let store = Store::in_memory().unwrap();
+        store.observe_spoken_correction("sam", "Sam").unwrap();
+        store.observe_spoken_correction("sam", "Sam").unwrap();
+        store.observe_spoken_correction("sam", "Samuel").unwrap();
+        assert!(store.suggestions().unwrap().is_empty());
+        store.observe_spoken_correction("sam", "Sam").unwrap();
+        assert!(store.suggestions().unwrap().is_empty());
+        store.observe_spoken_correction("sam", "Sam").unwrap();
+        assert!(store.suggestions().unwrap().is_empty());
+        store.observe_spoken_correction("sam", "Sam").unwrap();
+        assert_eq!(store.suggestions().unwrap()[0].written, "Sam");
+
+        store
+            .observe_spoken_correction("literal", "Literal")
+            .unwrap();
+        store
+            .observe_spoken_correction("literal", "literal")
+            .unwrap();
+        store
+            .observe_spoken_correction("literal", "Literal")
+            .unwrap();
+        assert!(!store
+            .suggestions()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.spoken == "literal"));
+        store.observe_spoken_correction("café", "Café").unwrap();
+        store.observe_spoken_correction("café", "Café").unwrap();
+        store.observe_spoken_correction("café", "Café").unwrap();
+        assert!(store
+            .suggestions()
+            .unwrap()
+            .iter()
+            .any(|entry| entry.spoken == "café" && entry.written == "Café"));
+    }
+
+    #[test]
+    fn spoken_review_rejects_stale_or_mismatched_values_and_can_dismiss() {
+        let store = Store::in_memory().unwrap();
+        for _ in 0..3 {
+            store.observe_spoken_correction("bee", "Bea").unwrap();
+        }
+        assert!(!store.review_suggestion("bee", "wrong", true).unwrap());
+        assert!(store.review_suggestion("bee", "Bea", true).unwrap());
+        assert!(!store.review_suggestion("bee", "Bea", true).unwrap());
+
+        for _ in 0..3 {
+            store.observe_spoken_correction("cee", "See").unwrap();
+        }
+        assert!(store.review_suggestion("cee", "See", false).unwrap());
+        assert!(store.suggestions().unwrap().is_empty());
+    }
+
+    #[test]
+    fn manual_vocabulary_precedes_and_clears_spoken_evidence() {
+        let store = Store::in_memory().unwrap();
+        for _ in 0..2 {
+            store.observe_spoken_correction("bee", "Bea").unwrap();
+        }
+        store.set_vocabulary("bee", "Bee").unwrap();
+        store.observe_spoken_correction("bee", "Bea").unwrap();
+        assert!(store.suggestions().unwrap().is_empty());
+        assert_eq!(store.vocabulary().unwrap()[0].written, "Bee");
+        assert!(!store.review_suggestion("bee", "Bea", true).unwrap());
+
+        assert!(store.remove_vocabulary("bee").unwrap());
+        assert!(store.suggestions().unwrap().is_empty());
+        for _ in 0..3 {
+            store.observe_spoken_correction("bee", "Bea").unwrap();
+        }
+        assert_eq!(store.suggestions().unwrap()[0].written, "Bea");
+    }
+
+    #[test]
+    fn old_database_opens_without_losing_manual_or_cli_data() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = std::env::temp_dir().join(format!("micdrop-store-legacy-{nonce}.sqlite"));
+        {
+            let connection = Connection::open(&path).unwrap();
+            connection.execute_batch(
+                "CREATE TABLE vocabulary (spoken TEXT PRIMARY KEY, written TEXT NOT NULL, source TEXT NOT NULL);
+                 CREATE TABLE snippets (trigger TEXT PRIMARY KEY, body TEXT NOT NULL);
+                 CREATE TABLE corrections (spoken TEXT NOT NULL, corrected TEXT NOT NULL, observations INTEGER NOT NULL, PRIMARY KEY(spoken, corrected));
+                 INSERT INTO vocabulary VALUES('n cube','Ncube','manual');
+                 INSERT INTO corrections VALUES('bee','Bea',2);",
+            ).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.vocabulary().unwrap()[0].written, "Ncube");
+        assert!(store.suggestions().unwrap().is_empty());
+        assert!(store.record_correction("bee", "Bea").unwrap());
+        assert!(!store.record_correction("bee", "Bea").unwrap());
+        let _ = fs::remove_file(&path);
     }
 }

@@ -175,6 +175,57 @@ mod tests {
     }
 
     #[test]
+    fn unconfirmed_paste_preserves_multiline_emoji_without_retrying() -> Result<()> {
+        let root = std::env::temp_dir().join(format!("micdrop-delivery-{}", uuid::Uuid::new_v4()));
+        let mut journal = Journal::create(&root)?;
+        journal.append_audio(&vec![0.1; 1600])?;
+        journal.stop()?;
+        let id = journal.record.id.clone();
+        let transcript = "First line 🪿\nSecond line: 🧭";
+        let calls = Cell::new(0);
+
+        let receipt = deliver_journal(&mut journal, &root, None, transcript, || {
+            calls.set(calls.get() + 1);
+            DeliveryReceipt {
+                outcome: DeliveryOutcome::AttemptedUnverified,
+                method: DeliveryMethod::Paste,
+                message: Some("Paste was requested, but confirmation was unavailable".into()),
+            }
+        })?;
+        assert_eq!(calls.get(), 1);
+        assert_eq!(receipt.method, DeliveryMethod::Paste);
+        assert_eq!(receipt.outcome, DeliveryOutcome::AttemptedUnverified);
+
+        // Load the durable record afresh, as the History/recovery path does.
+        let reopened = recovery::list(&root)?
+            .into_iter()
+            .find(|record| record.id == id)
+            .expect("delivery journal remains in recovery storage");
+        assert_eq!(reopened.final_text, transcript);
+        assert_eq!(reopened.delivery.as_ref().unwrap().method, "paste");
+        assert_eq!(
+            reopened.delivery.as_ref().unwrap().state,
+            DeliveryState::AttemptedUnverified
+        );
+        assert!(!reopened.auto_retry_allowed);
+        assert!(!reopened.needs_retry());
+
+        let second_call = Cell::new(false);
+        assert!(deliver_saved(&root, &id, transcript, || {
+            second_call.set(true);
+            DeliveryReceipt {
+                outcome: DeliveryOutcome::Verified,
+                method: DeliveryMethod::Paste,
+                message: None,
+            }
+        })
+        .is_err());
+        assert!(!second_call.get());
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn journal_failure_prevents_native_mutation() -> Result<()> {
         let root = std::env::temp_dir().join(format!("micdrop-delivery-{}", uuid::Uuid::new_v4()));
         let mut journal = Journal::create(&root)?;

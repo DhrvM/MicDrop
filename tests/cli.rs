@@ -23,7 +23,8 @@ impl Sandbox {
             .args(args)
             .env("MICDROP_DATA_DIR", self.root.join("data"))
             .env("MICDROP_SKIP_DOTENV", "1")
-            .env_remove("OPENAI_API_KEY")
+            // A legacy key must not activate any outbound cleanup path.
+            .env("OPENAI_API_KEY", "sk-test-legacy-credential")
             .output()
             .expect("run the built MicDrop CLI")
     }
@@ -62,7 +63,7 @@ fn config_commands_initialize_an_isolated_private_configuration() {
     let shown = sandbox.success(&["config", "show"]);
     assert_eq!(saved.trim(), shown.trim());
     let parsed: toml::Value = toml::from_str(&saved).unwrap();
-    assert_eq!(parsed["cleanup"].as_str(), Some("light"));
+    assert_eq!(parsed["cleanup"].as_str(), Some("medium"));
     assert!(parsed["model_dir"]
         .as_str()
         .unwrap()
@@ -103,6 +104,15 @@ fn global_cleanup_flags_work_on_either_side_of_the_text_subcommand() {
             .status
             .code(),
         Some(2)
+    );
+}
+
+#[test]
+fn legacy_remote_flag_and_api_key_environment_still_run_local_text_cleanup() {
+    let sandbox = Sandbox::new();
+    assert_eq!(
+        sandbox.success(&["text", "um I like plum and hummus", "--remote"]),
+        "I like plum and hummus\n"
     );
 }
 

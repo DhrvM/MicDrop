@@ -1,0 +1,201 @@
+[
+  {
+    "id": "date-backtrack",
+    "wav": "0.wav",
+    "spoken": "Meet on Tuesday, no, I mean Wednesday.",
+    "transcript": "Meet on Tuesday? No, I mean Wednesday.",
+    "parse_expected": "Meet on Wednesday.",
+    "audio_expected": "Meet on Wednesday."
+  },
+  {
+    "id": "amount-backtrack",
+    "wav": "1.wav",
+    "spoken": "It costs fifteen, no, I mean fifty dollars.",
+    "transcript": "It costs 15. No. I mean$50.",
+    "parse_expected": "It costs $50.",
+    "audio_expected": "It costs $50."
+  },
+  {
+    "id": "repeated-start",
+    "wav": "2.wav",
+    "spoken": "We should, we should leave early.",
+    "transcript": "We should, we should leave early.",
+    "parse_expected": "We should leave early.",
+    "audio_expected": "We should leave early."
+  },
+  {
+    "id": "spoken-punctuation",
+    "wav": "3.wav",
+    "spoken": "Hello insert comma Sam insert period.",
+    "transcript": "Hello insert comma sam insert period",
+    "parse_expected": "Hello, sam.",
+    "audio_expected": "Hello, Sam."
+  },
+  {
+    "id": "spoken-paragraph",
+    "wav": "4.wav",
+    "spoken": "First paragraph insert new paragraph next paragraph.",
+    "transcript": "First paragraph insert new paragraph next paragraph",
+    "parse_expected": "First paragraph\n\nnext paragraph",
+    "parse_expected_high": "First paragraph\n\nNext paragraph",
+    "audio_expected": "First paragraph\n\nnext paragraph."
+  },
+  {
+    "id": "spoken-question",
+    "wav": "5.wav",
+    "spoken": "Are we ready insert question mark.",
+    "transcript": "Are we ready insert question mark",
+    "parse_expected": "Are we ready?",
+    "audio_expected": "Are we ready?"
+  },
+  {
+    "id": "literal-period",
+    "wav": "6.wav",
+    "spoken": "Please review the trial period before signing.",
+    "transcript": "Pleview the trial period before signing.",
+    "parse_expected": "Pleview the trial period before signing.",
+    "audio_expected": "Please review the trial period before signing.",
+    "preserve": ["period"]
+  },
+  {
+    "id": "literal-filler-word",
+    "wav": "7.wav",
+    "spoken": "The word um is a filler.",
+    "transcript": "The word um is a filler.",
+    "parse_expected": "The word um is a filler.",
+    "audio_expected": "The word um is a filler.",
+    "preserve": ["um"]
+  },
+  {
+    "id": "date-backtrack-period",
+    "wav": "8.wav",
+    "spoken": "We need to meet on Monday. No, I mean Tuesday.",
+    "transcript": "We need to meet on Monday. No, I mean Tuesday.",
+    "parse_expected": "We need to meet on Tuesday.",
+    "audio_expected": "We need to meet on Tuesday."
+  },
+  {
+    "id": "name-backtrack",
+    "wav": "9.wav",
+    "spoken": "Call Emma, no, I mean Alice tomorrow.",
+    "transcript": "Call Emma. No, I mean Alice tomorrow.",
+    "parse_expected": "Call Alice tomorrow.",
+    "audio_expected": "Call Alice tomorrow."
+  },
+  {
+    "id": "scratch-that",
+    "wav": "10.wav",
+    "spoken": "Send the draft to Maya. Scratch that. Send the draft to Tara.",
+    "transcript": "Send the draft to Ma. Scratch that. Send the draft to Tara.",
+    "parse_expected": "Send the draft to Tara.",
+    "audio_expected": "Send the draft to Tara."
+  },
+  {
+    "id": "numbered-list",
+    "wav": "11.wav",
+    "spoken": "Start numbered list buy tea next point buy milk end list.",
+    "transcript": "Start numbered list by t next point by milk end list.",
+    "parse_expected": "1. by t\n2. by milk\n",
+    "audio_expected": "1. buy tea\n2. buy milk\n"
+  },
+  {
+    "id": "date-backtrack-afternoon",
+    "wav": "12.wav",
+    "spoken": "Let us meet Friday, no, I mean Thursday afternoon.",
+    "transcript": "Let us meet Friday, no, I mean Thursday afternoon.",
+    "parse_expected": "Let us meet Thursday afternoon.",
+    "audio_expected": "Let us meet Thursday afternoon."
+  },
+  {
+    "id": "time-backtrack",
+    "wav": "13.wav",
+    "spoken": "The appointment is at ten, no, I mean eleven.",
+    "transcript": "The appointment is at 10. No, I mean 11.",
+    "parse_expected": "The appointment is at 11.",
+    "audio_expected": "The appointment is at 11."
+  },
+  {
+    "id": "name-backtrack-tonight",
+    "wav": "14.wav",
+    "spoken": "Call David, no, I mean Robert tonight.",
+    "transcript": "Call David, no, I mean Robert tonight.",
+    "parse_expected": "Call Robert tonight.",
+    "audio_expected": "Call Robert tonight."
+  },
+  {
+    "id": "amount-backtrack-dollars",
+    "wav": "15.wav",
+    "spoken": "The fee is twelve, no, I mean twenty dollars.",
+    "transcript": "The fee is 12, no, I mean$20.",
+    "parse_expected": "The fee is $20.",
+    "audio_expected": "The fee is $20."
+  },
+  {
+    "id": "reported-backtrack",
+    "wav": "16.wav",
+    "spoken": "She said Tuesday, no, I mean Wednesday.",
+    "transcript": "She said Tuesday. No, I mean Wednesday.",
+    "parse_expected": "She said Tuesday. No, I mean Wednesday.",
+    "audio_expected": "She said Tuesday, no, I mean Wednesday."
+  },
+  {
+    "id": "recognizer-arm",
+    "wav": "17.wav",
+    "spoken": "What does um mean in English?",
+    "transcript": "What does arm mean in English?",
+    "parse_expected": "What does arm mean in English?",
+    "audio_expected": "What does um mean in English?",
+    "preserve": ["arm"]
+  },
+  {
+    "id": "recognizer-drops-uh",
+    "wav": "18.wav",
+    "spoken": "Please write the word uh on the board.",
+    "transcript": "Please write the word on the board.",
+    "parse_expected": "Please write the word on the board.",
+    "audio_expected": "Please write the word uh on the board."
+  },
+  {
+    "id": "filler-at-start",
+    "wav": "19.wav",
+    "spoken": "Um, could you check the report?",
+    "transcript": "Um, could you check the report?",
+    "parse_expected": "could you check the report?",
+    "parse_expected_high": "Could you check the report?",
+    "audio_expected": "Could you check the report?"
+  },
+  {
+    "id": "repeated-start-tomorrow",
+    "wav": "20.wav",
+    "spoken": "We can we can finish the release tomorrow.",
+    "transcript": "We can we can finish the release tomorrow.",
+    "parse_expected": "We can finish the release tomorrow.",
+    "audio_expected": "We can finish the release tomorrow."
+  },
+  {
+    "id": "no-mean-it",
+    "wav": "21.wav",
+    "spoken": "Monday is fine. No, I mean it.",
+    "transcript": "Monday is fine. No, I mean it.",
+    "parse_expected": "Monday is fine. No, I mean it.",
+    "audio_expected": "Monday is fine. No, I mean it."
+  },
+  {
+    "id": "literal-insert-comma-request",
+    "wav": "22.wav",
+    "spoken": "Please insert a comma between those words.",
+    "transcript": "Please insert a comma between those words.",
+    "parse_expected": "Please insert a comma between those words.",
+    "audio_expected": "Please insert a comma between those words.",
+    "preserve": ["insert a comma"]
+  },
+  {
+    "id": "literal-insert-comma-mention",
+    "wav": "23.wav",
+    "spoken": "The phrase insert comma is in the instructions.",
+    "transcript": "The phrase insert comma is in the instructions.",
+    "parse_expected": "The phrase insert comma is in the instructions.",
+    "audio_expected": "The phrase insert comma is in the instructions.",
+    "preserve": ["insert comma"]
+  }
+]

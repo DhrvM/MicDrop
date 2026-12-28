@@ -3,15 +3,11 @@ name = "micdrop-text"
 version = "0.1.0"
 edition = "2021"
 license = "MIT"
-description = "Local dictation transforms, personal vocabulary, and bounded OpenAI cleanup"
+description = "Local dictation transforms and personal vocabulary"
 
 [dependencies]
 regex = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-
-[dev-dependencies]
-tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
