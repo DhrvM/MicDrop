@@ -2,6 +2,23 @@
 
 ## Local dictation and commands
 
+### Presses during startup and delivery in 0.1.26
+
+The native callback timestamps start and toggle requests before putting them
+on the controller queue. The controller compares them with the completion
+time of the previous take. A press queued during a blocking paste cannot
+start a new recording afterward. A fresh press after completion is eligible.
+The notch explains a missed start for up to three seconds, while recording,
+success and delivery problems take precedence.
+
+The workspace passed 222 Rust tests, formatting and Clippy. All nine native
+suites passed, including shortcut registration with Stress 0.1.25 running.
+The busy and ready notices fit the floating and notch previews, followed by
+the compact recording indicator. Both local engines produced unchanged
+cleanup results on 208 cached recognitions. The timing checks use simulated
+press times. A physical rapid restart during a live ChatGPT paste remains
+a manual check.
+
 ### Shortcut release and ChatGPT insertion in 0.1.25
 
 The native panel test drives 100 simulated holds per preset (400 total).

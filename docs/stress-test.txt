@@ -35,6 +35,13 @@ STRESS CHECKS
   Switch back to Hold to dictate for the remaining release tests.
 • Repeat 100 holds, mixing quick taps, long pauses and rapid restarts.
   Check for lost releases, duplicate text or a microphone that stays active.
+• Hold the shortcut while the model is loading. If MicDrop says “Shortcut
+  received”, release the keys. Check that recording does not begin by
+  itself when loading finishes. Try a fresh hold once the app is ready.
+• In an unsent ChatGPT draft, finish a take and immediately tap the shortcut
+  during transcription or paste. Check for a single insertion, no delayed
+  recording and a working next hold. A press after completion starts a
+  new take normally.
 • Try releasing Option before Space, then try the reverse order. After
   releasing all keys, check that recording ends once and the next hold works.
   Repeat with Control–Option–D. Restore your preferred shortcut afterward.
