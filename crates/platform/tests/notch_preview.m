@@ -261,6 +261,57 @@ static void pollPreview(void *context) {
             assertPreviewFits(d);
             snapshot(d.notchView, @"same-word-heard-twice");
             break;
+        case 13:
+            update.phase = MDError;
+            update.recording = 0;
+            update.busy = 1;
+            update.error_title = "Shortcut received";
+            update.error = "Still finishing the last take. No new recording started.";
+            update.error_actions = 0;
+            md_update_ui(&update);
+            assert(d.busy && !d.recording && d.hasError && !d.compact);
+            assert([d.statusLabel.stringValue isEqualToString:@"Shortcut received"]);
+            assert([d.preview.stringValue isEqualToString:[NSString stringWithUTF8String:update.error]]);
+            assert(d.toggleButton.hidden && d.retryButton.hidden && d.clipboardButton.hidden);
+            assert(d.permissionsErrorButton.hidden && d.historyErrorButton.hidden);
+            assert(!d.dismissButton.hidden && d.cancelButton.hidden);
+            assertPreviewFits(d);
+            snapshot(d.notchView, @"shortcut-received-busy");
+            [d dismissError:nil];
+            md_update_ui(&update);
+            assert(!d.hasError && d.errorDismissed && d.busy);
+            break;
+        case 14:
+            update.phase = MDError;
+            update.recording = 0;
+            update.busy = 0;
+            update.error_title = "Shortcut received";
+            update.error = "Ready now. Press the shortcut again to dictate.";
+            update.error_actions = 0;
+            md_update_ui(&update);
+            assert(!d.busy && !d.recording && d.hasError && !d.errorDismissed);
+            assert([d.statusLabel.stringValue isEqualToString:@"Shortcut received"]);
+            assert([d.preview.stringValue isEqualToString:[NSString stringWithUTF8String:update.error]]);
+            assert(d.toggleButton.hidden && d.retryButton.hidden && d.clipboardButton.hidden);
+            assert(d.permissionsErrorButton.hidden && d.historyErrorButton.hidden);
+            assert(!d.dismissButton.hidden && d.cancelButton.hidden);
+            assertPreviewFits(d);
+            snapshot(d.notchView, @"shortcut-ready");
+            break;
+        case 15:
+            update.phase = MDSpeaking;
+            update.recording = 1;
+            update.busy = 0;
+            update.error_title = NULL;
+            update.error = NULL;
+            update.error_actions = 0;
+            update.transcript = "A fresh capture is in progress.";
+            md_update_ui(&update);
+            assert(d.recording && !d.busy && !d.hasError && d.errorMessage == nil);
+            assert([d.preview.stringValue isEqualToString:@"A fresh capture is in progress."]);
+            assert(d.compact && !d.statusLabel.hidden && !d.timerLabel.hidden);
+            snapshot(d.notchView, @"shortcut-capture");
+            break;
         default:
             update.error = NULL;
             update.error_title = NULL;
