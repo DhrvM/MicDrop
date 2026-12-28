@@ -30,16 +30,17 @@ In supported apps, words appear as you speak. On a MacBook, the notch shows when
 
 ### How fast is local dictation?
 
-MicDrop updates your draft about every **250 ms** as you speak. On an M5 Pro, the first two correct words appeared **404 ms sooner** in [replay tests](docs/benchmarks/live-preview.md) than with our previous previews.
+After the first preview, MicDrop updates your draft about every **250 ms**. In a [real-time replay](docs/benchmarks/0.1.34.md#how-much-work-remains-when-you-stop), MicDrop needed a median of **25 ms** to finish recognizing speech after the audio ended. Cleanup and insertion take additional time.
 
-We also tested 30 English recordings on the same Mac. Both apps used Parakeet v3 on Metal.
+We tested 30 English recordings on an M5 Pro MacBook Pro. Both apps used Parakeet v3 on Metal and were about equally fast on whole files.
 
-| Local transcription | MicDrop | Handy 0.10.3 |
+| Median result | MicDrop | Handy 0.10.3 |
 | --- | ---: | ---: |
-| Median warm transcription | 48 ms | 48.5 ms |
-| Median peak process memory | 269 MB | 287 MB |
+| Warm file transcription | 48 ms | 48.5 ms |
+| Peak memory during file transcription | 269 MB | 287 MB |
+| Desktop memory while idle | 143 MB | 46 MB |
 
-[How we measured](docs/benchmarks/0.1.34.md) · These figures cover file transcription. Live previews, cleanup and typing into an app add work. Handy used less memory at idle.
+MicDrop keeps its speech model ready between recordings. Handy had no visible speech worker during the idle test. [Benchmark details and accuracy](docs/benchmarks/0.1.34.md) · [Live preview comparison](docs/benchmarks/live-preview.md)
 
 Speech recognition and text cleanup run on your Mac.
 
