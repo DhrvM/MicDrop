@@ -17,6 +17,13 @@ disposable profiles in sequence. The check passed for both the empty field
 and the six-character Monday selection. It checks the proposed replacement
 in memory. It does not type, paste or send anything in Chrome.
 
+For a real paste, run `sh scripts/tests/chrome-focus.sh --paste` between
+dictations. Both modes bring the disposable windows to the foreground.
+The paste mode temporarily replaces the system clipboard, so save anything
+important first. It uses the same delivery path as the app and checks the
+resulting text and caret. Both pages are local and have no submit action.
+This check does not exercise the microphone, shortcut or third-party sites.
+
 ### Presses during startup and delivery in 0.1.26
 
 The native callback timestamps start and toggle requests before putting them
