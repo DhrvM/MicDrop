@@ -117,6 +117,7 @@ struct Session {
     started: Instant,
     stopped: bool,
     is_retry: bool,
+    started_by_hold: bool,
     retry_source: Option<String>,
     hotwords: Vec<String>,
     clock_review: bool,
@@ -128,6 +129,14 @@ struct Session {
     pause_by_segment: HashMap<u64, u32>,
     last_segment_id: Option<u64>,
     auto_pause_segment: Option<u64>,
+}
+
+fn should_stop_for_action(action: UserAction, session_started_by_hold: Option<bool>) -> bool {
+    match action {
+        UserAction::Toggle => session_started_by_hold.is_some(),
+        UserAction::Stop => session_started_by_hold == Some(true),
+        _ => false,
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -696,7 +705,12 @@ fn control(
                         state.error = Some(notice::describe(&error.to_string()));
                     }
                 }
-                UserAction::Toggle | UserAction::Stop if session.is_some() => {
+                action @ (UserAction::Toggle | UserAction::Stop)
+                    if should_stop_for_action(
+                        action.clone(),
+                        session.as_ref().map(|active| active.started_by_hold),
+                    ) =>
+                {
                     if let Some(active) = session.as_mut().filter(|s| !s.stopped) {
                         if let Err(error) = stop_session(active, &work_queue) {
                             failure = Some(error.to_string());
@@ -777,6 +791,7 @@ fn control(
                             started: Instant::now(),
                             stopped: false,
                             is_retry: retry,
+                            started_by_hold: matches!(action, UserAction::Start),
                             retry_source: retry_audio.as_ref().map(|(id, _)| id.clone()),
                             hotwords: hotwords(&store, &config)?,
                             clock_review,
@@ -1765,6 +1780,21 @@ mod tests {
         assert_eq!(ui_phase(&state, true, false, local), UiPhase::LocalSuccess);
         state.error = Some(notice::describe("Delivery unconfirmed"));
         assert_eq!(ui_phase(&state, true, false, local), UiPhase::Error);
+    }
+
+    #[test]
+    fn release_stops_only_a_session_started_by_the_hold_shortcut() {
+        // A Start press ignored during manual recording must not let its
+        // unmatched release stop that recording.
+        assert!(!should_stop_for_action(UserAction::Stop, None));
+        assert!(!should_stop_for_action(UserAction::Stop, Some(false)));
+        assert!(should_stop_for_action(UserAction::Stop, Some(true)));
+
+        // Toggle remains able to stop hold sessions, and a retry/manual
+        // session remains protected from a stale hold release.
+        assert!(should_stop_for_action(UserAction::Toggle, Some(true)));
+        assert!(should_stop_for_action(UserAction::Toggle, Some(false)));
+        assert!(!should_stop_for_action(UserAction::Stop, Some(false)));
     }
 
     #[test]
