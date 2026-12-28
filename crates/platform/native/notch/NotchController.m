@@ -135,6 +135,7 @@ static NSColor *mdPureBlack(void) {
 @property NSUInteger shortcutKeyUpSamples;
 @property BOOL carbonReleaseSawPrimaryDown;
 @property EventTime lastHotkeyPressTime;
+@property EventTime lastHotkeyEdgeTime;
 @property BOOL toggleActionPending;
 @property BOOL toggleActionTargetRecording;
 @property NSTimeInterval toggleActionAt;
@@ -359,6 +360,11 @@ static void md_observeShortcutKey(MDDelegate *delegate, BOOL down) {
 // A press always comes from Carbon. The sampled primary-key state only
 // repairs a missing release; it can never start a shortcut by itself.
 static void md_acceptHotkeyPress(MDDelegate *delegate, BOOL primaryDown, EventTime eventTime) {
+    // EventTime zero is unavailable and keeps the existing edge fallback. For
+    // known times, only strictly newer presses may advance the latch; equal
+    // timestamps are duplicates (including delayed presses after release).
+    if (eventTime && delegate.lastHotkeyEdgeTime &&
+        eventTime <= delegate.lastHotkeyEdgeTime) return;
     BOOL firstPress = !delegate.hotkeyDown;
     if (!firstPress && delegate.carbonReleaseSawPrimaryDown &&
         eventTime && delegate.lastHotkeyPressTime && eventTime > delegate.lastHotkeyPressTime) {
@@ -373,13 +379,19 @@ static void md_acceptHotkeyPress(MDDelegate *delegate, BOOL primaryDown, EventTi
         delegate.shortcutKeyUpSamples = 0;
         delegate.carbonReleaseSawPrimaryDown = NO;
         delegate.lastHotkeyPressTime = eventTime;
+        if (eventTime) delegate.lastHotkeyEdgeTime = eventTime;
     }
     md_hotkeyTransition(delegate, YES);
     if (firstPress && primaryDown) md_observeShortcutKey(delegate, YES);
 }
 
 static void md_acceptHotkeyRelease(MDDelegate *delegate, BOOL primaryDown, EventTime eventTime) {
+    // A release at the press timestamp can be legitimate for very fast taps;
+    // reject only timestamps older than the high-water mark.
+    if (eventTime && delegate.lastHotkeyEdgeTime &&
+        eventTime < delegate.lastHotkeyEdgeTime) return;
     if (eventTime && delegate.lastHotkeyPressTime && eventTime < delegate.lastHotkeyPressTime) return;
+    if (eventTime) delegate.lastHotkeyEdgeTime = eventTime;
     if (primaryDown) {
         // The first primary-key sample may have been missed. Arm from this
         // release event, then let later samples observe the eventual key-up.

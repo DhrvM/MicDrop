@@ -2,6 +2,23 @@
 
 ## Local dictation and commands
 
+### Replayed shortcut presses in 0.1.28
+
+On 0.1.27, replaying a timestamped press after its release emitted a second
+start and left the shortcut down. The new regression failed against that
+controller. In 0.1.28, a known press timestamp must be newer than the last
+accepted edge. Equal-time releases can still finish a tap. An ignored
+repeat cannot suppress a delayed release. Unknown timestamps retain the
+existing behavior.
+
+Run `sh scripts/tests/panel-state.sh` to exercise those cases, including
+recovery by key sampling, reset and hands-free mode. This is a simulation.
+If a press arrives after the physical key is up, the key is never observed
+down and the release event is lost, the next press can still merge with the
+previous hold. The timer cannot distinguish that case from unavailable key
+state during a long recording. Physical quick taps and long holds still need
+testing.
+
 ### Chrome focus and insertion in 0.1.27
 
 In two new Chrome profiles, looking up the focused element returned

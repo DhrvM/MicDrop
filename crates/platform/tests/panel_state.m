@@ -12,6 +12,13 @@ static void recordHotkey(void *context, int action, double value) {
     (void)context; (void)value;
     hotkeyActions[hotkeyActionCount++] = action;
 }
+typedef struct { int values[32]; int count; } MDHotkeyLedger;
+static void recordHotkeyIsolated(void *context, int action, double value) {
+    (void)value;
+    MDHotkeyLedger *ledger = context;
+    assert(ledger->count < 32);
+    ledger->values[ledger->count++] = action;
+}
 
 // Drive the same sampled primary-key path used by the Carbon monitor, without
 // posting physical events or reading global input state.
@@ -148,6 +155,81 @@ int main(void) {
         sampleShortcut(delegate, NO);
         sampleShortcut(delegate, NO);
         assert(!delegate.hotkeyDown && hotkeyActionCount == afterSleep + 1);
+
+        // Event timestamps reject stale Carbon edges after a completed pair.
+        // These cases use a private ledger so earlier stress-loop counts do
+        // not affect their assertions.
+        MDHotkeyLedger ledger = {0};
+        MDHeadlessDelegate *timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        carbonPress(timestampDelegate, YES, 40000);
+        carbonRelease(timestampDelegate, NO, 40010);
+        assert(ledger.count == 2 && ledger.values[0] == 7 && ledger.values[1] == 8);
+        carbonPress(timestampDelegate, NO, 39999); // Older than accepted release.
+        carbonPress(timestampDelegate, NO, 40010); // Identical to accepted release.
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 2);
+        carbonRelease(timestampDelegate, NO, 40010); // Duplicate equal release.
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 2);
+        carbonPress(timestampDelegate, YES, 40011); // Later edge is accepted.
+        assert(timestampDelegate.hotkeyDown && ledger.count == 3 && ledger.values[2] == 7);
+        carbonPress(timestampDelegate, YES, 40011); // Duplicate same-time press.
+        assert(timestampDelegate.hotkeyDown && ledger.count == 3);
+        carbonRelease(timestampDelegate, NO, 40011); // Equal to this press is legitimate.
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 4 && ledger.values[3] == 8);
+
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        carbonPress(timestampDelegate, YES, 41000);
+        sampleShortcut(timestampDelegate, NO);
+        sampleShortcut(timestampDelegate, NO); // Sampled key-up finishes the pair.
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 2);
+        carbonPress(timestampDelegate, NO, 41000); // Delayed duplicate after sampled key-up.
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 2);
+        carbonPress(timestampDelegate, YES, 42000);
+        [timestampDelegate resetHotkeyState:nil];
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 4 && ledger.values[3] == 6);
+        carbonPress(timestampDelegate, NO, 42000); // Delayed duplicate after reset.
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 4);
+
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        timestampDelegate.shortcutMode = 1;
+        carbonPress(timestampDelegate, YES, 43000);
+        assert(ledger.count == 1 && ledger.values[0] == 0);
+        carbonPress(timestampDelegate, YES, 43000); // Same-time duplicate cannot toggle twice.
+        carbonRelease(timestampDelegate, NO, 43000);
+        carbonRelease(timestampDelegate, NO, 43001);
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 1);
+
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        carbonPress(timestampDelegate, YES, 0); // Timestamp zero uses edge fallback.
+        carbonRelease(timestampDelegate, NO, 0);
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 2 &&
+               ledger.values[0] == 7 && ledger.values[1] == 8);
+
+        memset(&ledger, 0, sizeof(ledger));
+        timestampDelegate = [MDHeadlessDelegate new];
+        timestampDelegate.display = -1;
+        timestampDelegate.action = recordHotkeyIsolated;
+        timestampDelegate.context = &ledger;
+        carbonPress(timestampDelegate, YES, 45000);
+        carbonPress(timestampDelegate, YES, 45020); // Repeat while the same hold is active.
+        carbonRelease(timestampDelegate, NO, 45010); // Delayed release belongs to the original hold.
+        assert(!timestampDelegate.hotkeyDown && ledger.count == 2 &&
+               ledger.values[0] == 7 && ledger.values[1] == 8);
+
         delegate.action = NULL;
         MDUpdate update = {0};
         update.error = "Accessibility denied";
