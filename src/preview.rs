@@ -56,6 +56,7 @@ fn drive(actions: Receiver<UserAction>, ui: Sender<UiUpdate>, initial: UiPhase, 
     let mut changed_at = Instant::now();
     loop {
         while let Ok(action) = actions.try_recv() {
+            let (action, _queued_at) = action.into_timed_action();
             let next = match action {
                 UserAction::Quit => return,
                 UserAction::NextState => PHASES[(index + 1) % PHASES.len()],

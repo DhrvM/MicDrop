@@ -110,14 +110,14 @@ extern "C" fn action_callback(context: *mut c_void, action: i32, value: f64) {
     // No panics may cross the C ABI. A closed channel merely means shutdown.
     let context = unsafe { &*(context.cast::<UiContext>()) };
     let action = match action {
-        0 => UserAction::Toggle,
+        0 => UserAction::ToggleAt(std::time::Instant::now()),
         1 => UserAction::Copy,
         2 => UserAction::Retry,
         3 => UserAction::DeleteWord,
         4 => UserAction::Quit,
         5 => UserAction::SetOpacity(value),
         6 => UserAction::Cancel,
-        7 => UserAction::Start,
+        7 => UserAction::StartAt(std::time::Instant::now()),
         8 => UserAction::Stop,
         9 => UserAction::NextState,
         10 => UserAction::PreviousState,

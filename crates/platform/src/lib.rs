@@ -9,6 +9,10 @@ pub enum UserAction {
     PreviousState,
     Toggle,
     Start,
+    /// Toggle queued by a native control, timestamped before blocking delivery.
+    ToggleAt(std::time::Instant),
+    /// Start queued by a native control, timestamped before blocking delivery.
+    StartAt(std::time::Instant),
     Stop,
     SetCleanupLevel(i32),
     Copy,
@@ -17,6 +21,17 @@ pub enum UserAction {
     Quit,
     Cancel,
     SetOpacity(f64),
+}
+
+impl UserAction {
+    /// Strip enqueue time from actions while retaining it for admission logic.
+    pub fn into_timed_action(self) -> (Self, Option<std::time::Instant>) {
+        match self {
+            Self::StartAt(at) => (Self::Start, Some(at)),
+            Self::ToggleAt(at) => (Self::Toggle, Some(at)),
+            action => (action, None),
+        }
+    }
 }
 
 /// Stable values shared with native/notch/NotchState.h.
@@ -265,5 +280,22 @@ mod tests {
         for value in [0.0, 5.0, -1.0, 1.5, f64::NAN, f64::INFINITY] {
             assert_eq!(cleanup_level_from_ui(value), None);
         }
+    }
+
+    #[test]
+    fn timed_actions_normalize_and_preserve_enqueue_time() {
+        let at = std::time::Instant::now();
+        assert_eq!(
+            UserAction::StartAt(at).into_timed_action(),
+            (UserAction::Start, Some(at))
+        );
+        assert_eq!(
+            UserAction::ToggleAt(at).into_timed_action(),
+            (UserAction::Toggle, Some(at))
+        );
+        assert_eq!(
+            UserAction::Retry.into_timed_action(),
+            (UserAction::Retry, None)
+        );
     }
 }

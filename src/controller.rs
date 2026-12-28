@@ -236,6 +236,78 @@ fn publishable_preview(processed: &micdrop_text::ProcessedText) -> Option<&str> 
 const SPEAKING_RMS_THRESHOLD: f32 = 0.012;
 const SUCCESS_PHASE_DURATION: Duration = Duration::from_millis(750);
 const SUCCESS_HINT_DURATION: Duration = Duration::from_secs(4);
+const ACTION_HINT_DURATION: Duration = Duration::from_secs(3);
+
+#[derive(Clone)]
+struct ActionHint {
+    until: Instant,
+}
+
+fn ignored_press_notice(phase: UiPhase) -> platform::Notice {
+    let body = match phase {
+        UiPhase::Loading => {
+            "The speech model is loading. No recording started. Try again when ready."
+        }
+        UiPhase::Transcribing | UiPhase::Cleaning => {
+            "Still finishing the last take. No new recording started."
+        }
+        _ => "Ready now. Press the shortcut again to dictate.",
+    };
+    platform::Notice {
+        title: "Shortcut received".into(),
+        body: body.into(),
+        actions: 0,
+    }
+}
+
+fn presentation_update(state: &UiUpdate, hint: Option<&ActionHint>, now: Instant) -> UiUpdate {
+    let mut outgoing = state.clone();
+    if state.error.is_none()
+        && !state.recording
+        && !matches!(
+            state.phase,
+            UiPhase::Success | UiPhase::LocalSuccess | UiPhase::Copied
+        )
+        && hint.is_some_and(|hint| now < hint.until)
+    {
+        outgoing.error = Some(ignored_press_notice(state.phase));
+        outgoing.phase = UiPhase::Error;
+    }
+    outgoing
+}
+
+fn should_hint_ignored_press(
+    action: &UserAction,
+    ready: bool,
+    session_stopped: Option<bool>,
+) -> bool {
+    if !matches!(action, UserAction::Start | UserAction::Toggle) {
+        return false;
+    }
+    if !ready {
+        return true;
+    }
+    session_stopped.unwrap_or_default()
+}
+
+fn is_stale_shortcut_press(
+    action: &UserAction,
+    pressed_at: Option<Instant>,
+    cutoff: Option<Instant>,
+) -> bool {
+    matches!(action, UserAction::Start | UserAction::Toggle)
+        && pressed_at
+            .zip(cutoff)
+            .is_some_and(|(pressed, cutoff)| pressed <= cutoff)
+}
+
+fn is_new_take_action(action: &UserAction, ready: bool, session_exists: bool) -> bool {
+    matches!(
+        action,
+        UserAction::Toggle | UserAction::Start | UserAction::Retry
+    ) && ready
+        && !session_exists
+}
 
 fn ui_phase(state: &UiUpdate, ready: bool, cleaning: bool, success: Option<UiPhase>) -> UiPhase {
     if state
@@ -567,6 +639,8 @@ fn control(
         .unwrap_or_default();
     let mut last_ui = Instant::now();
     let mut success_until = None;
+    let mut action_hint: Option<ActionHint> = None;
+    let mut completed_take_cutoff: Option<Instant> = None;
     let mut prompted_for_accessibility = false;
     let mut last_permission_check = Instant::now();
     loop {
@@ -587,7 +661,35 @@ fn control(
                 }
             }
         }
-        while let Ok(action) = actions.try_recv() {
+        while let Ok(queued_action) = actions.try_recv() {
+            let (action, pressed_at) = queued_action.into_timed_action();
+            let finishing_press =
+                is_stale_shortcut_press(&action, pressed_at, completed_take_cutoff);
+            if finishing_press {
+                action_hint = Some(ActionHint {
+                    until: Instant::now() + ACTION_HINT_DURATION,
+                });
+                continue;
+            }
+            if should_hint_ignored_press(
+                &action,
+                ready,
+                session.as_ref().map(|active| active.stopped),
+            ) {
+                action_hint = Some(ActionHint {
+                    until: Instant::now() + ACTION_HINT_DURATION,
+                });
+            } else if matches!(action, UserAction::Cancel)
+                || is_new_take_action(&action, ready, session.is_some())
+                || matches!(action, UserAction::Toggle | UserAction::Stop)
+                    && should_stop_for_action(
+                        action.clone(),
+                        session.as_ref().map(|active| active.started_by_hold),
+                    )
+                    && session.as_ref().is_some_and(|active| !active.stopped)
+            {
+                action_hint = None;
+            }
             match action {
                 UserAction::Quit => {
                     if let Some(mut active) = session.take() {
@@ -1461,6 +1563,7 @@ fn control(
             } else {
                 text
             });
+            completed_take_cutoff = Some(Instant::now());
         }
         if state
             .error
@@ -1480,7 +1583,8 @@ fn control(
                     .filter(|(until, _)| Instant::now() < *until)
                     .map(|(_, phase)| phase),
             );
-            if ui.send(state.clone()).is_err() {
+            let outgoing = presentation_update(&state, action_hint.as_ref(), Instant::now());
+            if ui.send(outgoing).is_err() {
                 break;
             }
             last_ui = Instant::now();
@@ -1795,6 +1899,134 @@ mod tests {
         assert!(should_stop_for_action(UserAction::Toggle, Some(true)));
         assert!(should_stop_for_action(UserAction::Toggle, Some(false)));
         assert!(!should_stop_for_action(UserAction::Stop, Some(false)));
+    }
+
+    #[test]
+    fn ignored_shortcut_feedback_is_actionless_and_presentation_only() {
+        let now = Instant::now();
+        let hint = ActionHint {
+            until: now + ACTION_HINT_DURATION,
+        };
+        let state = UiUpdate {
+            phase: UiPhase::Loading,
+            busy: true,
+            transcript: Some("Loading local speech model…".into()),
+            ..Default::default()
+        };
+        let overlay = presentation_update(&state, Some(&hint), now);
+        assert_eq!(overlay.error.as_ref().unwrap().actions, 0);
+        assert_eq!(overlay.error.as_ref().unwrap().title, "Shortcut received");
+        assert_eq!(overlay.phase, UiPhase::Error);
+        assert_eq!(overlay.transcript, state.transcript);
+        assert!(state.error.is_none());
+        assert!(presentation_update(&state, Some(&hint), hint.until)
+            .error
+            .is_none());
+    }
+
+    #[test]
+    fn ignored_shortcut_notices_match_loading_busy_and_ready_copy() {
+        assert_eq!(
+            ignored_press_notice(UiPhase::Loading).body,
+            "The speech model is loading. No recording started. Try again when ready."
+        );
+        for phase in [UiPhase::Transcribing, UiPhase::Cleaning] {
+            assert_eq!(
+                ignored_press_notice(phase).body,
+                "Still finishing the last take. No new recording started."
+            );
+        }
+        assert_eq!(
+            ignored_press_notice(UiPhase::Idle).body,
+            "Ready now. Press the shortcut again to dictate."
+        );
+    }
+
+    #[test]
+    fn ignored_shortcut_feedback_yields_to_recording_and_real_errors() {
+        let now = Instant::now();
+        let hint = ActionHint {
+            until: now + ACTION_HINT_DURATION,
+        };
+        let recording = UiUpdate {
+            recording: true,
+            ..Default::default()
+        };
+        assert!(presentation_update(&recording, Some(&hint), now)
+            .error
+            .is_none());
+        let success = UiUpdate {
+            phase: UiPhase::Success,
+            ..Default::default()
+        };
+        assert!(presentation_update(&success, Some(&hint), now)
+            .error
+            .is_none());
+        let error = UiUpdate {
+            error: Some(notice::describe("Delivery failed")),
+            ..Default::default()
+        };
+        assert_eq!(
+            presentation_update(&error, Some(&hint), now).error,
+            error.error
+        );
+    }
+
+    #[test]
+    fn ignored_shortcut_classifier_preserves_manual_controls_and_reports_busy_states() {
+        assert!(should_hint_ignored_press(&UserAction::Start, false, None));
+        assert!(should_hint_ignored_press(
+            &UserAction::Toggle,
+            true,
+            Some(true)
+        ));
+        assert!(!should_hint_ignored_press(
+            &UserAction::Start,
+            true,
+            Some(false)
+        ));
+        assert!(!should_hint_ignored_press(
+            &UserAction::Toggle,
+            true,
+            Some(false)
+        ));
+        assert!(!should_hint_ignored_press(&UserAction::Stop, false, None));
+    }
+
+    #[test]
+    fn queued_press_during_finalization_is_stale_but_later_press_is_valid() {
+        let start = Instant::now();
+        let cutoff = start + Duration::from_millis(500);
+        assert!(is_stale_shortcut_press(
+            &UserAction::Start,
+            Some(start),
+            Some(cutoff)
+        ));
+        assert!(is_stale_shortcut_press(
+            &UserAction::Toggle,
+            Some(cutoff),
+            Some(cutoff)
+        ));
+        assert!(!is_stale_shortcut_press(
+            &UserAction::Start,
+            Some(cutoff + Duration::from_nanos(1)),
+            Some(cutoff)
+        ));
+        assert!(!is_stale_shortcut_press(
+            &UserAction::Stop,
+            Some(start),
+            Some(cutoff)
+        ));
+
+        let queued = UserAction::StartAt(start);
+        let (action, pressed_at) = queued.into_timed_action();
+        assert_eq!(action, UserAction::Start);
+        assert!(is_stale_shortcut_press(&action, pressed_at, Some(cutoff)));
+        let (retry, retry_at) = UserAction::Retry.into_timed_action();
+        assert_eq!(retry, UserAction::Retry);
+        assert_eq!(retry_at, None);
+        assert!(is_new_take_action(&retry, true, false));
+        assert!(!is_new_take_action(&retry, true, true));
     }
 
     #[test]
