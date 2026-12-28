@@ -46,8 +46,25 @@ static BOOL mdComposerDecodeSelectedRanges(id value, NSRange *range) {
     return mdComposerDecodeAXRange([value firstObject], range);
 }
 
-static BOOL mdComposerReadSelectionWithReader(id (^reader)(CFStringRef), NSInteger *method,
+static BOOL mdComposerUniqueSelectedTextRange(NSString *original, id selectedValue,
                                                NSRange *range) {
+    if (![original isKindOfClass:NSString.class] ||
+        ![selectedValue isKindOfClass:NSString.class] || [selectedValue length] == 0) return NO;
+    NSString *selected = selectedValue;
+    NSRange first = [original rangeOfString:selected options:NSLiteralSearch];
+    if (first.location == NSNotFound) return NO;
+    NSUInteger nextStart = first.location + 1; // Include overlapping matches.
+    NSRange second = nextStart <= original.length
+        ? [original rangeOfString:selected options:NSLiteralSearch
+                            range:NSMakeRange(nextStart, original.length - nextStart)]
+        : NSMakeRange(NSNotFound, 0);
+    if (second.location != NSNotFound) return NO;
+    *range = first;
+    return YES;
+}
+
+static BOOL mdComposerReadSelectionWithReader(id (^reader)(CFStringRef), NSInteger *method,
+                                               NSString *original, NSRange *range) {
     if (*method == MD_COMPOSER_SELECTION_INVALID) return NO;
     BOOL preferRanges = *method == MD_COMPOSER_SELECTION_RANGES;
     CFStringRef preferred = preferRanges ? kAXSelectedTextRangesAttribute : kAXSelectedTextRangeAttribute;
@@ -61,7 +78,12 @@ static BOOL mdComposerReadSelectionWithReader(id (^reader)(CFStringRef), NSInteg
         return YES;
     }
     value = reader(alternate);
-    if (!value) return NO;
+    if (!value) {
+        // Some custom editors expose the selected text but neither standard
+        // range attribute. Recover only a unique, nonempty literal selection.
+        return mdComposerUniqueSelectedTextRange(original,
+            reader(kAXSelectedTextAttribute), range);
+    }
     BOOL alternateSingle = preferRanges;
     BOOL valid = alternateSingle ? mdComposerDecodeAXRange(value, range)
                                  : mdComposerDecodeSelectedRanges(value, range);
@@ -70,10 +92,11 @@ static BOOL mdComposerReadSelectionWithReader(id (^reader)(CFStringRef), NSInteg
     return YES;
 }
 
-static BOOL mdComposerReadSelection(AXUIElementRef element, NSInteger *method, NSRange *range) {
+static BOOL mdComposerReadSelection(AXUIElementRef element, NSInteger *method,
+                                    NSString *original, NSRange *range) {
     return mdComposerReadSelectionWithReader(^id(CFStringRef name) {
         return attribute(element, name);
-    }, method, range);
+    }, method, original, range);
 }
 
 static BOOL mdComposerInitialSelection(NSString *original, BOOL hasSelection,
@@ -90,6 +113,14 @@ static BOOL mdComposerInitialSelection(NSString *original, BOOL hasSelection,
         return YES;
     }
     return NO;
+}
+
+// A blank composer can be safely pasted into with an unknown caret because
+// there is no existing text or selection to overwrite. For a nonblank draft,
+// require a readable selection so preflight can detect caret movement before
+// the single paste request. An unreadable draft cannot establish either fact.
+static BOOL mdComposerSnapshotCanPaste(NSString *original, BOOL hasSelection) {
+    return original && (original.length == 0 || hasSelection);
 }
 
 static NSString *mdComposerStringFromAttribute(id value, NSInteger *method) {
@@ -150,12 +181,38 @@ static BOOL mdComposerVerifiedEmptyValue(id countBefore, id countAfter, id value
     return text && text.length == 0;
 }
 
+static BOOL mdComposerIsStableEmptyPlaceholder(MDComposerAttributeReader readAttribute,
+                                                id initialValue) {
+    NSInteger method = MD_COMPOSER_VALUE_UNSET;
+    NSString *value = mdComposerStringFromAttribute(initialValue, &method);
+    id placeholderBefore = readAttribute(kAXPlaceholderValueAttribute);
+    if (!value.length || ![placeholderBefore isKindOfClass:NSString.class] ||
+        ![value isEqualToString:placeholderBefore]) return NO;
+    id countBefore = readAttribute(kAXNumberOfCharactersAttribute);
+    id valueAfter = readAttribute(kAXValueAttribute);
+    id placeholderAfter = readAttribute(kAXPlaceholderValueAttribute);
+    id countAfter = readAttribute(kAXNumberOfCharactersAttribute);
+    BOOL beforeValid = NO, afterValid = NO;
+    NSUInteger before = mdComposerCharacterCount(countBefore, &beforeValid);
+    NSUInteger after = mdComposerCharacterCount(countAfter, &afterValid);
+    NSInteger afterMethod = MD_COMPOSER_VALUE_UNSET;
+    NSString *afterText = mdComposerStringFromAttribute(valueAfter, &afterMethod);
+    return beforeValid && afterValid && before == 0 && after == 0 &&
+        [value isEqualToString:afterText] &&
+        [placeholderAfter isKindOfClass:NSString.class] &&
+        [value isEqualToString:placeholderAfter];
+}
+
 static NSString *mdComposerReadWholeValueWithReaders(MDComposerAttributeReader readAttribute,
                                                        MDComposerRangeReader readRange,
                                                        NSInteger *method) {
     id value = readAttribute(kAXValueAttribute);
     NSString *text = mdComposerStringFromAttribute(value, method);
     if (text) {
+        if (text.length && mdComposerIsStableEmptyPlaceholder(readAttribute, value)) {
+            *method = MD_COMPOSER_VALUE_EMPTY;
+            return @"";
+        }
         if (text.length == 0) {
             id countValue = readAttribute(kAXNumberOfCharactersAttribute);
             if (countValue) {
@@ -332,7 +389,8 @@ static BOOL mdComposerUnchanged(MDTarget *target, char **error) {
     }
     NSInteger selectionMethod = target.composerSelectionMethod;
     NSRange range = NSMakeRange(0, 0);
-    BOOL hasRange = mdComposerReadSelection(target.element, &selectionMethod, &range);
+    BOOL hasRange = mdComposerReadSelection(target.element, &selectionMethod,
+                                           target.originalValue, &range);
     if (selectionMethod == MD_COMPOSER_SELECTION_INVALID) {
         fail(error, @"The selection is invalid or ambiguous. Use Copy.");
         return NO;
@@ -497,6 +555,10 @@ static int mdPasteComposer(MDTarget *target, NSString *text, char **error) {
         return MD_DELIVERY_AMBIGUOUS_AX;
     }
     if (!mdComposerUnchanged(target, error)) return MD_DELIVERY_NOT_ATTEMPTED;
+    if (!mdComposerSnapshotCanPaste(target.originalValue, target.hasSelection)) {
+        fail(error, @"The draft or insertion point could not be read safely. Use Copy.");
+        return MD_DELIVERY_NOT_ATTEMPTED;
+    }
     NSString *expected = nil;
     NSRange caret = NSMakeRange(0, 0);
     NSRange initialSelection = NSMakeRange(0, 0);
@@ -533,7 +595,8 @@ static int mdPasteComposer(MDTarget *target, NSString *text, char **error) {
         NSString *value = mdComposerReadWholeValue(target, &valueMethod);
         NSInteger selectionMethod = target.composerSelectionMethod;
         NSRange actual = NSMakeRange(0, 0);
-        BOOL hasRange = mdComposerReadSelection(target.element, &selectionMethod, &actual);
+        BOOL hasRange = mdComposerReadSelection(target.element, &selectionMethod,
+                                                value, &actual);
         if (!validateTarget(target, error)) return MDComposerPasteSampleFocusChanged;
         return mdComposerClassifyPasteSample(YES, target.originalValue, expected,
                                              value, hasRange, actual, caret);

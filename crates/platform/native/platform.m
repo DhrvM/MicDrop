@@ -140,13 +140,14 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
         AXUIElementSetMessagingTimeout(target.element, kMDAXTimeout);
         NSRange selection;
         if (mdComposerHost(target.bundle)) {
-            NSInteger selectionMethod = target.composerSelectionMethod;
-            target.hasSelection = mdComposerReadSelection(focused, &selectionMethod, &selection);
-            target.composerSelectionMethod = selectionMethod;
-            if (target.hasSelection) target.selection = selection;
             NSInteger valueMethod = target.composerValueMethod;
             target.originalValue = mdComposerReadWholeValue(target, &valueMethod);
             target.composerValueMethod = valueMethod;
+            NSInteger selectionMethod = target.composerSelectionMethod;
+            target.hasSelection = mdComposerReadSelection(focused, &selectionMethod,
+                                                           target.originalValue, &selection);
+            target.composerSelectionMethod = selectionMethod;
+            if (target.hasSelection) target.selection = selection;
         } else {
             target.hasSelection = selectedRange(focused,&selection);
             if (target.hasSelection) target.selection = selection;

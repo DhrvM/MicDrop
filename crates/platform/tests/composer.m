@@ -50,6 +50,26 @@ int main(void) {
             directEmptyReader, unavailableEmptyRange, &directEmptyMethod) isEqual:@""]);
         assert(directEmptyMethod == MD_COMPOSER_VALUE_STRING);
 
+        MDComposerAttributeReader placeholderReader = ^id(CFStringRef name) {
+            if (CFEqual(name, kAXValueAttribute) || CFEqual(name, kAXPlaceholderValueAttribute))
+                return @"Message ChatGPT";
+            if (CFEqual(name, kAXNumberOfCharactersAttribute)) return @0;
+            return nil;
+        };
+        NSInteger placeholderMethod = MD_COMPOSER_VALUE_UNSET;
+        assert([mdComposerReadWholeValueWithReaders(placeholderReader,
+            unavailableEmptyRange, &placeholderMethod) isEqual:@""]);
+        assert(placeholderMethod == MD_COMPOSER_VALUE_EMPTY);
+        MDComposerAttributeReader actualPlaceholderTextReader = ^id(CFStringRef name) {
+            if (CFEqual(name, kAXValueAttribute) || CFEqual(name, kAXPlaceholderValueAttribute))
+                return @"Message ChatGPT";
+            if (CFEqual(name, kAXNumberOfCharactersAttribute)) return @15;
+            return nil;
+        };
+        placeholderMethod = MD_COMPOSER_VALUE_UNSET;
+        assert([mdComposerReadWholeValueWithReaders(actualPlaceholderTextReader,
+            unavailableEmptyRange, &placeholderMethod) isEqual:@"Message ChatGPT"]);
+
         for (id conflictingCount in @[@1, @(-1), @0.5]) {
             MDComposerAttributeReader conflictingDirectEmptyReader = ^id(CFStringRef name) {
                 if (CFEqual(name, kAXValueAttribute)) return @"";
@@ -181,6 +201,10 @@ int main(void) {
         assert(NSEqualRanges(initialSelection, NSMakeRange(2, 0)));
         assert(!mdComposerInitialSelection(@"draft", YES, MD_COMPOSER_SELECTION_SINGLE,
                                            NSMakeRange(8, 0), &initialSelection));
+        assert(mdComposerSnapshotCanPaste(@"", NO));
+        assert(mdComposerSnapshotCanPaste(@"draft", YES));
+        assert(!mdComposerSnapshotCanPaste(@"draft", NO));
+        assert(!mdComposerSnapshotCanPaste(nil, NO));
 
         __block BOOL exposeRangeRepresentation = NO;
         NSInteger readMethod = MD_COMPOSER_SELECTION_UNSET;
@@ -195,12 +219,12 @@ int main(void) {
             return nil;
         };
         assert(mdComposerReadSelectionWithReader(transientSelectionReader,
-            &readMethod, &readRange));
+            &readMethod, axText, &readRange));
         assert(readMethod == MD_COMPOSER_SELECTION_RANGES &&
                NSEqualRanges(readRange, NSMakeRange(7, 5)));
         exposeRangeRepresentation = YES;
         assert(mdComposerReadSelectionWithReader(transientSelectionReader,
-            &readMethod, &readRange));
+            &readMethod, axText, &readRange));
         assert(readMethod == MD_COMPOSER_SELECTION_SINGLE &&
                NSEqualRanges(readRange, NSMakeRange(7, 5)));
 
@@ -211,15 +235,32 @@ int main(void) {
             return nil;
         };
         readMethod = MD_COMPOSER_SELECTION_UNSET;
-        assert(!mdComposerReadSelectionWithReader(missingSelectionReader, &readMethod, &readRange));
-        assert(missingSelectionReads == 2 && readMethod == MD_COMPOSER_SELECTION_UNSET);
+        assert(!mdComposerReadSelectionWithReader(missingSelectionReader, &readMethod,
+                                                   axText, &readRange));
+        assert(missingSelectionReads == 3 && readMethod == MD_COMPOSER_SELECTION_UNSET);
         id (^ambiguousSelectionReader)(CFStringRef) = ^id(CFStringRef name) {
             return CFEqual(name, kAXSelectedTextRangesAttribute)
                 ? @[selectedObject, selectedObject] : nil;
         };
         readMethod = MD_COMPOSER_SELECTION_UNSET;
-        assert(!mdComposerReadSelectionWithReader(ambiguousSelectionReader, &readMethod, &readRange));
+        assert(!mdComposerReadSelectionWithReader(ambiguousSelectionReader, &readMethod,
+                                                   axText, &readRange));
         assert(readMethod == MD_COMPOSER_SELECTION_INVALID);
+        assert(mdComposerUniqueSelectedTextRange(@"draft selected tail", @"selected", &readRange));
+        assert(NSEqualRanges(readRange, NSMakeRange(6, 8)));
+        assert(!mdComposerUniqueSelectedTextRange(@"draft xx tail", @"x", &readRange));
+        assert(!mdComposerUniqueSelectedTextRange(@"aaa", @"aa", &readRange));
+        assert(!mdComposerUniqueSelectedTextRange(@"same and same", @"same", &readRange));
+        assert(!mdComposerUniqueSelectedTextRange(@"draft", @"", &readRange));
+        assert(mdComposerUniqueSelectedTextRange(@"before 🎙️ after", @"🎙️", &readRange));
+        assert(NSEqualRanges(readRange, [@"before 🎙️ after" rangeOfString:@"🎙️"]));
+        id (^selectedTextOnlyReader)(CFStringRef) = ^id(CFStringRef name) {
+            return CFEqual(name, kAXSelectedTextAttribute) ? @"selected" : nil;
+        };
+        readMethod = MD_COMPOSER_SELECTION_UNSET;
+        assert(mdComposerReadSelectionWithReader(selectedTextOnlyReader, &readMethod,
+            @"draft selected tail", &readRange));
+        assert(NSEqualRanges(readRange, NSMakeRange(6, 8)));
 
         NSString *multilineEmoji = @"Hello 🎙️\nline two\t--test";
         NSString *expectedValue = nil;
@@ -279,6 +320,14 @@ int main(void) {
         }
         assert(!mdComposerHost(@"com.apple.Terminal"));
         assert(!mdComposerHost(@"com.openai.codex.fake"));
+        CGEventRef pasteDown = NULL, pasteUp = NULL;
+        assert(mdComposerCreatePasteEvents(&pasteDown, &pasteUp));
+        assert(CGEventGetIntegerValueField(pasteDown, kCGKeyboardEventKeycode) == kVK_ANSI_V);
+        assert(CGEventGetIntegerValueField(pasteUp, kCGKeyboardEventKeycode) == kVK_ANSI_V);
+        assert(CGEventGetFlags(pasteDown) == kCGEventFlagMaskCommand);
+        assert(CGEventGetFlags(pasteUp) == kCGEventFlagMaskCommand);
+        CFRelease(pasteDown);
+        CFRelease(pasteUp);
         NSPasteboard *board = NSPasteboard.pasteboardWithUniqueName;
         NSPasteboardItem *original = [NSPasteboardItem new];
         [original setString:@"unrelated copy" forType:NSPasteboardTypeString];
