@@ -3,7 +3,11 @@
 static BOOL mdComposerHost(NSString *bundle) {
     return [bundle isEqualToString:@"com.openai.codex"] ||
            [bundle isEqualToString:@"com.openai.chat"] ||
-           [bundle isEqualToString:@"com.openai.chatgpt"];
+           [bundle isEqualToString:@"com.openai.chatgpt"] ||
+           [bundle isEqualToString:@"com.google.Chrome"] ||
+           [bundle isEqualToString:@"com.tinyspeck.slackmacgap"] ||
+           [bundle isEqualToString:@"com.microsoft.Outlook"] ||
+           [bundle isEqualToString:@"com.anysphere.sand"];
 }
 
 enum {
@@ -549,7 +553,7 @@ static BOOL mdComposerCreatePasteEvents(CGEventRef *down, CGEventRef *up) {
     return YES;
 }
 
-static int mdPasteComposer(MDTarget *target, NSString *text, char **error) {
+static int mdPasteComposerOnBoard(MDTarget *target, NSString *text, NSPasteboard *board, char **error) {
     if (target.liveWriteAttempted || target.liveStarted) {
         fail(error, @"A live draft may already be present. Check it before pasting.");
         return MD_DELIVERY_AMBIGUOUS_AX;
@@ -603,7 +607,7 @@ static int mdPasteComposer(MDTarget *target, NSString *text, char **error) {
     };
     int result = MD_DELIVERY_NOT_ATTEMPTED;
     @try {
-        result = mdComposerPasteTransaction(NSPasteboard.generalPasteboard, text,
+        result = mdComposerPasteTransaction(board, text,
                                              preflight, postPaste, readSample,
                                              ^(NSTimeInterval duration) {
                                                  [NSThread sleepForTimeInterval:duration];
@@ -613,4 +617,8 @@ static int mdPasteComposer(MDTarget *target, NSString *text, char **error) {
         CFRelease(up);
     }
     return result;
+}
+
+static int mdPasteComposer(MDTarget *target, NSString *text, char **error) {
+    return mdPasteComposerOnBoard(target, text, NSPasteboard.generalPasteboard, error);
 }

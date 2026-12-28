@@ -114,6 +114,25 @@ static BOOL validateTarget(MDTarget *target, char **error) {
 }
 
 #import "ComposerPaste.inc"
+#import "InsertionContext.inc"
+
+char *md_contextual_dictation(void *token, const char *text) {
+    @autoreleasepool {
+        MDTarget *target = (__bridge MDTarget *)token;
+        NSString *spoken = text ? [NSString stringWithUTF8String:text] : nil;
+        if (!target || !spoken || !target.originalValue || !target.hasSelection ||
+            !mdComposerRangeIsValid(target.selection, target.originalValue.length)) return NULL;
+        NSString *contextual = mdContextualDictation(target.originalValue, target.selection, spoken);
+        return contextual ? strdup(contextual.UTF8String ?: "") : NULL;
+    }
+}
+
+static BOOL mdEditableFocusAdmission(BOOL textRole, BOOL selectedTextSettable,
+                                     BOOL selectionReadable, BOOL composerHost,
+                                     BOOL editable) {
+    return textRole || selectedTextSettable ||
+        (composerHost ? editable : selectionReadable);
+}
 
 void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
     @autoreleasepool {
@@ -130,7 +149,15 @@ void *md_snapshot_focus(int *pid, char **bundle, char **title, char **error) {
         // Terminal and custom code editors expose text input as AXTextArea or
         // an element with a selected-text attribute. Arbitrary buttons do not.
         BOOL selectionReadable = attribute(focused, kAXSelectedTextAttribute) != nil;
-        if (!textRole && !selectedTextSettable && !selectionReadable) {
+        // Chromium/Electron editors may expose a real contenteditable as a
+        // generic web accessibility node. Require an explicit AXEditable bit
+        // for that path; a readable value alone also occurs on static labels.
+        BOOL composerCandidate = mdComposerHost(front.bundleIdentifier ?: @"");
+        BOOL genericComposer = composerCandidate && !textRole && !selectedTextSettable;
+        BOOL editable = genericComposer &&
+            [attribute(focused, CFSTR("AXEditable")) boolValue];
+        if (!mdEditableFocusAdmission(textRole, selectedTextSettable,
+                                      selectionReadable, composerCandidate, editable)) {
             CFRelease(focused); fail(error, @"Focus an editable text field before dictating"); return NULL;
         }
         MDTarget *target = [MDTarget new];

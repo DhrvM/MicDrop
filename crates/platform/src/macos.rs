@@ -34,6 +34,7 @@ extern "C" {
         title: *mut *mut c_char,
         error: *mut *mut c_char,
     ) -> *mut c_void;
+    fn md_contextual_dictation(token: *mut c_void, text: *const c_char) -> *mut c_char;
     fn md_release_snapshot(snapshot: *mut c_void);
     fn md_inject_text(snapshot: *mut c_void, text: *const c_char, error: *mut *mut c_char) -> i32;
     fn md_replace_live_text(
@@ -210,6 +211,20 @@ pub fn snapshot_focus() -> Result<TargetSnapshot> {
         window_title,
         native: Arc::new(NativeSnapshot(Mutex::new(ptr))),
     })
+}
+
+/// Ask the frozen focus snapshot for a contextual dictation rewrite. A NULL
+/// result means the native context was unavailable and the original survives.
+/// Returned strings are allocated by native code and released with `md_free`.
+pub fn contextual_dictation(target: &TargetSnapshot, text: &str) -> Option<String> {
+    let text = CString::new(text).ok()?;
+    let native = target.native.0.lock().ok()?;
+    let value = unsafe { md_contextual_dictation(*native, text.as_ptr()) };
+    if value.is_null() {
+        None
+    } else {
+        Some(unsafe { take_string(value) })
+    }
 }
 
 /// Replace the target's selected text through AX when supported. Otherwise send

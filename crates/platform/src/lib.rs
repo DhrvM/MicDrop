@@ -198,6 +198,9 @@ mod unsupported {
     pub fn inject_text(_: &TargetSnapshot, _: &str) -> Result<()> {
         unsupported()
     }
+    pub fn contextual_dictation(_: &TargetSnapshot, _: &str) -> Option<String> {
+        None
+    }
     pub fn deliver_text(_: &TargetSnapshot, _: &str) -> DeliveryReceipt {
         DeliveryReceipt {
             outcome: DeliveryOutcome::NotAttempted,

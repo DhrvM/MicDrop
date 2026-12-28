@@ -233,6 +233,26 @@ fn publishable_preview(processed: &micdrop_text::ProcessedText) -> Option<&str> 
     (!processed.snippet_expanded && !processed.text.is_empty()).then_some(processed.text.as_str())
 }
 
+/// Context is sampled from the session's frozen AX target. Always apply it to
+/// a fresh TextEngine result, never to the previous preview or journal value.
+/// Snippets and code/terminal text carry deliberate bytes and bypass rewriting.
+fn apply_contextual_dictation(
+    target: &TargetSnapshot,
+    processed: &mut micdrop_text::ProcessedText,
+    context: &AppContext,
+) {
+    if !should_contextualize(&processed.text, processed.snippet_expanded, context) {
+        return;
+    }
+    if let Some(contextual) = platform::contextual_dictation(target, &processed.text) {
+        processed.text = contextual;
+    }
+}
+
+fn should_contextualize(text: &str, snippet_expanded: bool, context: &AppContext) -> bool {
+    !snippet_expanded && !text.is_empty() && !context.preserves_whitespace()
+}
+
 const SPEAKING_RMS_THRESHOLD: f32 = 0.012;
 const SUCCESS_PHASE_DURATION: Duration = Duration::from_millis(750);
 const SUCCESS_HINT_DURATION: Duration = Duration::from_secs(4);
@@ -1132,9 +1152,14 @@ fn control(
                                     if micdrop_text::hold_edit_preview(&partial, active.raw.len()) {
                                         continue;
                                     }
-                                    let processed = text_engine.process(
+                                    let mut processed = text_engine.process(
                                         &partial,
                                         level(&config),
+                                        &active.context,
+                                    );
+                                    apply_contextual_dictation(
+                                        &active.target,
+                                        &mut processed,
                                         &active.context,
                                     );
                                     active.journal.record.raw_text = active.raw.clone();
@@ -1240,9 +1265,14 @@ fn control(
                                         active.journal.persist()?;
                                         continue;
                                     }
-                                    let processed = text_engine.process(
+                                    let mut processed = text_engine.process(
                                         &active.raw,
                                         level(&config),
+                                        &active.context,
+                                    );
+                                    apply_contextual_dictation(
+                                        &active.target,
+                                        &mut processed,
                                         &active.context,
                                     );
                                     active.journal.record.raw_text = active.raw.clone();
@@ -1379,7 +1409,8 @@ fn control(
             .filter(|s| s.stopped && s.pending == 0 && s.revision > 0 && !s.cleanup_queued)
         {
             let cleanup_started = Instant::now();
-            let processed = text_engine.process(&active.raw, level(&config), &active.context);
+            let mut processed = text_engine.process(&active.raw, level(&config), &active.context);
+            apply_contextual_dictation(&active.target, &mut processed, &active.context);
             active.cleanup_ms = cleanup_started.elapsed().as_millis() as u64;
             active.cleanup_queued = true;
             if active.live != LiveState::Active && active.live != LiveState::Blocked {
@@ -1627,6 +1658,26 @@ fn should_auto_pause(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contextual_dictation_skips_exact_and_whitespace_sensitive_text() {
+        let prose = AppContext::default();
+        assert!(should_contextualize("hello", false, &prose));
+        assert!(!should_contextualize("", false, &prose));
+        assert!(!should_contextualize("literal", true, &prose));
+
+        for bundle_id in [
+            "com.apple.Terminal",
+            "com.microsoft.VSCode",
+            "com.apple.dt.Xcode",
+        ] {
+            let code = AppContext {
+                bundle_id: bundle_id.into(),
+                window_title: String::new(),
+            };
+            assert!(!should_contextualize("let x = 1", false, &code));
+        }
+    }
 
     fn capture_frame(samples: Vec<f32>) -> CaptureEvent {
         CaptureEvent::Frame(micdrop_audio::AudioFrame {

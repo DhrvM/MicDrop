@@ -4,6 +4,25 @@
 int main(void) {
     @autoreleasepool {
         [NSApplication sharedApplication];
+        for (NSString *host in @[@"com.google.Chrome", @"com.tinyspeck.slackmacgap",
+                                  @"com.microsoft.Outlook", @"com.anysphere.sand"]) {
+            assert(mdComposerHost(host));
+        }
+        assert(mdEditableFocusAdmission(NO, NO, NO, YES, YES));
+        assert(!mdEditableFocusAdmission(NO, NO, NO, YES, NO));
+        assert(!mdEditableFocusAdmission(NO, NO, NO, NO, YES));
+        assert(!mdEditableFocusAdmission(NO, NO, YES, YES, NO));
+        assert(mdEditableFocusAdmission(NO, NO, YES, NO, NO));
+        assert(mdEditableFocusAdmission(YES, NO, NO, NO, NO));
+        MDTarget *contextTarget = [MDTarget new];
+        contextTarget.originalValue = @"Let's meet on Monday at 3 PM.";
+        contextTarget.selection = NSMakeRange(14, 6);
+        contextTarget.hasSelection = YES;
+        char *contextual = md_contextual_dictation((__bridge void *)contextTarget,
+                                                   "Wednesday.");
+        assert(contextual && strcmp(contextual, "Wednesday") == 0);
+        md_free(contextual);
+        assert(md_contextual_dictation(NULL, "Wednesday") == NULL);
         NSString *axText = @"Before draft after";
         NSString *rangedText = @"Before 🎙️\nline after";
         NSInteger stringMethod = MD_COMPOSER_VALUE_UNSET;
