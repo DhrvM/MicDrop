@@ -6,11 +6,23 @@
 char *md_library(const char *request) { (void)request; abort(); }
 void md_library_free(char *response) { (void)response; abort(); }
 
-static int hotkeyActions[8];
+static int hotkeyActions[2048];
 static int hotkeyActionCount;
 static void recordHotkey(void *context, int action, double value) {
     (void)context; (void)value;
     hotkeyActions[hotkeyActionCount++] = action;
+}
+
+// Drive the same sampled primary-key path used by the Carbon monitor, without
+// posting physical events or reading global input state.
+static void sampleShortcut(MDDelegate *delegate, BOOL down) {
+    md_observeShortcutKey(delegate, down);
+}
+static void carbonPress(MDDelegate *delegate, BOOL primaryDown, EventTime time) {
+    md_acceptHotkeyPress(delegate, primaryDown, time);
+}
+static void carbonRelease(MDDelegate *delegate, BOOL primaryDown, EventTime time) {
+    md_acceptHotkeyRelease(delegate, primaryDown, time);
 }
 
 @interface MDHeadlessDelegate : MDDelegate
@@ -34,20 +46,108 @@ int main(void) {
         assert([mdPhaseTitle(MDLoading) isEqualToString:@"Loading model…"]);
         assert(![mdPhaseTitle(MDTranscribing) isEqualToString:mdPhaseTitle(MDCleaning)]);
         activeDelegate = delegate;
+        // Keep the direct transition checks: repeats and duplicate releases
+        // are idempotent, and reset cancels a held session exactly once.
         assert(md_hotkeyTransition(delegate, YES) == 7);
-        assert(md_hotkeyTransition(delegate, YES) == 0); // Key repeat while held is ignored.
+        assert(md_hotkeyTransition(delegate, YES) == 0);
         assert(md_hotkeyTransition(delegate, NO) == 8);
-        assert(md_hotkeyTransition(delegate, NO) == 0); // Stray duplicate release is ignored.
-        assert(md_hotkeyTransition(delegate, YES) == 7); // A second hold remains usable.
+        assert(md_hotkeyTransition(delegate, NO) == 0);
+        assert(md_hotkeyTransition(delegate, YES) == 7);
         assert(md_hotkeyTransition(delegate, NO) == 8);
         assert(md_hotkeyTransition(delegate, YES) == 7);
-        [delegate resetHotkeyState:nil]; // Sleep/wake recovery clears a lost key-up.
+        [delegate resetHotkeyState:nil];
         assert(md_hotkeyTransition(delegate, NO) == 0);
         assert(md_hotkeyTransition(delegate, YES) == 7);
         assert(md_hotkeyTransition(delegate, NO) == 8);
         assert(hotkeyActionCount == 8);
-        assert(hotkeyActions[0] == 7 && hotkeyActions[1] == 8 && hotkeyActions[2] == 7 && hotkeyActions[3] == 8);
-        assert(hotkeyActions[4] == 7 && hotkeyActions[5] == 6 && hotkeyActions[6] == 7 && hotkeyActions[7] == 8);
+        const int directActions[] = {7, 8, 7, 8, 7, 6, 7, 8};
+        for (int i = 0; i < 8; i++) assert(hotkeyActions[i] == directActions[i]);
+        const int sampledActionStart = hotkeyActionCount;
+
+        // Exercise every preset (Space and D, with and without Shift) with
+        // repeated samples. The observer is deliberately fed primary-key
+        // state only, so dropping a modifier while the primary remains down
+        // cannot fabricate a release.
+        for (NSInteger preset = 0; preset < 4; preset++) {
+            delegate.shortcutMode = 0;
+            delegate.activeShortcutPreset = preset;
+            delegate.hotkeyDown = NO;
+            sampleShortcut(delegate, NO); // Never arm from an idle observation.
+            assert(!delegate.hotkeyDown && hotkeyActionCount == sampledActionStart + preset * 200);
+            for (int cycle = 0; cycle < 100; cycle++) {
+                carbonPress(delegate, YES, (EventTime)(1000 + preset * 1000 + cycle * 10));
+                assert(delegate.hotkeyDown);
+                assert(md_hotkeyTransition(delegate, YES) == 0);
+                sampleShortcut(delegate, YES); // Duplicate down / key repeat.
+                sampleShortcut(delegate, NO);  // First false sample is insufficient.
+                assert(delegate.hotkeyDown);
+                sampleShortcut(delegate, YES); // One false sample cannot release.
+                assert(delegate.hotkeyDown);
+                sampleShortcut(delegate, NO);
+                assert(delegate.hotkeyDown);
+                sampleShortcut(delegate, NO); // Second consecutive false recovers.
+                assert(!delegate.hotkeyDown);
+                sampleShortcut(delegate, NO); // Stray late release is harmless.
+                assert(hotkeyActionCount == sampledActionStart + (preset * 200) + (cycle + 1) * 2);
+            }
+        }
+        for (int i = sampledActionStart; i < sampledActionStart + 800; i += 2)
+            assert(hotkeyActions[i] == 7 && hotkeyActions[i + 1] == 8);
+
+        // A missed physical release recovers on two false samples, while a
+        // primary key that stays down through modifier changes remains held.
+        delegate.hotkeyDown = NO;
+        delegate.activeShortcutPreset = 2; // Registered primary key is D.
+        assert(mdShortcutKeyCode(delegate.activeShortcutPreset) == 2);
+        carbonPress(delegate, NO, 20000); // first down sample was missed
+        carbonRelease(delegate, YES, 20001); // Carbon release arrives while primary is down
+        assert(delegate.shortcutKeyObservedDown);
+        sampleShortcut(delegate, YES); // primary still down after modifier release
+        assert(delegate.hotkeyDown && hotkeyActionCount == 809);
+        sampleShortcut(delegate, NO);  // One false sample does not recover.
+        assert(delegate.hotkeyDown && hotkeyActionCount == 809);
+        sampleShortcut(delegate, NO);  // Missing key-up is recovered.
+        assert(!delegate.hotkeyDown && hotkeyActionCount == 810);
+        assert(hotkeyActions[808] == 7 && hotkeyActions[809] == 8);
+        carbonPress(delegate, YES, 21000);
+        carbonRelease(delegate, NO, 20999); // stale release cannot end newer press
+        assert(delegate.hotkeyDown && hotkeyActionCount == 811);
+        carbonRelease(delegate, NO, 21001);
+        assert(!delegate.hotkeyDown && hotkeyActionCount == 812);
+        carbonPress(delegate, YES, 22000);
+        carbonRelease(delegate, YES, 22001); // first tap's delayed release
+        carbonPress(delegate, YES, 22002); // second tap is already physically down
+        assert(delegate.hotkeyDown && hotkeyActionCount == 815);
+        carbonRelease(delegate, NO, 22003);
+        assert(!delegate.hotkeyDown && hotkeyActionCount == 816);
+
+        // Hands-free mode toggles only on the press. Recovery must not create
+        // a second toggle action; a fresh press remains usable afterward.
+        delegate.shortcutMode = 1;
+        delegate.hotkeyDown = NO;
+        int beforeHandsFree = hotkeyActionCount;
+        assert(md_hotkeyTransition(delegate, YES) == 0); // Mode is press-only.
+        assert(hotkeyActionCount == beforeHandsFree + 1);
+        sampleShortcut(delegate, YES);
+        sampleShortcut(delegate, YES);
+        sampleShortcut(delegate, NO);
+        assert(delegate.hotkeyDown && hotkeyActionCount == beforeHandsFree + 1);
+        sampleShortcut(delegate, NO);
+        assert(!delegate.hotkeyDown && hotkeyActionCount == beforeHandsFree + 1);
+        sampleShortcut(delegate, NO);
+        assert(hotkeyActionCount == beforeHandsFree + 1);
+        assert(md_hotkeyTransition(delegate, YES) == 0);
+        assert(hotkeyActionCount == beforeHandsFree + 2);
+        [delegate resetHotkeyState:nil]; // Sleep cancels a held hands-free session.
+        assert(!delegate.hotkeyDown && hotkeyActions[hotkeyActionCount - 1] == 6);
+        int afterSleep = hotkeyActionCount;
+        sampleShortcut(delegate, NO); // No stale release after sleep.
+        assert(hotkeyActionCount == afterSleep);
+        carbonPress(delegate, YES, 30000); // Fresh Carbon press after wake works.
+        assert(delegate.hotkeyDown && hotkeyActionCount == afterSleep + 1);
+        sampleShortcut(delegate, NO);
+        sampleShortcut(delegate, NO);
+        assert(!delegate.hotkeyDown && hotkeyActionCount == afterSleep + 1);
         delegate.action = NULL;
         MDUpdate update = {0};
         update.error = "Accessibility denied";

@@ -131,6 +131,10 @@ static NSColor *mdPureBlack(void) {
 @property EventHandlerRef hotkeyHandler;
 @property BOOL hotkeyDown;
 @property BOOL hotkeyPressMode;
+@property BOOL shortcutKeyObservedDown;
+@property NSUInteger shortcutKeyUpSamples;
+@property BOOL carbonReleaseSawPrimaryDown;
+@property EventTime lastHotkeyPressTime;
 @property BOOL toggleActionPending;
 @property BOOL toggleActionTargetRecording;
 @property NSTimeInterval toggleActionAt;
@@ -336,13 +340,77 @@ static int md_hotkeyTransition(MDDelegate *delegate, BOOL pressed) {
     return action;
 }
 
+// Carbon owns presses. This latch only repairs a missing Carbon release after
+// the registered primary key was seen down and then up in two timer samples.
+static void md_observeShortcutKey(MDDelegate *delegate, BOOL down) {
+    if (!delegate || !delegate.hotkeyDown) return;
+    if (down) {
+        delegate.shortcutKeyObservedDown = YES;
+        delegate.shortcutKeyUpSamples = 0;
+        return;
+    }
+    if (!delegate.shortcutKeyObservedDown) return;
+    if (++delegate.shortcutKeyUpSamples < 2) return;
+    delegate.shortcutKeyObservedDown = NO;
+    delegate.shortcutKeyUpSamples = 0;
+    md_hotkeyTransition(delegate, NO);
+}
+
+// A press always comes from Carbon. The sampled primary-key state only
+// repairs a missing release; it can never start a shortcut by itself.
+static void md_acceptHotkeyPress(MDDelegate *delegate, BOOL primaryDown, EventTime eventTime) {
+    BOOL firstPress = !delegate.hotkeyDown;
+    if (!firstPress && delegate.carbonReleaseSawPrimaryDown &&
+        eventTime && delegate.lastHotkeyPressTime && eventTime > delegate.lastHotkeyPressTime) {
+        // A second tap can begin before the delayed release event is handled.
+        // Preserve both edges instead of merging the new tap into the old hold.
+        md_hotkeyTransition(delegate, NO);
+        delegate.hotkeyDown = NO;
+        firstPress = YES;
+    }
+    if (firstPress) {
+        delegate.shortcutKeyObservedDown = NO;
+        delegate.shortcutKeyUpSamples = 0;
+        delegate.carbonReleaseSawPrimaryDown = NO;
+        delegate.lastHotkeyPressTime = eventTime;
+    }
+    md_hotkeyTransition(delegate, YES);
+    if (firstPress && primaryDown) md_observeShortcutKey(delegate, YES);
+}
+
+static void md_acceptHotkeyRelease(MDDelegate *delegate, BOOL primaryDown, EventTime eventTime) {
+    if (eventTime && delegate.lastHotkeyPressTime && eventTime < delegate.lastHotkeyPressTime) return;
+    if (primaryDown) {
+        // The first primary-key sample may have been missed. Arm from this
+        // release event, then let later samples observe the eventual key-up.
+        md_observeShortcutKey(delegate, YES);
+        delegate.carbonReleaseSawPrimaryDown = YES;
+        return;
+    }
+    delegate.carbonReleaseSawPrimaryDown = NO;
+    delegate.shortcutKeyObservedDown = NO;
+    delegate.shortcutKeyUpSamples = 0;
+    md_hotkeyTransition(delegate, NO);
+}
+
 static OSStatus hotkeyHandler(EventHandlerCallRef next, EventRef event, void *context) {
     (void)next;
     EventHotKeyID identifier;
     if (GetEventParameter(event, kEventParamDirectObject, typeEventHotKeyID, NULL, sizeof(identifier), NULL, &identifier) != noErr) return eventNotHandledErr;
     MDDelegate *delegate = (__bridge MDDelegate *)context;
     if (identifier.signature != 'MDrp' || identifier.id == 0 || identifier.id != delegate.hotkeyEventID) return eventNotHandledErr;
-    md_hotkeyTransition(delegate, GetEventKind(event) != kEventHotKeyReleased);
+    BOOL pressed = GetEventKind(event) != kEventHotKeyReleased;
+    EventTime eventTime = GetEventTime(event);
+    if (pressed) {
+        BOOL down = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState,
+            (CGKeyCode)mdShortcutKeyCode(delegate.activeShortcutPreset));
+        md_acceptHotkeyPress(delegate, down, eventTime);
+    } else {
+        if (!delegate.hotkeyDown) return noErr;
+        BOOL primaryDown = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState,
+            (CGKeyCode)mdShortcutKeyCode(delegate.activeShortcutPreset));
+        md_acceptHotkeyRelease(delegate, primaryDown, eventTime);
+    }
     return noErr;
 }
 
@@ -366,6 +434,9 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     // without posting a transcript into whichever app receives focus on wake.
     BOOL cancelSession = (self.hotkeyDown && !self.testingKey) || self.recording || self.toggleActionPending;
     self.hotkeyDown = NO;
+    self.shortcutKeyObservedDown = NO;
+    self.shortcutKeyUpSamples = 0;
+    self.carbonReleaseSawPrimaryDown = NO;
     self.testingKey = NO;
     self.awaitingShortcutTest = NO;
     self.toggleActionPending = NO;
@@ -977,6 +1048,12 @@ static NSButton *button(NSString *text, NSRect frame, id target, SEL action) {
     [self.notchView setNeedsDisplay:YES];
 }
 - (void)tick:(NSTimer *)timer {
+    (void)timer;
+    if (self.hotkey && self.hotkeyDown) {
+        BOOL down = CGEventSourceKeyState(kCGEventSourceStateCombinedSessionState,
+            (CGKeyCode)mdShortcutKeyCode(self.activeShortcutPreset));
+        md_observeShortcutKey(self, down);
+    }
     if (self.poll) self.poll(self.context);
     if (self.setup.window.visible && mdMonotonicNow() >= self.setup.nextCheck) [self.setup refresh];
 }

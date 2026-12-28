@@ -1,6 +1,19 @@
+#import <AppKit/AppKit.h>
+#import <ApplicationServices/ApplicationServices.h>
 // AppKit integration with synthetic authorization results. No TCC prompts,
 // microphone capture, keyboard injection or writes to other apps.
+static BOOL testKeyDown;
+static NSUInteger keyStateQueries;
+static CGKeyCode lastKeyStateCode;
+static BOOL testKeyState(CGEventSourceStateID state, CGKeyCode key) {
+    (void)state;
+    keyStateQueries++;
+    lastKeyStateCode = key;
+    return testKeyDown;
+}
+#define CGEventSourceKeyState testKeyState
 #import "../native/notch/NotchController.m"
+#undef CGEventSourceKeyState
 #include <assert.h>
 char *md_library(const char *request) { (void)request; abort(); }
 void md_library_free(char *response) { (void)response; abort(); }
@@ -314,8 +327,77 @@ int main(void) {
         assert(mdShortcutKeyCode(2) == kVK_ANSI_D && mdShortcutModifiers(2) == (controlKey | optionKey));
         assert(mdShortcutKeyCode(3) == kVK_ANSI_D && mdShortcutModifiers(3) == (controlKey | optionKey | shiftKey));
 
+        // Carbon owns the press. The sampler only repairs a missing release
+        // after observing down, then seeing two consecutive up samples.
+        clearActions();
+        testKeyDown = YES;
+        keyStateQueries = 0;
+        [d tick:nil];
+        assert(keyStateQueries == 0); // Idle delegates do not poll key state.
+        sendShortcut(kEventHotKeyPressed, d.hotkeyEventID);
+        assert(d.hotkeyDown && keyStateQueries == 1);
+        assert(lastKeyStateCode == mdShortcutKeyCode(d.activeShortcutPreset));
+        [d tick:nil];
+        assert(d.hotkeyDown && keyStateQueries == 2);
+        testKeyDown = NO;
+        [d tick:nil];
+        assert(d.hotkeyDown);
+        [d tick:nil];
+        assert(!d.hotkeyDown);
+        assertActions(holdPair, 2);
+
+        // A transient false sample while the key is still down resets the
+        // two-sample release count. A key that never reports down is not
+        // released by polling alone.
+        clearActions();
+        testKeyDown = YES;
+        sendShortcut(kEventHotKeyPressed, d.hotkeyEventID);
+        testKeyDown = NO;
+        [d tick:nil];
+        testKeyDown = YES;
+        [d tick:nil];
+        testKeyDown = NO;
+        [d tick:nil];
+        assert(d.hotkeyDown);
+        [d tick:nil];
+        assert(!d.hotkeyDown);
+        assertActions(holdPair, 2);
+        clearActions();
+        testKeyDown = NO;
+        sendShortcut(kEventHotKeyPressed, d.hotkeyEventID);
+        [d tick:nil];
+        [d tick:nil];
+        assert(d.hotkeyDown && events == 1 && actions[0] == 7);
+        sendShortcut(kEventHotKeyReleased, d.hotkeyEventID);
+        assert(!d.hotkeyDown);
+        sendShortcut(kEventHotKeyReleased, d.hotkeyEventID);
+        assert(events == 2 && actions[1] == 8); // Late/duplicate releases are inert.
+
+        // Carbon release stays authoritative in both setup and hands-free
+        // modes, and polling always uses the active preset's primary key.
         d.forceSetupKey = YES;
         [d showSetup:nil];
+        testKeyDown = YES;
+        clearActions();
+        sendShortcut(kEventHotKeyPressed, d.hotkeyEventID);
+        testKeyDown = NO;
+        sendShortcut(kEventHotKeyReleased, d.hotkeyEventID);
+        assert(events == 0 && !d.hotkeyDown);
+        [p.window orderOut:nil];
+        d.forceSetupKey = NO;
+        d.shortcutMode = 1;
+        clearActions();
+        testKeyDown = YES;
+        sendShortcut(kEventHotKeyPressed, d.hotkeyEventID);
+        assert(lastKeyStateCode == mdShortcutKeyCode(d.activeShortcutPreset));
+        testKeyDown = NO;
+        sendShortcut(kEventHotKeyReleased, d.hotkeyEventID);
+        assert(!d.hotkeyDown && events == 1 && actions[0] == 0);
+        d.shortcutMode = 0;
+
+        d.forceSetupKey = YES;
+        [d showSetup:nil];
+        clearActions();
         uint32_t holdID = d.hotkeyEventID;
         sendShortcut(kEventHotKeyPressed, holdID);
         sendShortcut(kEventHotKeyReleased, holdID);
