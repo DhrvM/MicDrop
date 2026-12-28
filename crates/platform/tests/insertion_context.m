@@ -32,6 +32,8 @@ int main(void) {
         check(@"", NSMakeRange(0, 0), @"Five dictations.", @"Five dictations.");
         check(@"Draft", NSMakeRange(5, 0), @" one", @" one");
         check(@"Hello", NSMakeRange(5, 0), @"there", @" there");
+        check(@"Hello", NSMakeRange(5, 0), @"First\nSecond", @"First\nSecond");
+        check(@"Version 1", NSMakeRange(9, 0), @"2", @"2");
         check(@"Line\n", NSMakeRange(5, 0), @"Next", @"Next");
 
         check(@"code.", NSMakeRange(5, 0), @"foo()", @"foo()");

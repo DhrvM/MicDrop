@@ -10,6 +10,9 @@ static NSString *mdContextualDictation(NSString *original, NSRange selection, NS
     if (![text isKindOfClass:NSString.class]) return @"";
     if (![original isKindOfClass:NSString.class] || selection.location > original.length ||
         selection.length > original.length - selection.location || text.length == 0) return text;
+    // Preserve line structure verbatim, including when the insertion is not
+    // at the end of the snapshot.
+    if ([text containsString:@"\n"] || [text containsString:@"\r"]) return text;
 
     NSUInteger start = selection.location, end = start + selection.length;
     BOOL atEnd = end == original.length;
@@ -22,7 +25,7 @@ static NSString *mdContextualDictation(NSString *original, NSRange selection, NS
     // A dictated sentence appended directly after a terminal mark needs a
     // separator. Never alter leading/trailing whitespace or line structure.
     BOOL unsafeAdjacent = NO, decimalTail = NO;
-    if (selection.length == 0 && start > 0) {
+    if (selection.length == 0 && atEnd && start > 0) {
         NSUInteger tokenStart = start;
         while (tokenStart > 0 && ![[NSCharacterSet whitespaceAndNewlineCharacterSet]
                 characterIsMember:[original characterAtIndex:tokenStart - 1]]) tokenStart--;
@@ -37,7 +40,6 @@ static NSString *mdContextualDictation(NSString *original, NSRange selection, NS
     }
     if (selection.length == 0 && atEnd && start > 0 && !unsafeIncoming &&
         !unsafeAdjacent && !decimalTail &&
-        ![text containsString:@"\n"] && ![text containsString:@"\r"] &&
         ((first >= 'A' && first <= 'Z') || (first >= 'a' && first <= 'z')) &&
         ![[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:first] &&
         ![[NSCharacterSet whitespaceAndNewlineCharacterSet] characterIsMember:[original characterAtIndex:start - 1]] &&
@@ -49,7 +51,10 @@ static NSString *mdContextualDictation(NSString *original, NSRange selection, NS
     if (selection.length == 0 && atEnd && start > 0 && !unsafeIncoming &&
         !unsafeAdjacent && !decimalTail &&
         mdContextASCIIWordCharacter([original characterAtIndex:start - 1]) &&
-        mdContextASCIIWordCharacter(first)) return [@" " stringByAppendingString:text];
+        mdContextASCIIWordCharacter(first) &&
+        !([[NSCharacterSet decimalDigitCharacterSet] characterIsMember:[original characterAtIndex:start - 1]] &&
+          [[NSCharacterSet decimalDigitCharacterSet] characterIsMember:first]))
+        return [@" " stringByAppendingString:text];
 
     // A continuation after an explicit grammatical lead-in such as "to " is
     // lowercase only when the incoming token is a plain ASCII capitalized
@@ -86,8 +91,7 @@ static NSString *mdContextualDictation(NSString *original, NSRange selection, NS
         last == '.' && text.length > 1) {
         unichar after = [original characterAtIndex:end];
         unichar next = end + 1 < original.length ? [original characterAtIndex:end + 1] : 0;
-        BOOL endsWord = mdContextASCIIWordCharacter(after) ||
-            ([[NSCharacterSet whitespaceCharacterSet] characterIsMember:after] && mdContextASCIIWordCharacter(next)) ||
+        BOOL endsWord = ([[NSCharacterSet whitespaceCharacterSet] characterIsMember:after] && mdContextASCIIWordCharacter(next)) ||
             after == '.' || after == '!' || after == '?' || after == ',';
         BOOL simple = YES;
         for (NSUInteger i = 0; i + 1 < text.length; i++)
