@@ -138,6 +138,23 @@ fn removal_range(text: &str, matched: Match<'_>) -> (usize, usize) {
         .unwrap_or(end);
     let right = text[right_space_end..].chars().next();
     if matches!(right, Some(',' | ';')) {
+        // A filler between an auxiliary and its verb needs neither comma.
+        if let Some(comma) = left_punctuation {
+            let previous = text[..comma]
+                .split_whitespace()
+                .next_back()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            if right == Some(',')
+                && text.as_bytes()[comma] == b','
+                && matches!(
+                    previous.as_str(),
+                    "should" | "would" | "could" | "will" | "can" | "have" | "has" | "had" | "must"
+                )
+            {
+                start = comma;
+            }
+        }
         end = right_space_end + right.unwrap().len_utf8();
     } else {
         // A sentence mark after a filler-only utterance belongs to the removed

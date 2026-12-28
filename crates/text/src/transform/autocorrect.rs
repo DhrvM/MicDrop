@@ -9,7 +9,13 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
         return text.to_owned();
     }
 
-    let mut result = text.to_owned();
+    let mut result = if matches!(level, CleanupLevel::Medium | CleanupLevel::High)
+        && text.to_ascii_lowercase().contains("actually")
+    {
+        correct_day_change(text)
+    } else {
+        text.to_owned()
+    };
     if level == CleanupLevel::High {
         result = correct_weekday_time_backtrack(&result);
         result = correct_final_time_backtrack(&result);
@@ -109,6 +115,38 @@ pub(super) fn autocorrect(text: &str, level: CleanupLevel) -> String {
         result = remove_false_starts(&result);
     }
     result
+}
+
+/// Only rewrite a bare "actually" when the sentence is a direct scheduling
+/// statement. Reported speech, alternatives and questions retain both dates.
+fn correct_day_change(text: &str) -> String {
+    static CHANGE: OnceLock<Regex> = OnceLock::new();
+    let change = CHANGE.get_or_init(|| {
+        let day = r"(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)";
+        Regex::new(&format!(r"(?i)(?:^|[.!]\s+|\n)[ \t]*(?:let['’]s[ \t]+|we(?:['’]ll|[ \t]+will)[ \t]+|please[ \t]+)?(?:meet|leave|ship|launch|start|arrive|(?:schedule|book|move)[ \t]+(?:it|(?:the|our|a)[ \t]+(?:meeting|call|appointment))[ \t]+(?:for|to))[ \t]+(?:on[ \t]+)?(?:next[ \t]+|this[ \t]+)?(?P<old>{day})\b(?:[ \t]*[,.!][ \t]*|[ \t]+)actually[,:]?[ \t]+(?:on[ \t]+)?(?P<new>{day})\b")).unwrap()
+    });
+    let mut out = String::new();
+    let mut start = 0;
+    static TIME: OnceLock<Regex> = OnceLock::new();
+    let time = TIME.get_or_init(|| {
+        Regex::new(r"(?i)^at[ \t]+(?:[1-9]|1[0-2])(?::[0-5]\d)?[ \t]*[ap]\.?m\.?[.!]?$").unwrap()
+    });
+    for cap in change.captures_iter(text) {
+        let old = cap.name("old").unwrap();
+        let new = cap.name("new").unwrap();
+        let tail = text[new.end()..].trim_start();
+        if is_protected_literal_or_comment(text, old.start())
+            || (!tail.is_empty() && !tail.starts_with(['.', '!']) && !time.is_match(tail))
+        {
+            continue;
+        }
+        out.push_str(&text[start..old.start()]);
+        out.push_str(&new.as_str()[..1].to_ascii_uppercase());
+        out.push_str(&new.as_str()[1..].to_ascii_lowercase());
+        start = new.end();
+    }
+    out.push_str(&text[start..]);
+    out
 }
 
 fn correct_weekday_time_backtrack(text: &str) -> String {

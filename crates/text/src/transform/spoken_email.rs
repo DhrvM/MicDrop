@@ -1,27 +1,45 @@
-//! Normalize clearly dictated email addresses in prose.
-
+//! Format spoken addresses without changing case-sensitive URL paths.
+use super::is_protected_literal_or_comment;
 use regex::Regex;
 use std::sync::OnceLock;
 
 fn address_pattern() -> &'static Regex {
-    static REGEX: OnceLock<Regex> = OnceLock::new();
-    REGEX.get_or_init(|| {
-        let local = r"[a-z0-9]+(?:(?:[._+-]|[ \t]+(?:dot|plus|underscore|hyphen)[ \t]+)[a-z0-9]+)*";
-        let domain = r"(?:[a-z0-9-]+(?:\.[a-z0-9-]+)+|[a-z0-9-]+(?:[ \t]+[a-z0-9-]+)??(?:[ \t]+dot[ \t]+[a-z0-9-]+)+)";
-        Regex::new(&format!(r"(?i)\b(?P<local>{local})[ \t]+at[ \t]+(?P<domain>{domain})\b")).unwrap()
+    static ADDRESS: OnceLock<Regex> = OnceLock::new();
+    ADDRESS.get_or_init(|| {
+        // Prefer sequences of individually dictated characters to a single
+        // word. Never concatenate arbitrary prose before "at".
+        let chars = r"[a-z0-9](?:[ \t]+[a-z0-9]\b)+";
+        let name = format!(r"(?:{chars}|[a-z0-9]+)(?:[ \t]+(?:zero|one|two|three|four|five|six|seven|eight|nine)\b)*");
+        let local =
+            format!(r"{name}(?:(?:[._+-]|[ \t]+(?:dot|plus|underscore|hyphen)[ \t]+){name})*");
+        let dot = r"(?:\.|[ \t]+dot[ \t]+)";
+        let host = format!(
+            r"(?:{chars}|[a-z0-9-]+(?:[ \t]+[a-z0-9-]+)??)(?:{dot}(?:{chars}|[a-z0-9-]+))+"
+        );
+        Regex::new(&format!(
+            r"(?i)\b(?P<local>{local})(?P<at>[ \t]*@[ \t]*|[ \t]+at[ \t]+)(?P<domain>{host})\b"
+        ))
+        .unwrap()
     })
 }
 
-/// Only join a plain username with an explicit email cue. A separated
-/// username is already strong evidence, including mixed spoken/literal forms.
+fn valid_host(host: &str) -> bool {
+    host.rsplit('.')
+        .next()
+        .is_some_and(|s| s.len() >= 2 && s.bytes().all(|c| c.is_ascii_alphabetic()))
+        && host
+            .split('.')
+            .all(|s| !s.is_empty() && !s.starts_with('-') && !s.ends_with('-'))
+}
+
 pub(super) fn normalize(text: &str) -> String {
-    let mut result = String::with_capacity(text.len());
+    let mut result = String::new();
     let mut end = 0;
     for parts in address_pattern().captures_iter(text) {
-        let matched = parts.get(0).unwrap();
-        let prefix = &text[..matched.start()];
-        let suffix = &text[matched.end()..];
-        if super::is_protected_literal_or_comment(text, matched.start())
+        let m = parts.get(0).unwrap();
+        let prefix = &text[..m.start()];
+        let suffix = &text[m.end()..];
+        if is_protected_literal_or_comment(text, m.start())
             || prefix.ends_with(['@', '/', '.', '+', '-'])
             || suffix.starts_with(['@', '/', '+', '-'])
             || suffix
@@ -31,8 +49,15 @@ pub(super) fn normalize(text: &str) -> String {
         {
             continue;
         }
-        let local = spoken_part(&parts["local"]);
-        if !local.contains(['.', '+', '_', '-']) {
+        let local = spoken_part(&parts["local"], true);
+        let host = spoken_part(&parts["domain"], false);
+        if !valid_host(&host) {
+            continue;
+        }
+        if !parts["at"].contains('@')
+            && !local.contains(['.', '+', '_', '-'])
+            && !parts["local"].contains(' ')
+        {
             let cue = prefix.trim_end().to_ascii_lowercase();
             if ![
                 "email",
@@ -42,50 +67,93 @@ pub(super) fn normalize(text: &str) -> String {
                 "e-mail to",
             ]
             .iter()
-            .any(|intro| cue.ends_with(intro))
+            .any(|s| cue.ends_with(s))
             {
                 continue;
             }
         }
-        let domain = spoken_part(&parts["domain"]);
-        if !domain
-            .rsplit('.')
-            .next()
-            .is_some_and(|s| s.len() >= 2 && s.bytes().all(|b| b.is_ascii_alphabetic()))
-            || domain
-                .split('.')
-                .any(|s| s.starts_with('-') || s.ends_with('-'))
+        result.push_str(&text[end..m.start()]);
+        result.push_str(&local);
+        result.push('@');
+        result.push_str(&host);
+        end = m.end();
+    }
+    result.push_str(&text[end..]);
+    urls(&result)
+}
+
+fn urls(text: &str) -> String {
+    static URL: OnceLock<Regex> = OnceLock::new();
+    let pattern=URL.get_or_init(||{
+        let label=r"(?:[a-z0-9](?:[ \t]+[a-z0-9]\b)+|[a-z0-9-]+)";
+        Regex::new(&format!(r"(?i)\b(?:(?P<scheme>https?|ftp)(?:://|[ \t]+colon[ \t]+slash[ \t]+slash[ \t]+))?(?P<host>{label}(?:(?:\.|[ \t]+dot[ \t]+){label})+)\b(?P<path>(?:[ \t]+slash[ \t]+[a-z0-9._~%!$&'()*+,;=:@/?#-]+)*)")).unwrap()
+    });
+    let mut out = String::new();
+    let mut cursor = 0;
+    for cap in pattern.captures_iter(text) {
+        let m = cap.get(0).unwrap();
+        let prefix = &text[..m.start()];
+        if prefix.ends_with(['@', '/', '.', '+', '-'])
+            || is_protected_literal_or_comment(text, m.start())
         {
             continue;
         }
-        result.push_str(&text[end..matched.start()]);
-        result.push_str(&local);
-        result.push('@');
-        result.push_str(&domain);
-        end = matched.end();
+        let host = spoken_part(&cap["host"], false);
+        if !valid_host(&host) {
+            continue;
+        }
+        let cue = prefix.trim_end().to_ascii_lowercase();
+        if cap.name("scheme").is_none()
+            && !host.starts_with("www.")
+            && ![
+                "visit",
+                "go to",
+                "open",
+                "website is",
+                "url is",
+                "browse",
+                "link is",
+            ]
+            .iter()
+            .any(|s| cue.ends_with(s))
+            && !(prefix.is_empty()
+                && cap["host"].contains(' ')
+                && ["com", "org", "net", "io", "ai", "dev", "co", "in"]
+                    .contains(&host.rsplit('.').next().unwrap_or("")))
+        {
+            continue;
+        }
+        out.push_str(&text[cursor..m.start()]);
+        if let Some(scheme) = cap.name("scheme") {
+            out.push_str(&scheme.as_str().to_ascii_lowercase());
+            out.push_str("://");
+        }
+        out.push_str(&host);
+        for segment in cap["path"].split_whitespace().skip(1).step_by(2) {
+            out.push('/');
+            out.push_str(segment);
+        }
+        cursor = m.end();
     }
-    result.push_str(&text[end..]);
-    result
+    out.push_str(&text[cursor..]);
+    out
 }
 
-fn spoken_part(part: &str) -> String {
+fn spoken_part(part: &str, local: bool) -> String {
+    if !part.contains([' ', '\t']) {
+        return part.to_ascii_lowercase();
+    }
     let mut out = String::new();
-    let mut words = part.split_whitespace().peekable();
-    while let Some(word) = words.next() {
-        let separator = match word.to_ascii_lowercase().as_str() {
-            "dot" => Some('.'),
-            "plus" => Some('+'),
-            "underscore" => Some('_'),
-            "hyphen" => Some('-'),
-            _ => None,
-        };
-        if let Some(separator) = separator {
-            if !out.is_empty() && words.peek().is_some() {
-                out.push(separator);
-            }
-        } else {
-            out.push_str(spoken_digit(word).unwrap_or(word));
-        }
+    for word in part.split_whitespace() {
+        let lower = word.to_ascii_lowercase();
+        out.push_str(match lower.as_str() {
+            "dot" => ".",
+            "plus" if local => "+",
+            "underscore" if local => "_",
+            "hyphen" if local => "-",
+            _ if local => spoken_digit(word).unwrap_or(&lower),
+            _ => &lower,
+        });
     }
     out
 }
@@ -114,7 +182,7 @@ mod tests {
     fn normalizes_clear_spoken_addresses() {
         assert_eq!(
             normalize("Email Alex dot Shah at Example Labs dot com."),
-            "Email Alex.Shah@ExampleLabs.com."
+            "Email alex.shah@examplelabs.com."
         );
         assert_eq!(
             normalize("Send an email to alex.smith at example.com."),
@@ -149,5 +217,41 @@ mod tests {
         ] {
             assert_eq!(normalize(text), text);
         }
+    }
+
+    #[test]
+    fn lowercases_addresses_and_normalizes_spoken_urls() {
+        assert_eq!(
+            normalize("Email Alex dot Shah at Example Labs dot COM."),
+            "Email alex.shah@examplelabs.com."
+        );
+        assert_eq!(
+            normalize("Email user dot one at GMAIL dot COM"),
+            "Email user.1@gmail.com"
+        );
+        assert_eq!(
+            normalize("Visit HTTPS colon slash slash Example dot COM slash MyPath"),
+            "Visit https://example.com/MyPath"
+        );
+    }
+
+    #[test]
+    fn lowercases_literal_addresses_and_spelled_domains() {
+        assert_eq!(
+            normalize("Send an email to Alex.Smith@EXAMPLE.com."),
+            "Send an email to alex.smith@example.com."
+        );
+        assert_eq!(
+            normalize("Email A L E X dot S at E X A M P L E dot C O M."),
+            "Email alex.s@example.com."
+        );
+        assert_eq!(
+            normalize("Visit E X A M P L E dot com slash Start."),
+            "Visit example.com/Start."
+        );
+        assert_eq!(
+            normalize("HTTPS://Example.COM/Start?Key=Value"),
+            "https://example.com/Start?Key=Value"
+        );
     }
 }

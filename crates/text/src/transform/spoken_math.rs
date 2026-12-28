@@ -88,7 +88,7 @@ fn parse_expression(s: &str) -> Option<(u128, &'static str, u128)> {
     None
 }
 
-fn parse_operand(words: &[&str]) -> Option<u128> {
+pub(super) fn parse_operand(words: &[&str]) -> Option<u128> {
     if words.len() == 1 {
         if let Ok(n) = words[0].parse::<u128>() {
             return Some(n);
@@ -187,6 +187,8 @@ fn small(w: &str) -> Option<u128> {
 fn scale(w: &str) -> Option<u128> {
     Some(match w {
         "thousand" => 1_000,
+        "lakh" | "lakhs" => 100_000,
+        "crore" | "crores" => 10_000_000,
         "million" => 1_000_000,
         "billion" => 1_000_000_000,
         "trillion" => 1_000_000_000_000,

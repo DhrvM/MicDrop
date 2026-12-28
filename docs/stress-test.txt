@@ -144,11 +144,17 @@ REVIEW A CORRECTION
 • Use a disposable TextEdit document. In three separate dictations say
   “Call Sarah. Replace Sarah with spelled S A R A.” Check for “Call Sara.”
   Each dictation must have a verified insertion to count.
-• Open Dictionary Suggestions in the menu bar. Review the spoken phrase
-  and proposed spelling. Dismiss clears the suggestion. Add to Dictionary
-  makes it available to future dictations, including in other apps.
-• Only accept a test mapping if you want it applied. To undo an acceptance,
-  open Dictionary and remove the test entry. Leave existing entries alone.
+• Check Dictionary for the learned spelling and say “Call Sarah” again.
+  Expect “Call Sara.” Remove only the test entry afterward. Other changes
+  such as replacing Monday with Friday still require review in Suggestions.
+• At Medium or High, say “Email A L E X at example dot com” and expect
+  “Email alex@example.com”. Try “Visit example dot com slash Login”.
+  Check that the path keeps its original case.
+• Say “We raised two point five million dollars, up twenty percent.”
+  Expect “We raised $2.5 million, up 20%.”
+• Say “Let's meet Monday, actually Wednesday.” Expect “Let's meet Wednesday.”
+• Dictate a 50-word update with a new sentence starting with “However”.
+  Check for a paragraph break and verify that hesitations were removed.
 • Say “Book a room for Monday, replace Monday with Friday, scratch that.”
   Check that the sentence disappears and no rule is suggested for Monday.
 

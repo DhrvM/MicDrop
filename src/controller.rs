@@ -1514,7 +1514,7 @@ fn control(
                         for (spoken, corrected) in spoken_correction_observations(&active.raw) {
                             // Learning is noncritical. A store error must never
                             // alter a completed delivery or expose transcript text.
-                            let _ = store.observe_spoken_correction(&spoken, &corrected);
+                            let _ = store.learn_verified_replacement(&spoken, &corrected);
                         }
                     }
                     // A silent retry must leave the original audio available.
@@ -1884,6 +1884,50 @@ mod tests {
             "",
             verified
         ));
+    }
+
+    #[test]
+    fn repeated_voice_corrections_reach_next_session_and_respect_manual_choices() -> Result<()> {
+        let root = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        let path = root.join("dictionary.sqlite");
+        let store = Store::open(&path)?;
+        let raw = "Call Sarah. Replace Sarah with spelled S-A-R-A.";
+        for n in 1..=3 {
+            let pairs = spoken_correction_observations(raw);
+            assert_eq!(pairs.len(), 1);
+            for (spoken, corrected) in pairs {
+                assert_eq!(
+                    store.learn_verified_replacement(&spoken, &corrected)?,
+                    n == 3
+                );
+            }
+        }
+        drop(store);
+        let store = Store::open(&path)?;
+        assert_eq!(
+            engine(&store)?
+                .process(
+                    "Call Sarah.",
+                    micdrop_text::CleanupLevel::Medium,
+                    &AppContext::default()
+                )
+                .text,
+            "Call Sara."
+        );
+        assert!(hotwords(&store, &Config::default())?.contains(&"Sara".into()));
+        assert!(store.suggestions()?.is_empty());
+        store.remove_vocabulary("Sarah")?;
+        assert!(!store.learn_verified_replacement("Sarah", "Sara")?);
+        store.set_vocabulary("Sarah", "Saira")?;
+        for _ in 0..3 {
+            assert!(!store.learn_verified_replacement("Sarah", "Sara")?);
+            assert!(!store.learn_verified_replacement("Monday", "Wednesday")?);
+        }
+        assert_eq!(store.vocabulary()?[0].written, "Saira");
+        assert_eq!(store.suggestions()?[0].written, "Wednesday");
+        drop(store);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

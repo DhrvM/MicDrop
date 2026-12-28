@@ -56,6 +56,25 @@ High additionally checks a small set of English present-tense agreement errors a
 
 High also capitalizes common lowercase English sentence starters after cleanup. For example, “Um, could you check the report?” becomes “Could you check the report?” The rule leaves unfamiliar words alone, so a missed proper name may still need a dictionary entry. Existing profiles keep their chosen level.
 
+### Prose formatting
+
+Medium and High recognize spoken and mixed-case email addresses, including
+individual letters in usernames and domains. They lowercase addresses and URL
+hosts while preserving URL path case. Use a cue such as “visit” before a
+spoken web address or “call me at” before a phone number. Ten-digit local
+numbers use three groups. Explicit +1 and +91 country codes are supported.
+
+“One lakh fifty thousand rupees” becomes “₹1,50,000”. “Two point five million
+dollars” becomes “$2.5 million”. “Twelve point five percent” becomes “12.5%”.
+Direct schedule changes such as “Let's meet Monday, actually Wednesday” keep
+the revised day. Questions and reported speech keep both days.
+
+For prose of at least 40 words, cleanup fixes punctuation spacing, adds a
+missing final period to a trailing word and starts paragraphs at sentence
+transitions such as “However” and “Finally”. Longer passages can also break
+at sentence boundaries. Explicit line breaks and structured text bypass this
+paragraph pass.
+
 ### Dictionary
 
 The SQLite `Store` persists manual vocabulary, snippets, and explicit correction
@@ -64,11 +83,16 @@ one pass (a replacement never cascades into another mapping).
 
 The controller collects explicit replacements after verified delivery in prose.
 Each spoken key counts at most once per original dictation. Retries, snippets,
-automatic edits, and ambiguous correction chains are excluded. Three matching
-observations make a pair visible in **Dictionary Suggestions**. A different
-replacement starts a fresh count. Dismiss clears the evidence for that pair.
-Accept saves a manual entry for the next dictation. An existing vocabulary
-entry takes precedence, including entries learned on earlier builds.
+automatic edits, and ambiguous correction chains are excluded. After three
+matching observations, close spellings, spacing changes and casing corrections
+enter the local dictionary automatically. For example, say “Call Sarah.
+Replace Sarah with spelled S A R A” in three verified dictations. Future
+dictations use “Sara”. Remove the entry in **Dictionary** to clear the rule
+and its evidence. This feature does not monitor typing in other apps.
+
+Other changes appear in **Dictionary Suggestions** after three matches.
+A different replacement starts a fresh count. Dismiss clears the evidence.
+Accept saves a manual entry. Existing dictionary entries always take priority.
 
 Until accepted, suggestions stay out of text replacement and decoder hotwords.
 The database stores spoken and written forms and a count locally, even before

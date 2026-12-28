@@ -174,12 +174,24 @@ impl Store {
     /// Record local user-confirmed spoken replacement evidence. Evidence stays
     /// separate from vocabulary until explicitly reviewed after three matches.
     pub fn observe_spoken_correction(&self, spoken: &str, corrected: &str) -> Result<()> {
+        self.observe_replacement(spoken, corrected, false)
+            .map(|_| ())
+    }
+
+    /// Called once per explicit replacement after verified delivery. Only
+    /// spelling-like changes graduate automatically. Semantic substitutions
+    /// remain suggestions, using the same conflict and deletion semantics.
+    pub fn learn_verified_replacement(&self, spoken: &str, corrected: &str) -> Result<bool> {
+        self.observe_replacement(spoken, corrected, spelling_change(spoken, corrected))
+    }
+
+    fn observe_replacement(&self, spoken: &str, corrected: &str, automatic: bool) -> Result<bool> {
         let spoken = normalized_key(spoken)?;
         validate_value(corrected)?;
         if same_text(&spoken, corrected) {
             self.connection
                 .execute("DELETE FROM spoken_corrections WHERE spoken=?1", [&spoken])?;
-            return Ok(());
+            return Ok(false);
         }
         let transaction = self.connection.unchecked_transaction()?;
         // An existing mapping always wins; do not accumulate evidence that could
@@ -199,8 +211,21 @@ impl Store {
                 params![spoken, corrected],
             )?;
         }
+        let learned = if automatic && !already_mapped {
+            transaction.execute(
+                "INSERT INTO vocabulary(spoken,written,source)
+                 SELECT spoken,corrected,'learned' FROM spoken_corrections
+                 WHERE spoken=?1 AND corrected=?2 AND observations>=3",
+                params![spoken, corrected],
+            )? > 0
+        } else {
+            false
+        };
+        if learned {
+            transaction.execute("DELETE FROM spoken_corrections WHERE spoken=?1", [&spoken])?;
+        }
         transaction.commit()?;
-        Ok(())
+        Ok(learned)
     }
 
     /// Return only reviewable voice suggestions. These entries never enter the
@@ -254,6 +279,54 @@ impl Store {
         transaction.commit()?;
         Ok(changed)
     }
+}
+
+fn spelling_change(spoken: &str, corrected: &str) -> bool {
+    // Compare compact spellings so "n cube" and "NCube" are equivalent.
+    // Bound both the comparison cost and the size of any learned entry.
+    let compact = |s: &str| -> Option<Vec<char>> {
+        if s.len() > 96
+            || s.split_whitespace().count() > 3
+            || !s
+                .chars()
+                .all(|c| c.is_alphabetic() || matches!(c, ' ' | '-' | '\'' | '’'))
+        {
+            return None;
+        }
+        Some(
+            s.chars()
+                .filter(|c| c.is_alphabetic())
+                .flat_map(char::to_lowercase)
+                .collect(),
+        )
+    };
+    let (Some(a), Some(b)) = (compact(spoken), compact(corrected)) else {
+        return false;
+    };
+    if a == b {
+        return a.len() >= 2;
+    }
+    if a.len().min(b.len()) < 3 || a.first() != b.first() {
+        return false;
+    }
+    // A near spelling is stronger evidence than a different person or date.
+    let limit = if a.len().min(b.len()) >= 6 { 2 } else { 1 };
+    if a.len().abs_diff(b.len()) > limit {
+        return false;
+    }
+    let mut row: Vec<usize> = (0..=b.len()).collect();
+    for (i, x) in a.iter().enumerate() {
+        let mut diagonal = row[0];
+        row[0] = i + 1;
+        for (j, y) in b.iter().enumerate() {
+            let above = row[j + 1];
+            row[j + 1] = (diagonal + usize::from(x != y))
+                .min(above + 1)
+                .min(row[j] + 1);
+            diagonal = above;
+        }
+    }
+    row[b.len()] <= limit
 }
 
 fn same_text(left: &str, right: &str) -> bool {

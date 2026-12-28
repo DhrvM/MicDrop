@@ -7,6 +7,9 @@ mod autocorrect;
 mod fillers;
 mod formatting;
 mod grammar;
+mod long_form;
+mod phone;
+mod quantities;
 mod snippets;
 mod spelling;
 mod spoken_clock;
@@ -245,6 +248,9 @@ impl TextEngine {
             text = spoken_clock::normalize(&text);
             text = spoken_math::normalize(&text);
             text = spoken_names::normalize(&text);
+            text = phone::normalize(&text);
+            text = quantities::normalize(&text);
+            text = long_form::normalize(&text);
         }
         let snippet_expanded = !snippet_replacements.is_empty();
         let text = snippets::restore(&text, &snippet_replacements);

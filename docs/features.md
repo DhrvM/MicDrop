@@ -11,7 +11,7 @@ Implemented does not mean verified in every macOS app. The bundled smoke tests e
 | Backtracking | Draft-local `scratch that` and explicit `replace X with Y`; quoted source commands are protected |
 | Pause punctuation | Energy VAD, model punctuation, continued silence upgrades only controller-added punctuation; code/None and model punctuation are preserved |
 | Numbered lists | Explicit start/next point/end commands |
-| Personal dictionary | Searchable local editor. Three matching spoken replacements suggest a rule for review. Accept to reuse it or dismiss to clear the suggestion. |
+| Personal dictionary | Searchable local editor. Three verified spoken replacements automatically teach close spellings and casing. Review other changes in Dictionary Suggestions. |
 | Manual hotwords | Actual Parakeet modified-beam decoder boosts plus whole-word replacement; up to 512 supported phrases |
 | Team dictionary/snippets/sync | Skipped as requested |
 | Snippets | Searchable menu-bar editor, exact verbal macro invocation; byte-preserved contents |
